@@ -29,7 +29,8 @@ let ghosts: Genes[] = [];
 let lastKey = "";
 let champ: { genes: Genes; test: Score } | null = null;
 let top: { genes: Genes; fitness: number; origin: string }[] = [];
-let presets: { name: string; s: Score }[] = [];
+let presets: { name: string; s: Score; genes?: number[] }[] = [];
+let doneResolve: ((ok: boolean) => void) | null = null;
 let wallet: any = null;
 
 const status = (msg: string, err = false) => { const s = $("status"); s.textContent = msg; s.className = "status" + (err ? " err" : ""); };
@@ -94,7 +95,7 @@ async function loadPool() {
 }
 
 // Fill in the pool, pick the best trading history for it, and get ready to evolve.
-async function openPool(info: PoolInfo, tokenHint?: string) {
+async function openPool(info: PoolInfo, tokenHint?: string, allowShort = false): Promise<string> {
   pool = info;
   const tx = await gt(`networks/solana/tokens/${pool.mintX}`).catch(soft(null));
   const ty = await gt(`networks/solana/tokens/${pool.mintY}`).catch(soft(null));
@@ -119,12 +120,24 @@ async function openPool(info: PoolInfo, tokenHint?: string) {
       if (alt.length > rows.length) { rows = alt; source = `${best.attributes.name} on ${best.relationships?.dex?.data?.id ?? "another market"}`; }
     }
   }
-  if (rows.length < 300) throw new Error(`only ${rows.length} candles of trading history so far; try again once the coin has traded for a day or two`);
-  candles = { close: rows.map((r) => r[4]), volumeUsd: rows.map((r) => r[5]), reserveUsd: pool.reserveUsd || 1 };
+  let short = false;
+  if (rows.length < 300 && allowShort) {
+    // young coin: try 1-minute candles from its busiest market
+    const coin = tokenHint && tokenHint !== SOL ? tokenHint : pool.mintX !== SOL ? pool.mintX : pool.mintY;
+    const tp = await gt(`networks/solana/tokens/${coin}/pools?page=1`).catch(soft(null));
+    const best = (tp?.data ?? []).sort((a: any, b: any) => Number(b.attributes?.volume_usd?.h24 || 0) - Number(a.attributes?.volume_usd?.h24 || 0))[0];
+    if (best) {
+      const m1 = await candlesFor(best.attributes.address, best, 1).catch(soft([] as number[][]));
+      if (m1.length >= 120) { rows = m1; source = `${best.attributes.name} on ${best.relationships?.dex?.data?.id ?? "another market"} (1-minute candles)`; }
+    }
+    if (rows.length < 120) short = true;
+  }
+  if (rows.length < 300 && !allowShort) throw new Error(`only ${rows.length} candles of trading history so far; try again once the coin has traded for a day or two`);
+  candles = short ? null : { close: rows.map((r) => r[4]), volumeUsd: rows.map((r) => r[5]), reserveUsd: pool.reserveUsd || 1 };
 
   mode = "pool";
   $("ysym").textContent = pool.symY!;
-  const days = (rows.at(-1)![0] - rows[0][0]) / 86400;
+  const days = rows.length > 1 ? (rows.at(-1)![0] - rows[0][0]) / 86400 : 0;
   $("poolcard").style.display = "flex";
   $("poolcard").innerHTML = [
     `<span><b>${esc(pool.name)}</b></span>`,
@@ -132,15 +145,16 @@ async function openPool(info: PoolInfo, tokenHint?: string) {
     `<span>base fee <b>${pool.baseFeePct.toFixed(2)}%</b></span>`,
     `<span>TVL <b>$${Math.round(pool.reserveUsd!).toLocaleString()}</b></span>`,
     `<span>price <b>${fmt(pool.price)} ${esc(pool.symY)}</b></span>`,
-    `<span>history <b>${rows.length} candles · ${days.toFixed(1)} days · from ${esc(source)}</b></span>`,
+    short ? `<span>history <b>too little trading yet · evolving on simulated markets with this pool's settings</b></span>` : `<span>history <b>${rows.length} candles · ${days.toFixed(1)} days · from ${esc(source)}</b></span>`,
   ].join("");
   status("Pool loaded. Press Evolve.");
   resetRun();
+  return short ? "simulated markets (not enough trading yet)" : `${rows.length} candles from ${source}`;
 }
 
 // 5-minute candles for any GeckoTerminal pool, priced as pool token X in token Y
 // (the market's own base/quote order is matched or inverted as needed). Volume in USD.
-async function candlesFor(addr: string, gtPool: any): Promise<number[][]> {
+async function candlesFor(addr: string, gtPool: any, agg = 5): Promise<number[][]> {
   const base = gtMint(gtPool?.relationships?.base_token?.data?.id), quote = gtMint(gtPool?.relationships?.quote_token?.data?.id);
   const X = pool!.mintX, Y = pool!.mintY;
   let side = "base", invert = false;
@@ -153,7 +167,7 @@ async function candlesFor(addr: string, gtPool: any): Promise<number[][]> {
   let before = "";
   for (let page = 0; page < 2; page++) {
     status(`Fetching trading history ${page + 1}/2…`);
-    const q = `aggregate=5&limit=1000${before}`;
+    const q = `aggregate=${agg}&limit=1000${before}`;
     const p = await gt(`networks/solana/pools/${addr}/ohlcv/minute?${q}&currency=token&token=${side}`);
     await sleep(2100);
     const v = await gt(`networks/solana/pools/${addr}/ohlcv/minute?${q}&currency=usd&token=${side}`);
@@ -272,9 +286,9 @@ function start() {
 
 function onWorker(e: MessageEvent) {
   const m = e.data;
-  if (m.type === "error") { status(m.message, true); running = false; syncButtons(); return; }
+  if (m.type === "error") { status(m.message, true); running = false; syncButtons(); doneResolve?.(false); doneResolve = null; return; }
   if (m.type === "presets") { presets = m.rows; return; }
-  if (m.type === "done") { running = false; finished = true; syncButtons(); drawAll(); return; }
+  if (m.type === "done") { running = false; finished = true; syncButtons(); drawAll(); doneResolve?.(true); doneResolve = null; return; }
   if (m.type === "gen") {
     history.push({ best: m.best.score.fitness, mean: m.mean });
     const key = m.best.genes.join();
@@ -471,6 +485,16 @@ function strategyFromChampion(owner: string, positions: string[]): Strategy | nu
     halfWidth: shape.halfWidth, trigger: shape.rebalanceTrigger, genes: Array.from(champ.genes),
   };
 }
+function strategyFromGenes(owner: string, positions: string[], genes: Genes | number[], maxSeg = 6): Strategy | null {
+  if (!pool) return null;
+  const shape = decode(genes as Genes);
+  const plan = planSegments(shape, maxSeg);
+  return {
+    pool: pool.address, owner, positions, slippagePct: 1, savedAt: new Date().toISOString(),
+    legs: plan.segments.map((g) => ({ fromOffset: g.fromOffset, toOffset: g.toOffset, xValueShare: g.xValueShare, yValueShare: g.yValueShare, valueShare: g.valueShare })),
+    halfWidth: shape.halfWidth, trigger: shape.rebalanceTrigger, genes: Array.from(genes as ArrayLike<number>),
+  };
+}
 function saveStrategy(owner: string, positions: string[]) { const st = strategyFromChampion(owner, positions); if (st) storeStrategy(st); }
 
 let strategy: Strategy | null = null;
@@ -586,6 +610,141 @@ function downloadKeeper() {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
+// ---------------- Morph it: the whole flow from one button ----------------
+const RENT_POSITION = 0.0575, RENT_BINARRAY = 0.0715, FEE_RESERVE = 0.02;
+let morphing = false;
+function stepper() {
+  const ol = $("msteps"); ol.innerHTML = "";
+  let cur: HTMLLIElement | null = null;
+  return {
+    step(text: string) {
+      if (cur && cur.className === "active") cur.className = "done";
+      cur = document.createElement("li"); cur.className = "active"; cur.innerHTML = `<i></i><span>${text}</span>`; ol.appendChild(cur);
+    },
+    note(text: string) { if (cur) cur.querySelector("span")!.innerHTML += ` <small>${text}</small>`; },
+    done(text?: string) { if (cur) { cur.className = "done"; if (text) cur.querySelector("span")!.innerHTML += ` <small>${text}</small>`; } },
+    fail(text: string) { if (cur) { cur.className = "err"; cur.querySelector("span")!.innerHTML += ` <small>${text}</small>`; } },
+  };
+}
+
+async function priceInSol(token: string, pools: any[]) {
+  const withSol = pools.find((p) => [gtMint(p.relationships?.base_token?.data?.id), gtMint(p.relationships?.quote_token?.data?.id)].includes(SOL));
+  if (withSol) {
+    const base = gtMint(withSol.relationships?.base_token?.data?.id);
+    const v = base === token ? Number(withSol.attributes?.base_token_price_quote_token) : Number(withSol.attributes?.quote_token_price_base_token);
+    if (v > 0) return v;
+  }
+  const ti = await gt(`networks/solana/tokens/${token}`).catch(soft(null)), so = await gt(`networks/solana/tokens/${SOL}`).catch(soft(null));
+  const t = Number(ti?.data?.attributes?.price_usd), u = Number(so?.data?.attributes?.price_usd);
+  return t > 0 && u > 0 ? t / u : 0;
+}
+
+async function signAndSend(txs: any[], label: (i: number) => string, log: (h: string) => void) {
+  const signed = wallet.signAllTransactions && txs.length > 1 ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])];
+  const sigs: string[] = [];
+  for (let i = 0; i < signed.length; i++) {
+    const x = await sendOne(signed[i]);
+    if (!x.ok) throw new Error(`${label(i)} failed: ${x.err}`);
+    sigs.push(x.sig!); log(`${label(i)} · <a href="https://solscan.io/tx/${esc(x.sig)}" target="_blank" rel="noopener">Solscan</a>`);
+  }
+  return sigs;
+}
+
+async function morphIt() {
+  if (morphing) return;
+  const addr = ($("coin") as HTMLInputElement).value.trim();
+  const solIn = Number(($("solin") as HTMLInputElement).value) || 0;
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr)) { toast("Paste a coin's token address (or a Meteora pool address) first.", "err"); return; }
+  if (!(solIn > 0)) { toast("Set how much SOL to put in.", "err"); return; }
+  if (!wallet) await connect();
+  if (!wallet) return;
+  morphing = true; ($("morphit") as HTMLButtonElement).disabled = true;
+  const S = stepper(); const owner = wallet.publicKey.toString();
+  try {
+    // 1) find or create the Meteora pool
+    S.step("Finding your coin's pool");
+    let info: PoolInfo | null = null, token = addr, created = false;
+    const direct = await fetch(`/api/pool?address=${addr}`);
+    if (direct.ok) { info = await direct.json(); token = info!.mintX === SOL ? info!.mintY : info!.mintX; }
+    let markets: any[] = [];
+    if (!info) {
+      const tp = await gt(`networks/solana/tokens/${addr}/pools?page=1`).catch(soft(null));
+      markets = tp?.data ?? [];
+      if (!markets.length) throw new Error("No markets found for this coin yet.");
+      for (const p of markets.filter((p) => /meteora/i.test(String(p.relationships?.dex?.data?.id)) && !/damm|dbc|dyn/i.test(String(p.relationships?.dex?.data?.id)))) {
+        const pr = await fetch(`/api/pool?address=${p.attributes?.address}`);
+        if (pr.ok) { info = await pr.json(); break; }
+      }
+    }
+    if (info) S.done("found it");
+    else {
+      const price = await priceInSol(addr, markets);
+      if (!(price > 0)) throw new Error("This coin has no price yet, so there's nothing to start a pool from.");
+      S.note("none yet, creating one");
+      const ok = await confirmBox(`This coin has no Meteora pool yet. Create a <b>coin / SOL</b> pool at today's price (${esc(fmt(price))} SOL)? Meteora charges about ${(0.0072 + 2 * RENT_BINARRAY).toFixed(2)} SOL to set up a new pool and its price storage. Your wallet will ask you to approve it.`);
+      if (!ok) throw new Error("Stopped before creating the pool.");
+      const r = await fetch("/api/create-pool", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: owner, mintX: addr, mintY: SOL, binStep: 100, feeBps: 100, price }) });
+      const j = await r.json(); if (!r.ok) throw new Error(j.error || "could not build the pool");
+      if (!j.exists) { await signAndSend([solanaWeb3.Transaction.from(b64ToBytes(j.tx))], () => "Pool created", (h) => S.note(h)); created = true; }
+      for (let i = 0; i < 20 && !info; i++) { await sleep(1500); const pr = await fetch(`/api/pool?address=${j.pool}`); if (pr.ok) info = await pr.json(); }
+      if (!info) throw new Error("The pool was created but isn't readable yet. Press Morph it again in a minute.");
+      S.done();
+    }
+    ($("pool") as HTMLInputElement).value = info!.address;
+
+    // 2) learn from the coin's real trading
+    S.step("Reading your coin's trading");
+    const hist = await openPool(info!, token, true);
+    S.done(hist.startsWith("simulated") ? "very new coin: using typical memecoin markets for now" : "done");
+
+    // 3) evolve, then deploy whichever shape scored best on the most recent trading
+    S.step("Finding the best liquidity shape");
+    ($("gens") as HTMLInputElement).value = "60";
+    const finishedOk = await new Promise<boolean>((res) => { doneResolve = res; start(); });
+    if (!finishedOk || !champ) throw new Error("Evolution stopped before it finished.");
+    const cands = [{ name: "Morph's evolved shape", fit: champ.test.fitness, genes: champ.genes as unknown as number[] },
+      ...presets.filter((p) => p.genes).map((p) => ({ name: `Meteora ${p.name.replace("-R", " ±")} bins`, fit: p.s.fitness, genes: p.genes! }))];
+    const win = cands.reduce((a, b) => (b.fit > a.fit ? b : a));
+    S.done(win.name.startsWith("Morph") ? "Morph's evolved shape won" : `a standard ${esc(win.name.split(" ")[1] ?? "")} shape won this time`);
+
+    // 4) size it to the SOL you put in (plus any of the coin you already hold) and deploy
+    S.step("Deploying your liquidity");
+    const plan = planSegments(decode(win.genes as unknown as Genes), 3);
+    const bal = await (await fetch(`/api/balance?owner=${owner}&mint=${token}`)).json();
+    const solIsY = pool!.mintY === SOL, price = pool!.price; // Y per X
+    const xs = plan.segments.reduce((a, g) => a + g.xValueShare, 0), ys = plan.segments.reduce((a, g) => a + g.yValueShare, 0);
+    let X = 0, Y = 0;
+    if (solIsY) { Y = ys > 0 ? solIn : 0; X = xs > 0 ? Math.min((bal.token || 0) * 0.999, ys > 0 ? (solIn * xs) / ys / price : bal.token || 0) : 0; }
+    else { X = xs > 0 ? solIn : 0; Y = ys > 0 ? Math.min((bal.token || 0) * 0.999, xs > 0 ? (solIn * price * ys) / xs : bal.token || 0) : 0; }
+    const legs = plan.segments.map((g) => ({ fromOffset: g.fromOffset, toOffset: g.toOffset,
+      amountX: xs > 0 && g.toOffset >= 0 ? (X * g.xValueShare) / xs : 0, amountY: ys > 0 && g.fromOffset <= 0 ? (Y * g.yValueShare) / ys : 0 }))
+      .filter((l) => l.amountX > 0 || l.amountY > 0);
+    if (!legs.length) throw new Error("Nothing to deposit: put in some SOL, or hold some of the coin.");
+    const span = plan.halfWidth * 2 + 1, newArrays = created ? Math.ceil(span / 70) + 1 : 0;
+    const rent = legs.length * RENT_POSITION + newArrays * RENT_BINARRAY + FEE_RESERVE;
+    const solNeed = (solIsY ? Y : X) + rent;
+    if (bal.sol < solNeed) throw new Error(`You need about ${solNeed.toFixed(3)} SOL (${solIn} to put in plus ${rent.toFixed(3)} for Meteora's deposits and fees) but this wallet has ${bal.sol.toFixed(3)}.`);
+    const symC = esc(solIsY ? pool!.symX : pool!.symY);
+    const coinAmt = solIsY ? X : Y;
+    const ok = await confirmBox(`Open ${legs.length} Meteora positions in the shape Morph picked, with <b>${fmt(solIsY ? Y : X)} SOL</b>${coinAmt > 0 ? ` and <b>${fmt(coinAmt)} ${symC}</b>` : ` (SOL only: you hold none of the coin, so liquidity goes below the price)`}? Meteora also holds about ${(legs.length * RENT_POSITION).toFixed(2)} SOL as a refundable deposit${newArrays ? `, plus about ${(newArrays * RENT_BINARRAY).toFixed(2)} SOL one-time price storage for the new pool` : ""}. Your wallet will show every transaction.`);
+    if (!ok) throw new Error("Stopped before depositing.");
+    const r = await fetch("/api/build", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, slippagePct: 2, legs }) });
+    const built = await r.json(); if (!r.ok) throw new Error(built.error || "could not build the deposit");
+    const opened: string[] = [];
+    await signAndSend(built.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b))), (i) => { opened.push(built.positions[i]); return `Position ${i + 1} opened`; }, (h) => S.note(h));
+    const st = strategyFromGenes(owner, opened, win.genes, 3); if (st) storeStrategy(st);
+    S.done();
+
+    // 5) keep re-morphing as the chart moves
+    S.step("Auto-morph on");
+    ($("auto") as HTMLInputElement).checked = true; setAuto(true);
+    S.done("Morph moves your liquidity when the price moves. Keep this page open, or use 24/7 mode below.");
+    document.getElementById("keepsec")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (e: any) {
+    S.fail(esc(e?.message ?? e));
+  } finally { morphing = false; ($("morphit") as HTMLButtonElement).disabled = false; }
+}
+
 function confirmBox(html: string): Promise<boolean> {
   return new Promise((res) => {
     const d = document.createElement("dialog");
@@ -615,6 +774,7 @@ function confirmBox(html: string): Promise<boolean> {
   $("wallet").addEventListener("click", connect);
   $("deploybtn").addEventListener("click", deploy);
   $("createbtn").addEventListener("click", createPool);
+  $("morphit").addEventListener("click", morphIt);
   $("posbtn").addEventListener("click", () => checkPositions());
   $("rebbtn").addEventListener("click", () => rebalance(false));
   $("keeperbtn").addEventListener("click", downloadKeeper);

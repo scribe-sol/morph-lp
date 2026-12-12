@@ -75,11 +75,11 @@ onmessage = (e: MessageEvent) => {
     postMessage({ type: "error", message: err?.message ?? String(err) });
     return;
   }
-  const fam = new Map<string, { name: string; s: ReturnType<typeof score> }>();
+  const fam = new Map<string, { name: string; s: ReturnType<typeof score>; genes: number[] }>();
   for (const p of presetGrid()) {
     const sc = score(decode(p.genes), test, sim, risk);
     const f = p.name.split("-")[0];
-    if (!fam.has(f) || fam.get(f)!.s.fitness < sc.fitness) fam.set(f, { name: p.name, s: sc });
+    if (!fam.has(f) || fam.get(f)!.s.fitness < sc.fitness) fam.set(f, { name: p.name, s: sc, genes: Array.from(p.genes) });
   }
   postMessage({ type: "presets", rows: [...fam.values()] });
   gen = evolve(train, { population: s.pop, generations: s.gens, seed: s.seed, riskAversion: risk, immigrants: 3, sim });
