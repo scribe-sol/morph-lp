@@ -4,6 +4,20 @@ import { HttpError } from "./dlmm.mjs";
 
 const PUMP = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
 
+/** pump.fun coins: price straight from the bonding curve (works seconds after launch). */
+export async function pumpCurve(conn, mint) {
+  const [curve] = PublicKey.findProgramAddressSync([Buffer.from("bonding-curve"), mint.toBuffer()], PUMP);
+  const acc = await conn.getAccountInfo(curve);
+  if (!acc || !acc.owner.equals(PUMP) || acc.data.length < 49) return null;
+  const d = acc.data;
+  const vTok = Number(d.readBigUInt64LE(8)), vSol = Number(d.readBigUInt64LE(16));
+  const complete = d[48] === 1;
+  const creator = d.length >= 81 ? new PublicKey(d.subarray(49, 81)).toBase58() : null;
+  // pump.fun coins have 6 decimals; SOL has 9
+  const priceSol = vTok > 0 ? (vSol / 1e9) / (vTok / 1e6) : 0;
+  return { priceSol, complete, creator };
+}
+
 const cache = new Map();
 export async function creatorOf(conn, mint) {
   const k = mint.toBase58(); if (cache.has(k)) return cache.get(k);
