@@ -26,6 +26,7 @@ export default handle(async (req) => {
   return {
     txs: r.txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),
     kinds: r.kinds, activeBinId: r.activeBinId, price: r.price, before: r.before, swap: r.swap, opened: r.opened,
+    volatility: r.volatility, compounded: r.compounded,
   };
 });
 

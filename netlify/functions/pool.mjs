@@ -1,5 +1,6 @@
 // GET /api/pool?address=<DLMM pool>  →  live pool parameters for the app
 import { handle, loadPool } from "../lib/dlmm.mjs";
+import { volatilityOf } from "../lib/rebalance.mjs";
 
 export default handle(async (req) => {
   const address = new URL(req.url).searchParams.get("address");
@@ -17,6 +18,7 @@ export default handle(async (req) => {
     depthY[o + 70] = (Number(b.xAmount.toString()) / 10 ** decX) * Number(b.pricePerToken) + sideY[o + 70];
   }
   return {
+    volatility: volatilityOf(dlmm),
     address,
     binStep: dlmm.lbPair.binStep,
     activeBinId: active.binId,
