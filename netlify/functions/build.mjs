@@ -4,7 +4,7 @@
 // final signature in the browser. Nothing here can move funds without the user signing.
 import { Keypair } from "@solana/web3.js";
 import BN from "bn.js";
-import { connection, handle, HttpError, loadPool, pubkey, StrategyType } from "../lib/dlmm.mjs";
+import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority } from "../lib/dlmm.mjs";
 import { requireDev } from "../lib/creator.mjs";
 
 const toUnits = (v, d) => new BN(BigInt(Math.floor(v * 10 ** d)).toString());
@@ -48,6 +48,7 @@ export default handle(async (req) => {
       },
       slippage,
     });
+    withPriority(tx);
     tx.feePayer = user;
     tx.partialSign(position);
     txs.push(tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"));
