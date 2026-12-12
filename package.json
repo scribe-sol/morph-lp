@@ -15,12 +15,13 @@
   "devDependencies": {
     "@types/bn.js": "^5.2.0",
     "@types/node": "^26.6.12",
+    "esbuild": "0.28.2",
     "tsx": "4.23.15",
-    "typescript": "^7.0.2",
-    "esbuild": "0.28.2"
+    "typescript": "^7.0.2"
   },
   "dependencies": {
     "@meteora-ag/dlmm": "1.9.14",
+    "@netlify/blobs": "11.1.13",
     "@solana/web3.js": "1.99.0",
     "bn.js": "5.2.5"
   },
