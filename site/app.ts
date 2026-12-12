@@ -34,15 +34,30 @@ let wallet: any = null;
 const status = (msg: string, err = false) => { const s = $("status"); s.textContent = msg; s.className = "status" + (err ? " err" : ""); };
 
 // ---------------- market data ----------------
+// GeckoTerminal's free API allows ~30 calls a minute, so: cache non-candle lookups,
+// back off patiently on 429, and say so plainly instead of failing quietly.
+class RateLimited extends Error { rate = true; }
+const gtCache = new Map<string, any>();
 async function gt(path: string) {
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const cacheable = !path.includes("/ohlcv/");
+  if (cacheable && gtCache.has(path)) return gtCache.get(path);
+  const waits = [3000, 6000, 10000, 15000, 20000];
+  for (let attempt = 0; attempt <= waits.length; attempt++) {
     const r = await fetch(`/api/gt/${path}`, { headers: { accept: "application/json" } });
-    if (r.status === 429) { await sleep(4000); continue; }
+    if (r.status === 429) {
+      if (attempt === waits.length) break;
+      status(`Market-data service is busy, retrying in ${waits[attempt] / 1000}s\u2026`);
+      await sleep(waits[attempt]); continue;
+    }
     if (!r.ok) throw new Error(`GeckoTerminal ${r.status}`);
-    return r.json();
+    const j = await r.json();
+    if (cacheable) gtCache.set(path, j);
+    return j;
   }
-  throw new Error("GeckoTerminal rate limit, try again in a minute");
+  throw new RateLimited("The market-data service (GeckoTerminal) is rate-limiting right now. Wait a minute and press Load again.");
 }
+// swallow ordinary misses, but never hide a rate limit behind "no data"
+const soft = <T,>(fallback: T) => (e: any): T => { if (e?.rate) throw e; return fallback; };
 
 const SOL = "So11111111111111111111111111111111111111112";
 const gtMint = (id: unknown) => String(id ?? "").replace(/^solana_/, "");
@@ -60,7 +75,7 @@ async function loadPool() {
     if (r.ok) { await openPool(await r.json()); return; }
     // not a DLMM pool: treat it as a token
     status("Looking up this token's markets…");
-    const tp = await gt(`networks/solana/tokens/${addr}/pools?page=1`).catch(() => null);
+    const tp = await gt(`networks/solana/tokens/${addr}/pools?page=1`).catch(soft(null));
     const pools: any[] = tp?.data ?? [];
     if (!pools.length) throw new Error("That address isn't a Meteora pool, and no markets were found for it as a token.");
     const dlmm = pools.filter((p) => /meteora/i.test(String(p.relationships?.dex?.data?.id)) && !/damm|dbc|dyn/i.test(String(p.relationships?.dex?.data?.id)));
@@ -78,25 +93,26 @@ async function loadPool() {
 // Fill in the pool, pick the best trading history for it, and get ready to evolve.
 async function openPool(info: PoolInfo, tokenHint?: string) {
   pool = info;
-  const [tx, ty] = await Promise.all([gt(`networks/solana/tokens/${pool.mintX}`).catch(() => null), gt(`networks/solana/tokens/${pool.mintY}`).catch(() => null)]);
+  const tx = await gt(`networks/solana/tokens/${pool.mintX}`).catch(soft(null));
+  const ty = await gt(`networks/solana/tokens/${pool.mintY}`).catch(soft(null));
   pool.symX = tx?.data?.attributes?.symbol || "X";
   pool.symY = ty?.data?.attributes?.symbol || "Y";
   pool.priceUsdY = Number(ty?.data?.attributes?.price_usd) || 0;
-  const pj = await gt(`networks/solana/pools/${pool.address}`).catch(() => null);
+  const pj = await gt(`networks/solana/pools/${pool.address}`).catch(soft(null));
   const depthUsd = (pool.depthY ?? []).reduce((a, v) => a + v, 0) * (pool.priceUsdY || 0);
   pool.reserveUsd = Number(pj?.data?.attributes?.reserve_in_usd) || depthUsd || 0;
   pool.name = `${pool.symX} / ${pool.symY}`;
 
   // history: this pool's own candles if it has enough, otherwise the coin's busiest market
-  let rows = pj ? await candlesFor(pool.address, pj.data).catch(() => []) : [];
+  let rows = pj ? await candlesFor(pool.address, pj.data).catch(soft([] as number[][])) : [];
   let source = "this pool";
   if (rows.length < 300) {
     const coin = tokenHint && tokenHint !== SOL ? tokenHint : pool.mintX !== SOL ? pool.mintX : pool.mintY;
-    const tp = await gt(`networks/solana/tokens/${coin}/pools?page=1`).catch(() => null);
+    const tp = await gt(`networks/solana/tokens/${coin}/pools?page=1`).catch(soft(null));
     const best = (tp?.data ?? []).filter((p: any) => p.attributes?.address !== pool!.address)
       .sort((a: any, b: any) => Number(b.attributes?.volume_usd?.h24 || 0) - Number(a.attributes?.volume_usd?.h24 || 0))[0];
     if (best) {
-      const alt = await candlesFor(best.attributes.address, best).catch(() => []);
+      const alt = await candlesFor(best.attributes.address, best).catch(soft([] as number[][]));
       if (alt.length > rows.length) { rows = alt; source = `${best.attributes.name} on ${best.relationships?.dex?.data?.id ?? "another market"}`; }
     }
   }
@@ -156,7 +172,7 @@ async function candlesFor(addr: string, gtPool: any): Promise<number[][]> {
 let createCtx: { token: string; price: number; sym: string } | null = null;
 async function offerCreate(token: string, pools: any[]) {
   const withSol = pools.find((p) => [gtMint(p.relationships?.base_token?.data?.id), gtMint(p.relationships?.quote_token?.data?.id)].includes(SOL));
-  const ti = await gt(`networks/solana/tokens/${token}`).catch(() => null);
+  const ti = await gt(`networks/solana/tokens/${token}`).catch(soft(null));
   const sym = ti?.data?.attributes?.symbol || "token";
   let price = 0;
   if (withSol) {
@@ -164,7 +180,7 @@ async function offerCreate(token: string, pools: any[]) {
     price = base === token ? Number(withSol.attributes?.base_token_price_quote_token) : Number(withSol.attributes?.quote_token_price_base_token);
   }
   if (!(price > 0)) {
-    const tUsd = Number(ti?.data?.attributes?.price_usd), sol = await gt(`networks/solana/tokens/${SOL}`).catch(() => null);
+    const tUsd = Number(ti?.data?.attributes?.price_usd), sol = await gt(`networks/solana/tokens/${SOL}`).catch(soft(null));
     const sUsd = Number(sol?.data?.attributes?.price_usd);
     if (tUsd > 0 && sUsd > 0) price = tUsd / sUsd;
   }
