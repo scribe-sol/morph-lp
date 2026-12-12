@@ -43,7 +43,7 @@ async function launch(e: Event) {
   const btn = $("go"); btn.disabled = true;
   try {
     const mintKp = solanaWeb3.Keypair.generate();
-    log("Uploading the image and details to pump.fun…");
+    log("Saving the image and details…");
     const r = await fetch("/api/pump-create", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({
