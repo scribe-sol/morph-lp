@@ -1,0 +1,123 @@
+// Rebalancing, shared by the website (/api/rebalance) and the keeper (`morph keep`).
+//
+// Morph's evolved shape has a rebalance trigger: when price drifts more than
+// trigger × halfWidth bins from the shape's centre, the shape is moved back onto
+// price. On-chain that is three steps, built here as plain transactions:
+//   1. withdraw everything from the Morph positions (and claim fees, close them)
+//   2. swap on the same pool to the token mix the shape needs at the new price
+//   3. reopen the same shape centred on the current active bin
+// Nothing here signs for the owner. The website has the wallet sign; the keeper
+// signs locally with the owner's own keypair.
+import { Keypair, PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+
+const big = (v) => BigInt(typeof v === "string" ? v : v?.toString?.() ?? "0");
+const toUnits = (v, d) => new BN(BigInt(Math.max(0, Math.floor(v * 10 ** d))).toString());
+
+/** Morph positions are contiguous segments of one shape, so their union is centred on the shape. */
+export function summarize(positions, activeBinId, decX, decY) {
+  if (!positions.length) return null;
+  let lo = Infinity, hi = -Infinity, x = 0n, y = 0n, fx = 0n, fy = 0n;
+  for (const p of positions) {
+    const d = p.positionData;
+    lo = Math.min(lo, d.lowerBinId); hi = Math.max(hi, d.upperBinId);
+    x += big(d.totalXAmount); y += big(d.totalYAmount); fx += big(d.feeX); fy += big(d.feeY);
+  }
+  const center = Math.round((lo + hi) / 2), halfWidth = Math.round((hi - lo) / 2);
+  return {
+    lowerBinId: lo, upperBinId: hi, center, halfWidth,
+    drift: activeBinId - center,
+    amountX: Number(x) / 10 ** decX, amountY: Number(y) / 10 ** decY,
+    feeX: Number(fx) / 10 ** decX, feeY: Number(fy) / 10 ** decY,
+  };
+}
+
+/** Is the shape far enough off price to rebalance? trigger is the genome's fraction of halfWidth. */
+export function needsRebalance(sum, trigger) {
+  if (!sum || !(sum.halfWidth > 0)) return false;
+  return Math.abs(sum.drift) > trigger * sum.halfWidth;
+}
+
+export async function positionsOf(dlmm, owner, only) {
+  const { activeBin, userPositions } = await dlmm.getPositionsByUserAndLbPair(owner);
+  const keep = only?.length ? new Set(only) : null;
+  return { activeBin, positions: userPositions.filter((p) => !keep || keep.has(p.publicKey.toBase58())) };
+}
+
+/**
+ * Build the full rebalance for `owner`: remove → swap → reopen.
+ * legs: the shape's segments [{ fromOffset, toOffset, xValueShare, yValueShare }] (from planSegments).
+ * Returns transactions in send order; reopen transactions are partially signed by their new position keys.
+ */
+export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995 }) {
+  if (!Array.isArray(legs) || !legs.length) throw new Error("no shape to rebalance into");
+  await dlmm.refetchStates();
+  const { activeBin, positions } = await positionsOf(dlmm, owner, only);
+  if (!positions.length) throw new Error("no Morph positions found for this wallet in this pool");
+  const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
+  const price = Number(activeBin.pricePerToken); // Y per X
+  const before = summarize(positions, activeBin.binId, decX, decY);
+
+  // 1) withdraw everything, claim fees, close the old positions (their rent comes back)
+  const txs = [], kinds = [], signers = [];
+  for (const p of positions) {
+    const d = p.positionData;
+    const empty = big(d.totalXAmount) === 0n && big(d.totalYAmount) === 0n && big(d.feeX) === 0n && big(d.feeY) === 0n;
+    const out = empty
+      ? [await dlmm.closePosition({ owner, position: p })]
+      : await dlmm.removeLiquidity({ user: owner, position: p.publicKey, fromBinId: d.lowerBinId, toBinId: d.upperBinId, bps: new BN(10000), shouldClaimAndClose: true });
+    for (const t of [out].flat()) { txs.push(t); kinds.push("withdraw"); signers.push(null); }
+  }
+
+  // 2) swap to the mix the shape needs at today's price
+  let X = before.amountX + before.feeX, Y = before.amountY + before.feeY;
+  const xs = legs.reduce((s, l) => s + l.xValueShare, 0), ys = legs.reduce((s, l) => s + l.yValueShare, 0);
+  const V = X * price + Y, wantXValue = (V * xs) / (xs + ys);
+  const gap = X * price - wantXValue; // >0: too much X
+  let swap = null;
+  if (Math.abs(gap) > V * 0.01) {
+    const swapForY = gap > 0;
+    const inAmt = swapForY ? gap / price : -gap;
+    const inUnits = toUnits(inAmt, swapForY ? decX : decY);
+    const arrays = await dlmm.getBinArrayForSwap(swapForY, 6);
+    const q = dlmm.swapQuote(inUnits, swapForY, new BN(Math.round(slippagePct * 100)), arrays);
+    const minOut = Number(q.minOutAmount.toString()) / 10 ** (swapForY ? decY : decX);
+    const used = Number(q.consumedInAmount.toString()) / 10 ** (swapForY ? decX : decY);
+    const tx = await dlmm.swap({
+      inToken: swapForY ? dlmm.tokenX.publicKey : dlmm.tokenY.publicKey,
+      outToken: swapForY ? dlmm.tokenY.publicKey : dlmm.tokenX.publicKey,
+      inAmount: q.consumedInAmount, minOutAmount: q.minOutAmount,
+      lbPair: dlmm.pubkey, user: owner, binArraysPubkey: q.binArraysPubkey,
+    });
+    txs.push(tx); kinds.push("swap"); signers.push(null);
+    if (swapForY) { X -= used; Y += minOut; } else { Y -= used; X += minOut; }
+    swap = { direction: swapForY ? "X→Y" : "Y→X", in: used, minOut, priceImpactPct: Number(q.priceImpact?.toString?.() ?? 0) };
+  }
+
+  // 3) reopen the same shape on the current active bin (a hair under 100% to absorb rounding and fees)
+  const opened = [];
+  for (const l of legs) {
+    const amountX = l.toOffset < 0 || xs <= 0 ? 0 : (X * keep * l.xValueShare) / xs;
+    const amountY = l.fromOffset > 0 || ys <= 0 ? 0 : (Y * keep * l.yValueShare) / ys;
+    if (amountX <= 0 && amountY <= 0) continue;
+    const position = Keypair.generate();
+    const tx = await dlmm.initializePositionAndAddLiquidityByStrategy({
+      positionPubKey: position.publicKey, user: owner,
+      totalXAmount: toUnits(amountX, decX), totalYAmount: toUnits(amountY, decY),
+      strategy: { minBinId: activeBin.binId + l.fromOffset, maxBinId: activeBin.binId + l.toOffset, strategyType: 0 /* Spot */ },
+      slippage: slippagePct,
+    });
+    txs.push(tx); kinds.push("open"); signers.push(position);
+    opened.push({ position: position.publicKey.toBase58(), fromBinId: activeBin.binId + l.fromOffset, toBinId: activeBin.binId + l.toOffset, amountX, amountY });
+  }
+
+  // one fresh blockhash and fee payer for the whole batch, then the new position keys sign
+  const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
+  txs.forEach((t, i) => {
+    t.feePayer = owner; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight;
+    if (signers[i]) t.partialSign(signers[i]);
+  });
+  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened };
+}
+
+export const asPubkey = (s) => new PublicKey(s);
