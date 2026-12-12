@@ -103,6 +103,7 @@ const ago = (t: number) => { const s = Math.max(0, Date.now() / 1000 - t); retur
 async function history() {
   try {
     const h = await j(`/api/history?pool=${poolAddr}&owner=${dev}`);
+    if (!h.complete) setTimeout(history, 4000); // still reading older transactions
     $("s-rm").textContent = String(h.remorphs);
     const rows = h.rows.filter((r: any) => WHAT[r.kind]);
     $("htable").innerHTML = rows.length ? rows.map((r: any) =>
