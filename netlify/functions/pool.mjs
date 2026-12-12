@@ -9,11 +9,12 @@ export default handle(async (req) => {
   const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
   // real liquidity around price: value of each bin in token Y, offsets -70..+70
   const { bins } = await dlmm.getBinsAroundActiveBin(70, 70);
-  const depthY = new Array(141).fill(0);
+  const depthY = new Array(141).fill(0), sideY = new Array(141).fill(0);
   for (const b of bins) {
     const o = b.binId - active.binId;
     if (o < -70 || o > 70) continue;
-    depthY[o + 70] = (Number(b.xAmount.toString()) / 10 ** decX) * Number(b.pricePerToken) + Number(b.yAmount.toString()) / 10 ** decY;
+    sideY[o + 70] = Number(b.yAmount.toString()) / 10 ** decY;
+    depthY[o + 70] = (Number(b.xAmount.toString()) / 10 ** decX) * Number(b.pricePerToken) + sideY[o + 70];
   }
   return {
     address,
@@ -26,6 +27,7 @@ export default handle(async (req) => {
     decimalsY: decY,
     baseFeePct: Number(fee.baseFeeRatePercentage),
     depthY,
+    sideY, // the token-Y part of each bin's value
   };
 });
 
