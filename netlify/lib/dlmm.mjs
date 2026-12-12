@@ -5,6 +5,9 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import dlmmPkg from "./dlmm-sdk.cjs"; // CJS build: the SDK's ESM build has a broken import
 export const DLMM = dlmmPkg.default ?? dlmmPkg;
 export const StrategyType = dlmmPkg.StrategyType;
+export const ActivationType = dlmmPkg.ActivationType;
+export const deriveCustomizablePermissionlessLbPair = dlmmPkg.deriveCustomizablePermissionlessLbPair;
+export const LBCLMM_PROGRAM_IDS = dlmmPkg.LBCLMM_PROGRAM_IDS;
 
 // Your RPC first (SOLANA_RPC_URL), then the public endpoint as a fallback,
 // so a misconfigured or rate-limited key never takes the site down.
