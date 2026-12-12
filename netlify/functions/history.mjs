@@ -7,6 +7,7 @@
 //   swap    – swapped through the pool (e.g. a re-morph's balancing swap)
 // Plus the owner's SOL change per transaction, so deposits can be traced.
 import { connection, handle, HttpError, pubkey } from "../lib/dlmm.mjs";
+import { getStore } from "@netlify/blobs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
@@ -27,26 +28,45 @@ export default handle(async (req) => {
   const pool = q.get("pool") || "", owner = q.get("owner") || "";
   if (!B58.test(pool) || !B58.test(owner)) throw new HttpError(400, "bad pool or owner");
   const conn = await connection();
-  const sigs = await conn.getSignaturesForAddress(pubkey(owner, "wallet"), { limit: 60 });
+  const sigs = await conn.getSignaturesForAddress(pubkey(owner, "wallet"), { limit: 40 });
   const ok = sigs.filter((s) => !s.err);
-  // Raw JSON-RPC batch: newer transaction versions break the web3.js parser, so read them generically.
-  const res = await fetch(conn.rpcEndpoint, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify(ok.map((s, i) => ({ jsonrpc: "2.0", id: i, method: "getTransaction",
-      params: [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "confirmed" }] }))),
-  }).then((r) => r.json());
-  const byId = new Map((Array.isArray(res) ? res : []).map((r) => [r.id, r.result]));
+  // Transactions never change, so each one is read from the RPC once and cached (keeps us under rate limits).
+  const store = getStore({ name: "tx-cache" });
+  const seen = new Map();
+  await Promise.all(ok.map(async (s) => { const v = await store.get(s.signature, { type: "json" }).catch(() => null); if (v) seen.set(s.signature, v); }));
+  const need = ok.filter((s) => !seen.has(s.signature));
+  const rpcOne = async (sig) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const r = await fetch(conn.rpcEndpoint, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction",
+          params: [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "confirmed" }] }) });
+      if (r.status === 429) { await new Promise((ok2) => setTimeout(ok2, 400 * (attempt + 1))); continue; }
+      const tx = (await r.json().catch(() => ({}))).result;
+      if (!tx?.meta) return null;
+      const keys = (tx.transaction?.message?.accountKeys || []).map((k) => (typeof k === "string" ? k : k.pubkey));
+      return { keys, logs: tx.meta.logMessages || [], pre: tx.meta.preBalances, post: tx.meta.postBalances, time: tx.blockTime };
+    }
+    return null;
+  };
+  const started = Date.now();
+  for (let i = 0; i < need.length && Date.now() - started < 6500; i += 4) {
+    const chunk = need.slice(i, i + 4);
+    const got = await Promise.all(chunk.map((s) => rpcOne(s.signature)));
+    await Promise.all(chunk.map(async (s, k) => {
+      if (!got[k]) return;
+      // keep only what we use, and only the accounts that matter here
+      const v = { pool: got[k].keys.includes(pool), oi: got[k].keys.indexOf(owner), logs: got[k].logs.filter((l) => l.includes("Instruction: ")), pre: got[k].pre, post: got[k].post, time: got[k].time };
+      v.solDelta = v.oi >= 0 ? (v.post[v.oi] - v.pre[v.oi]) / 1e9 : 0; delete v.pre; delete v.post;
+      seen.set(s.signature, v);
+      await store.setJSON(s.signature, v).catch(() => {});
+    }));
+  }
   const rows = [];
-  ok.forEach((s, i) => {
-    const tx = byId.get(i);
-    if (!tx?.meta) return;
-    const keys = (tx.transaction?.message?.accountKeys || []).map((k) => (typeof k === "string" ? k : k.pubkey));
-    const logs = tx.meta.logMessages || [];
-    if (!keys.includes(pool)) return;
-    const oi = keys.indexOf(owner);
-    const solDelta = oi >= 0 ? (tx.meta.postBalances[oi] - tx.meta.preBalances[oi]) / 1e9 : 0;
-    rows.push({ sig: s.signature, time: tx.blockTime ?? s.blockTime, kind: label(logs), solDelta });
-  });
+  for (const s of ok) {
+    const v = seen.get(s.signature);
+    if (!v?.pool) continue;
+    rows.push({ sig: s.signature, time: v.time ?? s.blockTime, kind: label(v.logs), solDelta: v.solDelta });
+  }
   // Group transactions sent within 2 minutes of each other into one action.
   // A group that pulls liquidity and puts it back (after the first deploy) is one re-morph.
   const asc = [...rows].reverse();
@@ -67,7 +87,7 @@ export default handle(async (req) => {
     group.push(r);
   }
   flush();
-  return { remorphs, rows };
+  return { remorphs, rows, complete: need.every((s) => seen.has(s.signature)) };
 });
 
 export const config = { path: "/api/history" };
