@@ -461,10 +461,19 @@ async function deploy() {
 // relay one signed transaction (one per request keeps every call well under the function time limit)
 async function sendOne(tx: any): Promise<{ ok: boolean; sig?: string; err?: string }> {
   const r = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [bytesToB64(tx.serialize())] }) });
-  const j = await r.json().catch(() => ({}));
-  const x = j.results?.[0];
-  if (!r.ok || !x) return { ok: false, err: j.error || "send failed" };
-  return x.ok ? { ok: true, sig: x.sig } : { ok: false, sig: x.sig, err: typeof x.err === "string" ? x.err : JSON.stringify(x.err) };
+  const j = await r.json().catch(() => null);
+  const x = j?.results?.[0];
+  if (!r.ok || !x) return { ok: false, err: j?.error || `the server didn't answer (HTTP ${r.status}); check your wallet on Solscan before retrying` };
+  if (!x.ok) return { ok: false, sig: x.sig, err: typeof x.err === "string" ? x.err : JSON.stringify(x.err) };
+  if (!x.pending) return { ok: true, sig: x.sig };
+  // sent but not confirmed yet: wait for Solana from here (up to ~90s)
+  for (let i = 0; i < 45; i++) {
+    await sleep(2000);
+    const s = await fetch(`/api/status?sig=${x.sig}`).then((q) => q.json()).catch(() => null);
+    if (s?.state === "confirmed") return { ok: true, sig: x.sig };
+    if (s?.state === "failed") return { ok: false, sig: x.sig, err: JSON.stringify(s.err) };
+  }
+  return { ok: false, sig: x.sig, err: "not confirmed after 90 seconds; check it on Solscan before retrying" };
 }
 
 // ---------------- keep it in shape (rebalancing) ----------------
@@ -646,7 +655,7 @@ async function signAndSend(txs: any[], label: (i: number) => string, log: (h: st
   const sigs: string[] = [];
   for (let i = 0; i < signed.length; i++) {
     const x = await sendOne(signed[i]);
-    if (!x.ok) throw new Error(`${label(i)} failed: ${x.err}`);
+    if (!x.ok) throw new Error(`${label(i)} failed: ${x.err}${x.sig ? ` (transaction ${x.sig.slice(0, 10)}…)` : ""}`);
     sigs.push(x.sig!); log(`${label(i)} · <a href="https://solscan.io/tx/${esc(x.sig)}" target="_blank" rel="noopener">Solscan</a>`);
   }
   return sigs;
