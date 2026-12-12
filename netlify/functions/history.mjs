@@ -29,15 +29,23 @@ export default handle(async (req) => {
   const conn = await connection();
   const sigs = await conn.getSignaturesForAddress(pubkey(owner, "wallet"), { limit: 60 });
   const ok = sigs.filter((s) => !s.err);
-  const txs = await conn.getParsedTransactions(ok.map((s) => s.signature), { maxSupportedTransactionVersion: 0 });
+  // Raw JSON-RPC batch: newer transaction versions break the web3.js parser, so read them generically.
+  const res = await fetch(conn.rpcEndpoint, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify(ok.map((s, i) => ({ jsonrpc: "2.0", id: i, method: "getTransaction",
+      params: [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "confirmed" }] }))),
+  }).then((r) => r.json());
+  const byId = new Map((Array.isArray(res) ? res : []).map((r) => [r.id, r.result]));
   const rows = [];
-  txs.forEach((tx, i) => {
-    if (!tx) return;
-    const keys = tx.transaction.message.accountKeys.map((k) => k.pubkey.toBase58());
+  ok.forEach((s, i) => {
+    const tx = byId.get(i);
+    if (!tx?.meta) return;
+    const keys = (tx.transaction?.message?.accountKeys || []).map((k) => (typeof k === "string" ? k : k.pubkey));
+    const logs = tx.meta.logMessages || [];
     if (!keys.includes(pool)) return;
     const oi = keys.indexOf(owner);
     const solDelta = oi >= 0 ? (tx.meta.postBalances[oi] - tx.meta.preBalances[oi]) / 1e9 : 0;
-    rows.push({ sig: ok[i].signature, time: tx.blockTime, kind: label(tx.meta.logMessages || []), solDelta });
+    rows.push({ sig: s.signature, time: tx.blockTime ?? s.blockTime, kind: label(logs), solDelta });
   });
   // A re-morph sent as several transactions within ~2 minutes (pull, swap, redeploy) counts once.
   const asc = [...rows].reverse();
