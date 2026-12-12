@@ -99,8 +99,8 @@ async function openPool(info: PoolInfo, tokenHint?: string, allowShort = false):
   pool = info;
   const tx = await gt(`networks/solana/tokens/${pool.mintX}`).catch(soft(null));
   const ty = await gt(`networks/solana/tokens/${pool.mintY}`).catch(soft(null));
-  pool.symX = tx?.data?.attributes?.symbol || "X";
-  pool.symY = ty?.data?.attributes?.symbol || "Y";
+  pool.symX = tx?.data?.attributes?.symbol || (pool.mintX === SOL ? "SOL" : "coin");
+  pool.symY = ty?.data?.attributes?.symbol || (pool.mintY === SOL ? "SOL" : "coin");
   pool.priceUsdY = Number(ty?.data?.attributes?.price_usd) || 0;
   const pj = await gt(`networks/solana/pools/${pool.address}`).catch(soft(null));
   const depthUsd = (pool.depthY ?? []).reduce((a, v) => a + v, 0) * (pool.priceUsdY || 0);
@@ -672,13 +672,14 @@ async function morphIt() {
       else { info = d; token = d.mintX === SOL ? d.mintY : d.mintX; }
     }
     // Morph liquidity for a coin is the dev's: only the wallet that launched it can deploy
-    const cr = await (await fetch(`/api/creator?mint=${token}`)).json().catch(() => ({}));
+    const cr = await (await fetch(`/api/coin?mint=${token}`)).json().catch(() => ({}));
     if (cr.creator && cr.creator !== owner) throw new Error(`Only this coin's dev wallet (${cr.creator.slice(0, 4)}…${cr.creator.slice(-4)}, the wallet that launched it) can deploy Morph liquidity for it. Connect that wallet and try again.`);
     let markets: any[] = [];
     if (!info) {
       const tp = await gt(`networks/solana/tokens/${token}/pools?page=1`).catch(soft(null));
       markets = tp?.data ?? [];
-      if (!markets.length) throw new Error("No markets found for this coin yet.");
+      // brand-new coins aren't on price sites yet; pump.fun's own curve still gives a price
+      if (!markets.length && !(cr.priceSol > 0)) throw new Error("No price for this coin yet. If it just launched, wait a minute and try again.");
       const solSide = (p: any) => [gtMint(p.relationships?.base_token?.data?.id), gtMint(p.relationships?.quote_token?.data?.id)].includes(SOL);
       for (const p of markets.filter((p) => solSide(p) && /meteora/i.test(String(p.relationships?.dex?.data?.id)) && !/damm|dbc|dyn/i.test(String(p.relationships?.dex?.data?.id)))) {
         const pr = await fetch(`/api/pool?address=${p.attributes?.address}`);
@@ -687,7 +688,7 @@ async function morphIt() {
     }
     if (info) S.done("found it");
     else {
-      const price = await priceInSol(token, markets);
+      const price = (markets.length ? await priceInSol(token, markets) : 0) || cr.priceSol || 0;
       if (!(price > 0)) throw new Error("This coin has no price yet, so there's nothing to start a pool from.");
       S.note("none yet, creating one");
       const ok = await confirmBox(`This coin has no Meteora pool yet. Create a <b>coin / SOL</b> pool at today's price (${esc(fmt(price))} SOL)? Meteora charges about ${(0.0072 + 2 * RENT_BINARRAY).toFixed(2)} SOL to set up a new pool and its price storage. Your wallet will ask you to approve it.`);
