@@ -664,26 +664,32 @@ async function morphIt() {
     // 1) find or create the Meteora pool
     S.step("Finding your coin's pool");
     let info: PoolInfo | null = null, token = addr, created = false;
+    // one-click works in SOL: use the coin's coin/SOL Meteora pool, or make one
     const direct = await fetch(`/api/pool?address=${addr}`);
-    if (direct.ok) { info = await direct.json(); token = info!.mintX === SOL ? info!.mintY : info!.mintX; }
+    if (direct.ok) {
+      const d: PoolInfo = await direct.json();
+      if (d.mintX !== SOL && d.mintY !== SOL) token = d.mintX; // a coin/USDC (etc.) pool: look for its SOL pool instead
+      else { info = d; token = d.mintX === SOL ? d.mintY : d.mintX; }
+    }
     let markets: any[] = [];
     if (!info) {
-      const tp = await gt(`networks/solana/tokens/${addr}/pools?page=1`).catch(soft(null));
+      const tp = await gt(`networks/solana/tokens/${token}/pools?page=1`).catch(soft(null));
       markets = tp?.data ?? [];
       if (!markets.length) throw new Error("No markets found for this coin yet.");
-      for (const p of markets.filter((p) => /meteora/i.test(String(p.relationships?.dex?.data?.id)) && !/damm|dbc|dyn/i.test(String(p.relationships?.dex?.data?.id)))) {
+      const solSide = (p: any) => [gtMint(p.relationships?.base_token?.data?.id), gtMint(p.relationships?.quote_token?.data?.id)].includes(SOL);
+      for (const p of markets.filter((p) => solSide(p) && /meteora/i.test(String(p.relationships?.dex?.data?.id)) && !/damm|dbc|dyn/i.test(String(p.relationships?.dex?.data?.id)))) {
         const pr = await fetch(`/api/pool?address=${p.attributes?.address}`);
-        if (pr.ok) { info = await pr.json(); break; }
+        if (pr.ok) { const d: PoolInfo = await pr.json(); if (d.mintX === SOL || d.mintY === SOL) { info = d; break; } }
       }
     }
     if (info) S.done("found it");
     else {
-      const price = await priceInSol(addr, markets);
+      const price = await priceInSol(token, markets);
       if (!(price > 0)) throw new Error("This coin has no price yet, so there's nothing to start a pool from.");
       S.note("none yet, creating one");
       const ok = await confirmBox(`This coin has no Meteora pool yet. Create a <b>coin / SOL</b> pool at today's price (${esc(fmt(price))} SOL)? Meteora charges about ${(0.0072 + 2 * RENT_BINARRAY).toFixed(2)} SOL to set up a new pool and its price storage. Your wallet will ask you to approve it.`);
       if (!ok) throw new Error("Stopped before creating the pool.");
-      const r = await fetch("/api/create-pool", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: owner, mintX: addr, mintY: SOL, binStep: 100, feeBps: 100, price }) });
+      const r = await fetch("/api/create-pool", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: owner, mintX: token, mintY: SOL, binStep: 100, feeBps: 100, price }) });
       const j = await r.json(); if (!r.ok) throw new Error(j.error || "could not build the pool");
       if (!j.exists) { await signAndSend([solanaWeb3.Transaction.from(b64ToBytes(j.tx))], () => "Pool created", (h) => S.note(h)); created = true; }
       for (let i = 0; i < 20 && !info; i++) { await sleep(1500); const pr = await fetch(`/api/pool?address=${j.pool}`); if (pr.ok) info = await pr.json(); }
