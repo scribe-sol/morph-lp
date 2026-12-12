@@ -571,7 +571,7 @@ async function rebalance(auto = false, addCoin = 0) {
     const only = strategy?.positions?.length ? strategy.positions.filter((a) => state.positions.some((p: any) => p.address === a)) : undefined;
     const r = await fetch("/api/rebalance", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pool: pool.address, owner, legs: st.legs, positions: only?.length ? only : undefined, slippagePct: st.slippagePct || 1, addCoin: addCoin > 0 ? addCoin : undefined }),
+      body: JSON.stringify({ pool: pool.address, owner, legs: st.legs, positions: only?.length ? only : undefined, slippagePct: st.slippagePct || 1, addCoin: addCoin > 0 ? addCoin : undefined, claimCreatorFees: ($("cfees") as HTMLInputElement)?.checked !== false }),
     });
     const b = await r.json();
     if (!r.ok) throw new Error(b.error || "could not build the rebalance");
@@ -579,10 +579,10 @@ async function rebalance(auto = false, addCoin = 0) {
     const steps = `${b.kinds.filter((k: string) => k === "withdraw").length} withdraw, ${b.swap ? `1 swap (${esc(b.swap.direction)})` : "no swap"}, ${b.opened.length} reopen`;
     const pct = b.volatility ? Math.round((b.volatility.factor - 1) * 100) : 0;
     const width = Math.abs(pct) < 2 ? "same width" : pct > 0 ? `${pct}% wider (pool is volatile)` : `${-pct}% tighter (pool is calm)`;
-    const fees = b.compounded && (b.compounded.feeX > 0 || b.compounded.feeY > 0) ? " Earned fees go back into the new shape." : "";
+    const fees = (b.compounded && (b.compounded.feeX > 0 || b.compounded.feeY > 0) ? " Earned fees go back into the new shape." : "") + (b.creatorFees > 0 ? ` Plus ${fmt(b.creatorFees)} SOL of creator fees.` : "");
     log.innerHTML += `<div>${steps}. New shape: ${width}.${fees} Waiting for your wallet…</div>`;
     const signed = wallet.signAllTransactions ? await wallet.signAllTransactions(txs) : await (async () => { const o = []; for (const t of txs) o.push(await wallet.signTransaction(t)); return o; })();
-    const label: Record<string, string> = { withdraw: "Withdrew", swap: "Swapped", open: "Reopened" };
+    const label: Record<string, string> = { claim: "Claimed creator fees", withdraw: "Withdrew", swap: "Swapped", open: "Reopened" };
     let done = 0, failedAt = -1;
     for (let i = 0; i < signed.length; i++) {
       const x = await sendOne(signed[i]);

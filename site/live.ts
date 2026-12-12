@@ -103,6 +103,7 @@ const WHAT: Record<string, string> = {
   remorph: "Re-morphed: shape moved to the new price",
   remove: "Liquidity pulled (re-morph started)",
   swap: "Balancing swap",
+  fees: "Creator fees claimed into liquidity",
 };
 const ago = (t: number) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? `${Math.round(s)}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : new Date(t * 1000).toLocaleDateString(); };
 async function history() {
@@ -110,6 +111,7 @@ async function history() {
     const h = await j(`/api/history?pool=${poolAddr}&owner=${dev}`);
     if (!h.complete) setTimeout(history, 4000); // still reading older transactions
     $("s-rm").textContent = String(h.remorphs);
+    j(`/api/creator-fees?creator=${dev}`).then((c) => { $("s-cf").textContent = `${fmt(c.claimable)} SOL`; }).catch(() => {});
     const rows = h.rows.filter((r: any) => WHAT[r.kind]);
     $("htable").innerHTML = rows.length ? rows.map((r: any) =>
       `<tr><td>${ago(r.time)}</td><td>${WHAT[r.kind]}</td><td><a href="https://solscan.io/tx/${esc(r.sig)}" target="_blank" rel="noopener">${esc(r.sig.slice(0, 6))}…${esc(r.sig.slice(-4))}</a></td></tr>`).join("")
