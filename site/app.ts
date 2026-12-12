@@ -438,20 +438,164 @@ async function deploy() {
     const txs = built.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b)));
     log.innerHTML += "<div>Waiting for your wallet…</div>";
     const signed = wallet.signAllTransactions ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])];
-    log.innerHTML += "<div>Sending…</div>";
-    const s = await fetch("/api/send", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ txs: signed.map((t: any) => bytesToB64(t.serialize())) }),
-    });
-    const sent = await s.json();
-    if (!s.ok) throw new Error(sent.error || "send failed");
-    log.innerHTML = sent.results.map((x: any, i: number) => x.ok
-      ? `<div>Position ${i + 1} opened · <a href="https://solscan.io/tx/${esc(x.sig)}" target="_blank" rel="noopener">view on Solscan</a></div>`
-      : `<div class="status err">Position ${i + 1} failed: ${esc(typeof x.err === "string" ? x.err : JSON.stringify(x.err))}</div>`).join("") +
-      `<div class="mute">Manage your positions on <a href="https://app.meteora.ag/dlmm/${esc(pool.address)}" target="_blank" rel="noopener">Meteora</a>.</div>`;
+    log.innerHTML = "";
+    const opened: string[] = [];
+    for (let i = 0; i < signed.length; i++) {
+      const x = await sendOne(signed[i]);
+      if (x.ok) {
+        opened.push(built.positions[i]);
+        log.innerHTML += `<div>Position ${i + 1} opened · <a href="https://solscan.io/tx/${esc(x.sig)}" target="_blank" rel="noopener">view on Solscan</a></div>`;
+      } else { log.innerHTML += `<div class="status err">Position ${i + 1} failed: ${esc(x.err)}</div>`; break; }
+    }
+    if (opened.length) saveStrategy(user, opened);
+    log.innerHTML += `<div class="mute">Manage your positions on <a href="https://app.meteora.ag/dlmm/${esc(pool.address)}" target="_blank" rel="noopener">Meteora</a>, or keep them in shape below.</div>`;
   } catch (e: any) {
     log.innerHTML += `<div class="status err">${esc(e?.message ?? e)}</div>`;
   } finally { btn.disabled = false; syncButtons(); }
+}
+
+// relay one signed transaction (one per request keeps every call well under the function time limit)
+async function sendOne(tx: any): Promise<{ ok: boolean; sig?: string; err?: string }> {
+  const r = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [bytesToB64(tx.serialize())] }) });
+  const j = await r.json().catch(() => ({}));
+  const x = j.results?.[0];
+  if (!r.ok || !x) return { ok: false, err: j.error || "send failed" };
+  return x.ok ? { ok: true, sig: x.sig } : { ok: false, sig: x.sig, err: typeof x.err === "string" ? x.err : JSON.stringify(x.err) };
+}
+
+// ---------------- keep it in shape (rebalancing) ----------------
+interface Strategy {
+  pool: string; owner: string; legs: { fromOffset: number; toOffset: number; xValueShare: number; yValueShare: number; valueShare: number }[];
+  halfWidth: number; trigger: number; genes: number[]; positions: string[]; slippagePct: number; savedAt: string;
+}
+const stratKey = (poolAddr: string, owner: string) => `morph:strategy:${poolAddr}:${owner}`;
+function loadStrategy(poolAddr: string, owner: string): Strategy | null {
+  try { return JSON.parse(localStorage.getItem(stratKey(poolAddr, owner)) || "null"); } catch { return null; }
+}
+function storeStrategy(st: Strategy) { try { localStorage.setItem(stratKey(st.pool, st.owner), JSON.stringify(st)); } catch { /* storage unavailable */ } }
+function strategyFromChampion(owner: string, positions: string[]): Strategy | null {
+  if (!pool || !champ) return null;
+  const shape = decode(champ.genes);
+  const plan = planSegments(shape, 6);
+  return {
+    pool: pool.address, owner, positions, slippagePct: 1, savedAt: new Date().toISOString(),
+    legs: plan.segments.map((g) => ({ fromOffset: g.fromOffset, toOffset: g.toOffset, xValueShare: g.xValueShare, yValueShare: g.yValueShare, valueShare: g.valueShare })),
+    halfWidth: shape.halfWidth, trigger: shape.rebalanceTrigger, genes: Array.from(champ.genes),
+  };
+}
+function saveStrategy(owner: string, positions: string[]) { const st = strategyFromChampion(owner, positions); if (st) storeStrategy(st); }
+
+let strategy: Strategy | null = null;
+let posState: any = null;
+let rebalancing = false;
+let autoTimer: number | null = null;
+
+async function checkPositions(quiet = false) {
+  const info = $("posinfo");
+  if (!pool) { info.textContent = "Load the pool you deployed to first."; return null; }
+  if (!wallet) { if (quiet) return null; await connect(); if (!wallet) return null; }
+  const owner = wallet.publicKey.toString();
+  strategy = loadStrategy(pool.address, owner);
+  if (!quiet) info.textContent = "Reading your positions…";
+  const r = await fetch(`/api/positions?pool=${pool.address}&owner=${owner}`);
+  const j = await r.json();
+  if (!r.ok) { info.textContent = j.error || "Could not read positions."; return null; }
+  posState = j;
+  const sum = j.summary;
+  if (!sum) {
+    info.textContent = "No positions for this wallet in this pool yet. Deploy a shape above first.";
+    ($("rebbtn") as HTMLButtonElement).disabled = true; ($("keeperbtn") as HTMLButtonElement).disabled = !strategy;
+    return j;
+  }
+  // a stored strategy only tracks its own positions; fall back to the live champion's shape
+  const st = strategy ?? strategyFromChampion(owner, []);
+  const trigBins = st ? Math.max(1, st.trigger * sum.halfWidth) : NaN;
+  const due = st ? Math.abs(sum.drift) > trigBins : false;
+  const span = Math.max(sum.halfWidth * 2, Math.abs(sum.drift) * 2 + 4, 10);
+  const pos = (b: number) => Math.min(100, Math.max(0, 50 + (b / span) * 100));
+  info.innerHTML = `
+    <div class="kv"><span><b>${j.positions.length}</b> position${j.positions.length > 1 ? "s" : ""}</span>
+      <span>holding <b>${fmt(sum.amountX)} ${esc(pool.symX)}</b> + <b>${fmt(sum.amountY)} ${esc(pool.symY)}</b></span>
+      <span>unclaimed fees <b>${fmt(sum.feeX)} ${esc(pool.symX)}</b> + <b>${fmt(sum.feeY)} ${esc(pool.symY)}</b></span></div>
+    <div class="drift" title="shaded: your range · line: current price">
+      <i style="left:${pos(-sum.halfWidth)}%;width:${pos(sum.halfWidth) - pos(-sum.halfWidth)}%"></i><b style="left:${pos(sum.drift)}%"></b></div>
+    <div class="kv"><span>price is <b>${Math.abs(sum.drift)} bins ${sum.drift >= 0 ? "above" : "below"}</b> the shape's centre</span>
+      ${st ? `<span>rebalance trigger <b>${trigBins.toFixed(0)} bins</b></span><span><b class="${due ? "" : "mute"}">${due ? "Rebalance due" : "In shape"}</b></span>` : `<span>No saved shape for these positions. Evolve a champion to rebalance into it.</span>`}
+      ${!strategy && st ? `<span class="mute">using the current champion's shape</span>` : ""}</div>`;
+  ($("rebbtn") as HTMLButtonElement).disabled = !st || rebalancing;
+  ($("keeperbtn") as HTMLButtonElement).disabled = !st;
+  return { ...j, due, st };
+}
+
+async function rebalance(auto = false) {
+  if (rebalancing || !pool) return;
+  const state = await checkPositions(auto);
+  if (!state?.summary || !state.st) return;
+  if (auto && !state.due) return;
+  const st: Strategy = state.st;
+  const owner = wallet.publicKey.toString();
+  const log = $("reblog");
+  if (!auto) {
+    const tracked = strategy?.positions?.length ? "the positions Morph opened" : `all ${state.positions.length} of your positions in this pool`;
+    const ok = await confirmBox(`Rebalance ${tracked}? Morph will withdraw them (claiming fees), swap to the right mix on this pool, and reopen the shape on today's price. Your wallet will ask you to approve every step at once.`);
+    if (!ok) return;
+  }
+  rebalancing = true; ($("rebbtn") as HTMLButtonElement).disabled = true;
+  try {
+    log.innerHTML = `<div>${auto ? "Rebalance due. " : ""}Building the rebalance…</div>`;
+    const only = strategy?.positions?.length ? strategy.positions.filter((a) => state.positions.some((p: any) => p.address === a)) : undefined;
+    const r = await fetch("/api/rebalance", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ pool: pool.address, owner, legs: st.legs, positions: only?.length ? only : undefined, slippagePct: st.slippagePct || 1 }),
+    });
+    const b = await r.json();
+    if (!r.ok) throw new Error(b.error || "could not build the rebalance");
+    const txs = b.txs.map((x: string) => solanaWeb3.Transaction.from(b64ToBytes(x)));
+    const steps = `${b.kinds.filter((k: string) => k === "withdraw").length} withdraw, ${b.swap ? `1 swap (${esc(b.swap.direction)})` : "no swap"}, ${b.opened.length} reopen`;
+    log.innerHTML += `<div>${steps}. Waiting for your wallet…</div>`;
+    const signed = wallet.signAllTransactions ? await wallet.signAllTransactions(txs) : await (async () => { const o = []; for (const t of txs) o.push(await wallet.signTransaction(t)); return o; })();
+    const label: Record<string, string> = { withdraw: "Withdrew", swap: "Swapped", open: "Reopened" };
+    let done = 0, failedAt = -1;
+    for (let i = 0; i < signed.length; i++) {
+      const x = await sendOne(signed[i]);
+      if (!x.ok) { failedAt = i; log.innerHTML += `<div class="status err">Step ${i + 1} (${esc(b.kinds[i])}) failed: ${esc(x.err)}</div>`; break; }
+      done++;
+      log.innerHTML += `<div>${label[b.kinds[i]] ?? "Sent"} · <a href="https://solscan.io/tx/${esc(x.sig)}" target="_blank" rel="noopener">Solscan</a></div>`;
+    }
+    if (failedAt < 0) {
+      storeStrategy({ ...st, owner, positions: b.opened.map((o: any) => o.position), savedAt: new Date().toISOString() });
+      log.innerHTML += `<div><b>Back in shape</b>, centred on bin ${b.activeBinId}.</div>`;
+    } else if (b.kinds.slice(0, done).includes("withdraw")) {
+      const reopened = b.opened.slice(0, Math.max(0, done - b.kinds.indexOf("open"))).map((o: any) => o.position);
+      storeStrategy({ ...st, owner, positions: reopened, savedAt: new Date().toISOString() });
+      log.innerHTML += `<div class="mute">Anything withdrawn but not reopened is back in your wallet. Use Review &amp; deploy above to reopen the shape.</div>`;
+    }
+    await checkPositions(true);
+  } catch (e: any) {
+    log.innerHTML += `<div class="status err">${esc(e?.message ?? e)}</div>`;
+    if (auto && /reject|denied|cancel/i.test(String(e?.message))) { ($("auto") as HTMLInputElement).checked = false; setAuto(false); log.innerHTML += `<div class="mute">Auto mode turned off because the wallet request was declined.</div>`; }
+  } finally { rebalancing = false; ($("rebbtn") as HTMLButtonElement).disabled = !posState?.summary; }
+}
+
+function setAuto(on: boolean) {
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+  if (!on) return;
+  const tick = () => { rebalance(true).catch(() => {}); };
+  tick();
+  autoTimer = window.setInterval(tick, 60_000);
+}
+
+function downloadKeeper() {
+  if (!pool || !wallet) return;
+  const owner = wallet.publicKey.toString();
+  const st = loadStrategy(pool.address, owner) ?? strategyFromChampion(owner, posState?.positions?.map((p: any) => p.address) ?? []);
+  if (!st) return;
+  const blob = new Blob([JSON.stringify({ ...st, poolName: pool.name, note: "Morph keeper file. Run: npx tsx src/cli.ts keep --strategy this-file.json --keypair <your keypair> --live" }, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `morph-keeper-${(pool.name || pool.address).replace(/[^A-Za-z0-9]+/g, "-")}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
 function confirmBox(html: string): Promise<boolean> {
@@ -483,6 +627,14 @@ function confirmBox(html: string): Promise<boolean> {
   $("wallet").addEventListener("click", connect);
   $("deploybtn").addEventListener("click", deploy);
   $("createbtn").addEventListener("click", createPool);
+  $("posbtn").addEventListener("click", () => checkPositions());
+  $("rebbtn").addEventListener("click", () => rebalance(false));
+  $("keeperbtn").addEventListener("click", downloadKeeper);
+  $("auto").addEventListener("change", async (e) => {
+    const on = (e.target as HTMLInputElement).checked;
+    if (on && !wallet) { await connect(); if (!wallet) { (e.target as HTMLInputElement).checked = false; return; } }
+    setAuto(on);
+  });
   const q = new URLSearchParams(location.search).get("pool") || new URLSearchParams(location.search).get("token");
   if (q) { ($("pool") as HTMLInputElement).value = q; loadPool(); }
   const ro = new ResizeObserver(() => { drawHero(); drawChart(); });

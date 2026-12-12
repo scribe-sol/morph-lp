@@ -122,6 +122,29 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
       <div class="note-box" id="deploynote">Load a real pool and evolve a champion to deploy. You'll need both tokens in your wallet in the amounts shown; every transaction is signed by you.</div>
     </div>
   </section>
+  <section class="panel" id="keepsec">
+<style>
+#keepsec .auto{display:flex;align-items:center;gap:8px;font-size:15px;min-height:44px}
+#keepsec .auto input{width:18px;height:18px;accent-color:var(--acc)}
+.drift{position:relative;height:10px;background:var(--bg);border:1px solid var(--line);border-radius:6px;margin:10px 0 4px}
+.drift i{position:absolute;top:-1px;bottom:-1px;background:color-mix(in srgb,var(--acc) 22%,transparent);border-radius:6px}
+.drift b{position:absolute;top:-5px;bottom:-5px;width:3px;margin-left:-1px;background:var(--ink);border-radius:2px}
+.kv{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:14px;margin-top:8px}
+#reblog{font-size:14px;margin-top:10px}
+#reblog div{padding:3px 0}
+</style>
+    <h3>Keep it in shape</h3>
+    <p class="small mute">When price drifts past the shape's trigger, Morph withdraws your positions in this pool, swaps to the right token mix on the same pool, and reopens the same shape on today's price. Fees you earned are claimed and go back in.</p>
+    <div class="runrow">
+      <button class="btn" id="posbtn">Check my positions</button>
+      <button class="btn primary" id="rebbtn" disabled>Rebalance now</button>
+      <label class="auto"><input type="checkbox" id="auto"> Auto-rebalance while this page is open</label>
+      <button class="btn" id="keeperbtn" disabled>Download keeper file</button>
+    </div>
+    <div id="posinfo" class="small mute">Load the pool you deployed to, connect your wallet, then check your positions.</div>
+    <div id="reblog"></div>
+    <div class="note-box">Auto mode checks every minute and asks your wallet to approve when a rebalance is due. For fully hands-off rebalancing, run the Morph keeper on your own computer or a server with the keeper file. See <a href="/docs#keeper">the docs</a>.</div>
+  </section>
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span>Market data: GeckoTerminal</span></div></footer>
 <script src="https://unpkg.com/@solana/web3.js@1.99.0/lib/index.iife.min.js"></script>

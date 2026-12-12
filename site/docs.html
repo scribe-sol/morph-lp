@@ -26,7 +26,7 @@
   <div><a href="/" class="hide-s">Home</a><a class="btn primary" href="/app">Launch app</a></div>
 </nav></header>
 <main class="wrap doc">
-  <nav><a href="#start">Using the app</a><a href="#shapes">Shapes</a><a href="#score">Scoring</a><a href="#evolve">Evolution</a><a href="#deploy">Deploying</a><a href="#cli">CLI</a><a href="#limits">Limits</a></nav>
+  <nav><a href="#start">Using the app</a><a href="#shapes">Shapes</a><a href="#score">Scoring</a><a href="#evolve">Evolution</a><a href="#deploy">Deploying</a><a href="#rebalance">Rebalancing</a><a href="#keeper">Keeper</a><a href="#cli">CLI</a><a href="#limits">Limits</a></nav>
   <article>
     <h2 id="start">Using the app</h2>
     <ol>
@@ -63,8 +63,31 @@
 
     <h2 id="deploy">Deploying</h2>
     <p>A Meteora position takes one strategy over a range of bins. Morph cuts the champion into up to six side-by-side ranges, choosing the cut points so the stack of flat Spot positions matches the curve as closely as possible. The app shows the match percentage.</p>
-    <p>For each range the server builds a transaction that creates a new position and adds liquidity. Only the new position's own key signs it there; nothing can move until your wallet signs. Positions are standard Meteora positions owned by your address. Close or rebalance them on Meteora whenever you like.</p>
+    <p>For each range the server builds a transaction that creates a new position and adds liquidity. Only the new position's own key signs it there; nothing can move until your wallet signs. Positions are standard Meteora positions owned by your address. Close them on Meteora whenever you like, or let Morph rebalance them (below).</p>
     <p>Bins above price take token X, bins below take token Y, so you need both tokens in the amounts shown. Swap first if you need to.</p>
+
+    <h2 id="rebalance">Rebalancing</h2>
+    <p>Every evolved shape carries a rebalance trigger: how far price may drift from the shape's centre, as a share of its half-width, before the shape should move back onto price. A rebalance is three steps, all on Meteora:</p>
+    <ol>
+      <li><b>Withdraw.</b> Remove all liquidity from the Morph positions, claim their fees and close them, so their rent comes back too.</li>
+      <li><b>Swap.</b> Swap on the same pool to the mix of the two tokens the shape needs at today's price. This is skipped if the mix is already within 1%. The swap has a slippage limit (1% by default).</li>
+      <li><b>Reopen.</b> Open the same shape again, centred on the current price, with everything you withdrew plus the fees.</li>
+    </ol>
+    <p>In the app, the <b>Keep it in shape</b> panel shows your positions, how far price has drifted and whether a rebalance is due. <b>Rebalance now</b> builds all three steps and your wallet approves them in one go. <b>Auto-rebalance while this page is open</b> checks every minute and asks your wallet when a rebalance is due.</p>
+    <p>Morph remembers the shape you deployed in this browser and only touches the positions it opened. If it has no record, it uses the current champion's shape and every position this wallet holds in the pool, and it says so before you approve.</p>
+    <p class="mute">Each rebalance pays swap fees and network fees, and swapping locks in any loss from the price move. A trigger that's too tight rebalances too often. Evolution already prices this in when it picks the trigger.</p>
+
+    <h2 id="keeper">Keeper (hands-off)</h2>
+    <p>A website can't sign for you while you're away, and Morph never holds your keys. For fully automatic rebalancing, run the keeper on your own computer or a server. It signs with a keypair file you control.</p>
+    <ol>
+      <li>In the app, press <b>Download keeper file</b>. It holds the pool, the shape and the positions to watch. It contains no keys.</li>
+      <li>Use a dedicated wallet for the keeper, holding only what you want it to manage, and export its keypair file.</li>
+      <li>Run it. It does a dry run until you add <code>--live</code>.</li>
+    </ol>
+<pre><code>git clone https://github.com/scribe-sol/morph-lp && cd morph-lp && npm install
+npm run morph -- keep --strategy morph-keeper.json --keypair keeper.json --rpc &lt;RPC_URL&gt;          # watch, dry run
+npm run morph -- keep --strategy morph-keeper.json --keypair keeper.json --rpc &lt;RPC_URL&gt; --live   # rebalance for real</code></pre>
+    <p>It checks every 60 seconds (<code>--interval</code>), rebalances at most 6 times a day (<code>--max-per-day</code>), and logs every step with its transaction. If a step fails, it stops that round. Anything already withdrawn sits in the wallet until the next round. To keep it running after you log out, use a process manager such as <code>pm2</code> or a systemd service.</p>
 
     <h2 id="cli">CLI</h2>
     <p>The same engine runs from the command line, with no rate limits and larger populations.</p>
@@ -74,7 +97,9 @@ npm run morph -- baseline --pool &lt;POOL&gt;
 npm run morph -- plan
 npm run morph -- deploy --pool &lt;POOL&gt; --budget 2 --rpc &lt;RPC_URL&gt;          # dry run
 npm run morph -- deploy --pool &lt;POOL&gt; --budget 2 --rpc &lt;RPC_URL&gt; \
-    --keypair ~/.config/solana/id.json --live</code></pre>
+    --keypair ~/.config/solana/id.json --live
+npm run morph -- keep --genome runs/best.json --pool &lt;POOL&gt; \
+    --keypair ~/.config/solana/id.json --rpc &lt;RPC_URL&gt; --live    # keeper from a CLI run</code></pre>
     <p class="mute">Flags: <code>--gens --pop --paths --seed --risk --bin-step --fee --share</code>. Runs are reproducible from the seed.</p>
 
     <h2 id="limits">Limits</h2>
