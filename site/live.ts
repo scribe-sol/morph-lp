@@ -1,0 +1,97 @@
+// Public live view of a coin's Morph liquidity, read from Solana.
+// /live            → $MORPH
+// /live?coin=MINT  → any coin deployed with Morph (its dev wallet's positions in its coin/SOL pool)
+const $ = (id: string) => document.getElementById(id)!;
+const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const fmt = (v: number) => (v === 0 ? "0" : Math.abs(v) < 0.001 ? v.toExponential(2) : v.toLocaleString(undefined, { maximumSignificantDigits: 5 }));
+const SOL = "So11111111111111111111111111111111111111112";
+const q = new URLSearchParams(location.search);
+const COIN = (q.get("coin") || "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe").replace(/[^1-9A-HJ-NP-Za-km-z]/g, "");
+
+let poolAddr = q.get("pool") || "", dev = "", sym = "coin", lastOk = 0;
+
+async function j(url: string, init?: RequestInit) { const r = await fetch(url, init); const b = await r.json().catch(() => ({})); if (!r.ok) throw new Error(b.error || `HTTP ${r.status}`); return b; }
+
+async function setup() {
+  const coin = await j(`/api/coin?mint=${COIN}`);
+  dev = coin.creator;
+  const meta = await fetch(`/api/meta/${COIN}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  sym = meta?.symbol || "coin";
+  $("title").textContent = `$${sym} · Morph liquidity`;
+  document.title = `$${sym} live · Morph liquidity`;
+  if (!poolAddr) {
+    // the coin's coin/SOL pool (asking as the dev wallet only checks; nothing is built or signed)
+    const cp = await j("/api/create-pool", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: dev, mintX: COIN, mintY: SOL, binStep: 100, feeBps: 100, price: coin.priceSol || 1e-9 }) });
+    if (!cp.exists) throw new Error("This coin has no Morph pool yet.");
+    poolAddr = cp.pool;
+  }
+  $("links").innerHTML = [
+    `<a href="https://app.meteora.ag/dlmm/${poolAddr}" target="_blank" rel="noopener">Pool on Meteora</a>`,
+    `<a href="https://solscan.io/account/${poolAddr}" target="_blank" rel="noopener">Pool on Solscan</a>`,
+    `<a href="https://pump.fun/coin/${COIN}" target="_blank" rel="noopener">$${esc(sym)} on pump.fun</a>`,
+    `<span class="mute">CA <span class="mono">${COIN}</span></span>`,
+  ].join("");
+}
+
+function draw(depth: number[], sideY: number[], ranges: [number, number][]) {
+  const c = $("lchart") as HTMLCanvasElement, dpr = devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight; c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext("2d")!; g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+  // show the part of the pool that holds liquidity, plus some room
+  let lo = 70, hi = 70;
+  depth.forEach((v, i) => { if (v > 0) { lo = Math.min(lo, i); hi = Math.max(hi, i); } });
+  lo = Math.max(0, Math.min(lo, 70) - 6); hi = Math.min(140, Math.max(hi, 70) + 6);
+  const n = hi - lo + 1, bw = W / n, max = Math.max(...depth.slice(lo, hi + 1), 1e-12), base = H - 22, top = 26;
+  for (let i = lo; i <= hi; i++) {
+    const v = depth[i]; if (v <= 0) continue;
+    const h = (v / max) * (base - top), x = (i - lo) * bw;
+    const yShare = depth[i] > 0 ? Math.min(1, sideY[i] / depth[i]) : 0;
+    g.fillStyle = "#141216"; g.fillRect(x + 1, base - h, Math.max(1, bw - 2), h);
+    if (yShare > 0) { g.fillStyle = "#6a3fd6"; g.fillRect(x + 1, base - h * yShare, Math.max(1, bw - 2), h * yShare); }
+  }
+  g.strokeStyle = "#141216"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, base + 0.5); g.lineTo(W, base + 0.5); g.stroke();
+  const px = (70 - lo + 0.5) * bw;
+  g.strokeStyle = "#b99cff"; g.lineWidth = 3; g.beginPath(); g.moveTo(px, top - 18); g.lineTo(px, base); g.stroke();
+  g.fillStyle = "#6a3fd6"; g.font = "500 13px Geist, sans-serif"; g.fillText("price now", px + 8, top - 6);
+  g.fillStyle = "#5f5864"; g.font = "12px Geist, sans-serif";
+  g.fillText(`${lo - 70} bins`, 4, H - 4); const r = `+${hi - 70} bins`; g.fillText(r, W - g.measureText(r).width - 4, H - 4);
+  void ranges;
+}
+
+async function tick() {
+  try {
+    const [pool, pos] = await Promise.all([j(`/api/pool?address=${poolAddr}`), j(`/api/positions?pool=${poolAddr}&owner=${dev}`)]);
+    const xIsCoin = pool.mintX !== SOL, s = pos.summary;
+    const priceSol = xIsCoin ? pool.price : 1 / pool.price;
+    $("s-price").textContent = `${fmt(priceSol)} SOL`;
+    if (s) {
+      const coinAmt = xIsCoin ? s.amountX : s.amountY, solAmt = xIsCoin ? s.amountY : s.amountX;
+      const totalSol = solAmt + coinAmt * priceSol;
+      $("s-liq").textContent = `${fmt(totalSol)} SOL`;
+      $("s-liq").title = `${fmt(solAmt)} SOL + ${fmt(coinAmt)} ${sym}`;
+      const inRange = pos.activeBinId >= s.lowerBinId && pos.activeBinId <= s.upperBinId;
+      $("s-status").textContent = inRange ? "In range" : "Re-morph due";
+      $("s-status").className = inRange ? "ok" : "warn";
+      const fCoin = xIsCoin ? s.feeX : s.feeY, fSol = xIsCoin ? s.feeY : s.feeX;
+      $("s-fees").textContent = `${fmt(fSol + fCoin * priceSol)} SOL`;
+      $("s-fees").title = `${fmt(fSol)} SOL + ${fmt(fCoin)} ${sym}`;
+    } else { $("s-liq").textContent = "0"; $("s-status").textContent = "No positions"; $("s-status").className = "warn"; $("s-fees").textContent = "—"; }
+    $("s-npos").textContent = String(pos.positions.length);
+    $("ptable").innerHTML = pos.positions.length ? pos.positions.map((p: any) => {
+      const a = p.lowerBinId - pos.activeBinId, b = p.upperBinId - pos.activeBinId;
+      const c = xIsCoin ? p.amountX : p.amountY, so = xIsCoin ? p.amountY : p.amountX;
+      const fc = xIsCoin ? p.feeX : p.feeY, fs = xIsCoin ? p.feeY : p.feeX;
+      const hold = [so > 0 ? `${fmt(so)} SOL` : "", c > 0 ? `${fmt(c)} ${esc(sym)}` : ""].filter(Boolean).join(" + ") || "0";
+      return `<tr><td>${a > 0 ? "+" : ""}${a} to ${b > 0 ? "+" : ""}${b}</td><td>${hold}</td><td>${fmt(fs)} SOL + ${fmt(fc)} ${esc(sym)}</td><td><a href="https://solscan.io/account/${esc(p.address)}" target="_blank" rel="noopener">${esc(p.address.slice(0, 4))}…${esc(p.address.slice(-4))}</a></td></tr>`;
+    }).join("") : `<tr><td colspan="4" class="mute">No Morph positions right now.</td></tr>`;
+    draw(pool.depthY, pool.sideY || pool.depthY.map(() => 0), pos.positions.map((p: any) => [p.lowerBinId, p.upperBinId]));
+    lastOk = Date.now(); $("live").className = "dot";
+  } catch (e: any) {
+    if (Date.now() - lastOk > 60000) $("live").className = "dot off";
+    $("sub").textContent = `Couldn't read Solana just now (${e?.message ?? e}). Retrying…`;
+  }
+}
+
+setInterval(() => { $("s-upd").textContent = lastOk ? `${Math.round((Date.now() - lastOk) / 1000)}s ago` : "—"; }, 1000);
+setup().then(() => { tick(); setInterval(tick, 15000); addEventListener("resize", () => tick()); })
+  .catch((e) => { $("sub").textContent = String(e?.message ?? e); $("live").className = "dot off"; });

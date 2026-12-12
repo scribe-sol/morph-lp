@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>$MORPH live · Morph liquidity</title>
+<meta name="description" content="Watch $MORPH's Morph liquidity live on-chain: its shape around the price, positions, holdings and fees.">
+<link rel="icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+.livehead{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;margin:26px 0 6px}
+.livehead h1{font-size:clamp(28px,4.4vw,46px);margin:0}
+.dot{display:inline-flex;align-items:center;gap:8px;font:500 14px Geist,sans-serif;letter-spacing:.06em;color:#fff;background:var(--acc);padding:6px 12px;border-radius:999px}
+.dot i{width:8px;height:8px;border-radius:50%;background:#fff;animation:pulse 1.6s ease-in-out infinite}
+.dot.off{background:#8a8290}.dot.off i{animation:none}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:20px 0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.stat small{display:block;color:var(--mute);font-size:13px;margin-bottom:4px}
+.stat b{font:500 22px/1.2 Geist,sans-serif;font-variant-numeric:tabular-nums}
+.stat b.ok{color:var(--acc)}.stat b.warn{color:#b3261e}
+.chartbox{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+#lchart{width:100%;height:340px;display:block}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--mute);margin-top:8px}
+.legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px;background:var(--c)}
+table.pos{width:100%;border-collapse:collapse;font-size:14px;margin-top:10px}
+table.pos th,table.pos td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+table.pos th{color:var(--mute);font-weight:500}
+.links{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14px;margin:14px 0 40px}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:13px;word-break:break-all}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <div><a href="/app" class="hide-s">Deploy</a><a href="/docs" class="hide-s">Docs</a><a class="btn primary" href="/app">Use Morph</a></div>
+</nav></header>
+<main class="wrap">
+  <div class="livehead">
+    <h1 id="title">$MORPH · Morph liquidity</h1>
+    <span class="dot" id="live"><i></i>LIVE</span>
+  </div>
+  <p class="mute" id="sub">Read straight from Solana every 15 seconds. This is the coin's real Meteora liquidity, deployed and kept in shape by Morph.</p>
+  <div class="stats">
+    <div class="stat"><small>Price</small><b id="s-price">—</b></div>
+    <div class="stat"><small>Liquidity in Morph positions</small><b id="s-liq">—</b></div>
+    <div class="stat"><small>Status</small><b id="s-status">—</b></div>
+    <div class="stat"><small>Fees earned (unclaimed)</small><b id="s-fees">—</b></div>
+    <div class="stat"><small>Positions</small><b id="s-npos">—</b></div>
+    <div class="stat"><small>Last update</small><b id="s-upd">—</b></div>
+  </div>
+  <div class="chartbox">
+    <canvas id="lchart"></canvas>
+    <div class="legend"><span style="--c:#6a3fd6">SOL (below price)</span><span style="--c:#141216">coin (above price)</span><span style="--c:#b99cff">price now</span></div>
+  </div>
+  <h3 style="margin-top:28px">Positions</h3>
+  <table class="pos"><thead><tr><th>Range (bins from price)</th><th>Holds</th><th>Fees</th><th>Position</th></tr></thead><tbody id="ptable"><tr><td colspan="4" class="mute">Loading…</td></tr></tbody></table>
+  <div class="links" id="links"></div>
+</main>
+<footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs">Docs</a></span></div></footer>
+<script src="/live.js"></script>
+</body>
+</html>
