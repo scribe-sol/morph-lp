@@ -48,6 +48,7 @@ table.pos th{color:var(--mute);font-weight:500}
     <div class="stat"><small>Liquidity in Morph positions</small><b id="s-liq">—</b></div>
     <div class="stat"><small>Status</small><b id="s-status">—</b></div>
     <div class="stat"><small>Fees earned (unclaimed)</small><b id="s-fees">—</b></div>
+    <div class="stat"><small>Re-morphs</small><b id="s-rm">—</b></div>
     <div class="stat"><small>Positions</small><b id="s-npos">—</b></div>
     <div class="stat"><small>Last update</small><b id="s-upd">—</b></div>
   </div>
@@ -57,6 +58,9 @@ table.pos th{color:var(--mute);font-weight:500}
   </div>
   <h3 style="margin-top:28px">Positions</h3>
   <table class="pos"><thead><tr><th>Range (bins from price)</th><th>Holds</th><th>Fees</th><th>Position</th></tr></thead><tbody id="ptable"><tr><td colspan="4" class="mute">Loading…</td></tr></tbody></table>
+  <h3 style="margin-top:28px">Re-morph log</h3>
+  <p class="mute" style="margin:-4px 0 10px">Every move the dev wallet made on this pool, straight from Solana.</p>
+  <table class="pos"><thead><tr><th>When</th><th>What happened</th><th>Transaction</th></tr></thead><tbody id="htable"><tr><td colspan="3" class="mute">Loading…</td></tr></tbody></table>
   <div class="links" id="links"></div>
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs">Docs</a></span></div></footer>

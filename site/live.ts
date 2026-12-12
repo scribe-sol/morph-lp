@@ -92,6 +92,25 @@ async function tick() {
   }
 }
 
+const WHAT: Record<string, string> = {
+  pool: "Pool created on Meteora",
+  deploy: "Morph liquidity deployed",
+  remorph: "Re-morphed: shape moved to the new price",
+  remove: "Liquidity pulled (re-morph started)",
+  swap: "Balancing swap",
+};
+const ago = (t: number) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? `${Math.round(s)}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : new Date(t * 1000).toLocaleDateString(); };
+async function history() {
+  try {
+    const h = await j(`/api/history?pool=${poolAddr}&owner=${dev}`);
+    $("s-rm").textContent = String(h.remorphs);
+    const rows = h.rows.filter((r: any) => WHAT[r.kind]);
+    $("htable").innerHTML = rows.length ? rows.map((r: any) =>
+      `<tr><td>${ago(r.time)}</td><td>${WHAT[r.kind]}</td><td><a href="https://solscan.io/tx/${esc(r.sig)}" target="_blank" rel="noopener">${esc(r.sig.slice(0, 6))}…${esc(r.sig.slice(-4))}</a></td></tr>`).join("")
+      : `<tr><td colspan="3" class="mute">Nothing yet.</td></tr>`;
+  } catch { /* keep the last good log */ }
+}
+
 setInterval(() => { $("s-upd").textContent = lastOk ? `${Math.round((Date.now() - lastOk) / 1000)}s ago` : "—"; }, 1000);
-setup().then(() => { tick(); setInterval(tick, 15000); addEventListener("resize", () => tick()); })
+setup().then(() => { tick(); history(); setInterval(tick, 15000); setInterval(history, 60000); addEventListener("resize", () => tick()); })
   .catch((e) => { $("sub").textContent = String(e?.message ?? e); $("live").className = "dot off"; });
