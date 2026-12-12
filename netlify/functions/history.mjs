@@ -30,7 +30,7 @@ export default handle(async (req) => {
   const pool = q.get("pool") || "", owner = q.get("owner") || "";
   if (!B58.test(pool) || !B58.test(owner)) throw new HttpError(400, "bad pool or owner");
   const conn = await connection();
-  const sigs = await conn.getSignaturesForAddress(pubkey(owner, "wallet"), { limit: 40 });
+  const sigs = await conn.getSignaturesForAddress(pubkey(owner, "wallet"), { limit: 100 });
   const ok = sigs.filter((s) => !s.err);
   // Transactions never change, so each one is read from the RPC once and cached (keeps us under rate limits).
   const store = getStore({ name: "tx-cache" });
@@ -78,7 +78,8 @@ export default handle(async (req) => {
     if (!group.length) return;
     const kinds = new Set(group.map((r) => r.kind));
     const adds = kinds.has("deploy") || kinds.has("remorph");
-    if (deployed && adds && (kinds.has("remove") || kinds.has("remorph"))) {
+    // pulled and put back in one go = a re-morph (even if the first deploy is older than this window)
+    if (adds && (kinds.has("remove") || kinds.has("remorph")) && (deployed || kinds.has("remove"))) {
       remorphs++;
       for (const r of group) if (r.kind === "deploy") r.kind = "remorph";
     }
