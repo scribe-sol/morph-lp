@@ -26,7 +26,9 @@ export default handle(async (req) => {
   //    metadata JSON itself (Netlify Blobs) at a permanent URL on this site.
   const store = getStore({ name: "pump-meta", consistency: "strong" });
   if (await store.get(`meta/${mint}`)) throw new HttpError(409, "metadata for this coin address already exists");
-  const site = (process.env.URL || new URL(req.url).origin).replace(/\/$/, "");
+  // A coin's metadata link is written on-chain once and can never change, so it must point at an
+  // address that never moves or expires: the site's own netlify.app address, not a custom domain.
+  const site = "https://morph-lp.netlify.app";
   await store.set(`img/${mint}`, img, { metadata: { type: m[1] } });
   const meta = {
     name, symbol,
