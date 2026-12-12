@@ -41,7 +41,13 @@ export default handle(async (req) => {
       if (ixs.length) { preTxs.push({ tx: new Transaction().add(...ixs), kind: "claim" }); creatorFees = claimable * 0.98; }
     }
   }
-  const solAdd = creatorFees;
+  // optional: SOL added straight from the wallet (keeps 0.05 SOL back for fees and rent)
+  let addSol = Math.max(0, Number(b.addSol) || 0);
+  if (addSol > 0) {
+    const bal = (await conn.getBalance(owner)) / 1e9;
+    if (addSol > bal - 0.05) throw new HttpError(400, `you have ${bal.toFixed(4)} SOL; keep about 0.05 for fees, so add at most ${Math.max(0, bal - 0.05).toFixed(4)}`);
+  }
+  const solAdd = creatorFees + addSol;
   let r;
   try { r = await buildRebalance({ conn, dlmm, owner, legs, only, slippagePct, preTxs,
     addX: (coinIsX ? addCoin : 0) + (coinIsX ? 0 : solAdd), addY: (coinIsX ? 0 : addCoin) + (coinIsX ? solAdd : 0) }); }
