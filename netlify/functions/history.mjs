@@ -47,17 +47,26 @@ export default handle(async (req) => {
     const solDelta = oi >= 0 ? (tx.meta.postBalances[oi] - tx.meta.preBalances[oi]) / 1e9 : 0;
     rows.push({ sig: s.signature, time: tx.blockTime ?? s.blockTime, kind: label(logs), solDelta });
   });
-  // A re-morph sent as several transactions within ~2 minutes (pull, swap, redeploy) counts once.
+  // Group transactions sent within 2 minutes of each other into one action.
+  // A group that pulls liquidity and puts it back (after the first deploy) is one re-morph.
   const asc = [...rows].reverse();
-  let remorphs = 0, deployed = false, lastPull = -1e12;
-  for (const r of asc) {
-    if (r.kind === "remorph") { remorphs++; deployed = true; continue; }
-    if (r.kind === "remove") { lastPull = r.time; continue; }
-    if (r.kind === "deploy") {
-      if (deployed && r.time - lastPull < 120) { remorphs++; r.kind = "remorph"; }
-      deployed = true;
+  let remorphs = 0, deployed = false, group = [];
+  const flush = () => {
+    if (!group.length) return;
+    const kinds = new Set(group.map((r) => r.kind));
+    const adds = kinds.has("deploy") || kinds.has("remorph");
+    if (deployed && adds && (kinds.has("remove") || kinds.has("remorph"))) {
+      remorphs++;
+      for (const r of group) if (r.kind === "deploy") r.kind = "remorph";
     }
+    if (adds) deployed = true;
+    group = [];
+  };
+  for (const r of asc) {
+    if (group.length && r.time - group[group.length - 1].time > 120) flush();
+    group.push(r);
   }
+  flush();
   return { remorphs, rows };
 });
 
