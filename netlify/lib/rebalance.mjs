@@ -10,6 +10,7 @@
 // signs locally with the owner's own keypair.
 import { Keypair, PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
+import { withPriority } from "./dlmm.mjs";
 
 const big = (v) => BigInt(typeof v === "string" ? v : v?.toString?.() ?? "0");
 const toUnits = (v, d) => new BN(BigInt(Math.max(0, Math.floor(v * 10 ** d))).toString());
@@ -174,6 +175,7 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
   // one fresh blockhash and fee payer for the whole batch, then the new position keys sign
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
   txs.forEach((t, i) => {
+    withPriority(t);
     t.feePayer = owner; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight;
     if (signers[i]) t.partialSign(signers[i]);
   });

@@ -57,3 +57,13 @@ export async function loadPool(address) {
     throw new HttpError(404, "not a Meteora DLMM pool, or the RPC could not load it");
   }
 }
+
+// Priority fee so transactions still land when the network is busy (e.g. during a pump).
+// Adds a compute-unit price if the transaction doesn't set one. Must run before any signing.
+import { ComputeBudgetProgram as __CB } from "@solana/web3.js";
+export function withPriority(tx, microLamports = 250_000) {
+  const cb = __CB.programId.toBase58();
+  const hasPrice = tx.instructions.some((ix) => ix.programId.toBase58() === cb && ix.data[0] === 3);
+  if (!hasPrice) tx.instructions.unshift(__CB.setComputeUnitPrice({ microLamports }));
+  return tx;
+}
