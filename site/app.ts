@@ -69,7 +69,7 @@ const gtMint = (id: unknown) => String(id ?? "").replace(/^solana_/, "");
 // Pool or token? Pools load directly; for a token we look for its Meteora DLMM pool,
 // and offer to create one if it has none.
 async function loadPool() {
-  const addr = ($("pool") as HTMLInputElement).value.trim();
+  const addr = ($("pool") as HTMLInputElement).value.replace(/[^1-9A-HJ-NP-Za-km-z]/g, ""); // drop stray dots, spaces, quotes from pasting
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr)) return status("That doesn't look like a Solana address.", true);
   setBusy(true);
   $("createpanel").style.display = "none";
@@ -652,7 +652,7 @@ async function signAndSend(txs: any[], label: (i: number) => string, log: (h: st
 
 async function morphIt() {
   if (morphing) return;
-  const addr = ($("coin") as HTMLInputElement).value.trim();
+  const addr = ($("coin") as HTMLInputElement).value.replace(/[^1-9A-HJ-NP-Za-km-z]/g, ""); // drop stray dots, spaces, quotes from pasting
   const solIn = Number(($("solin") as HTMLInputElement).value) || 0;
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr)) { toast("Paste a coin's token address (or a Meteora pool address) first.", "err"); return; }
   if (!(solIn > 0)) { toast("Set how much SOL to put in.", "err"); return; }
