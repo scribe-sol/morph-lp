@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Morph docs</title>
+<meta name="description" content="How Morph evolves liquidity shapes for Meteora DLMM, how it scores them, and how to run the CLI.">
+<link rel="icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+.doc{display:grid;grid-template-columns:200px minmax(0,1fr);gap:40px;padding:36px 0 56px}
+.doc nav{position:sticky;top:20px;align-self:start;display:flex;flex-direction:column;gap:8px;font-size:15px}
+.doc nav a{text-decoration:none;color:var(--mute)}.doc nav a:hover{color:var(--ink)}
+.doc article{max-width:720px}
+.doc h2{margin:40px 0 10px;font-size:28px}.doc h2:first-child{margin-top:0}
+.doc h3{margin:22px 0 6px}
+.doc li{margin:4px 0}
+@media(max-width:820px){.doc{grid-template-columns:minmax(0,1fr)}.doc nav{position:static;flex-direction:row;flex-wrap:wrap;gap:6px 16px}}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <div><a href="/" class="hide-s">Home</a><a class="btn primary" href="/app">Launch app</a></div>
+</nav></header>
+<main class="wrap doc">
+  <nav><a href="#start">Using the app</a><a href="#shapes">Shapes</a><a href="#score">Scoring</a><a href="#evolve">Evolution</a><a href="#deploy">Deploying</a><a href="#cli">CLI</a><a href="#limits">Limits</a></nav>
+  <article>
+    <h2 id="start">Using the app</h2>
+    <ol>
+      <li>Paste a Meteora DLMM pool address (it's in the pool's URL on app.meteora.ag) and press <b>Load pool</b>. Morph reads the pool's bin step, fee and price from Meteora, and about a week of 5-minute candles from GeckoTerminal.</li>
+      <li>Set your budget in the pool's quote token (token Y), so the simulator knows how big your share of the pool is. Set risk aversion: 0 chases the highest average return, higher values prefer shapes that hold up in every market.</li>
+      <li>Press <b>Evolve</b>. Watch the champion change and check the leaderboard, which scores the champion and Meteora's presets on the most recent part of the history. The champion never saw that part.</li>
+      <li>Connect your wallet and press <b>Review &amp; deploy</b>. Your wallet shows every transaction before you sign.</li>
+    </ol>
+    <p class="mute">Want to try it without a pool? <b>Try simulated markets</b> runs the same evolution on generated markets.</p>
+
+    <h2 id="shapes">Shapes</h2>
+    <p>A shape is how your liquidity is spread across bins around the current price. Morph describes every shape with 15 numbers:</p>
+    <pre><code>w(x) = floor + Σₖ aₖ · exp( −|(x − μₖ) / σₖ|^pₖ )     x = bin offset / R</code></pre>
+    <ul>
+      <li>three curves, each with a centre μ, a width σ, a height a, and a sharpness p (spiky below 2, a bell at 2, flat-topped above)</li>
+      <li>a floor: a little liquidity in every bin</li>
+      <li>a half-width R of 5–69 bins on each side of price</li>
+      <li>a rebalance trigger: how far price may drift before the position recentres</li>
+    </ul>
+    <p>Meteora's Spot, Curve and Bid-Ask are three particular settings of these numbers, so they're part of the first generation.</p>
+
+    <h2 id="score">Scoring</h2>
+    <p>Every shape is replayed against market windows in a bin-by-bin simulator of a DLMM position:</p>
+    <ul>
+      <li>Bins above price hold token X and bins below hold token Y. When price crosses a bin, that bin swaps at its own fixed price. That swapping is where impermanent loss comes from.</li>
+      <li>Each candle's volume is split across the bins price moved through. Your position earns its share of fees in each bin against other LPs' liquidity, plus a volatility fee.</li>
+      <li>Rebalancing pays swap fees, slippage and transaction costs.</li>
+    </ul>
+    <p><b>Score</b> = average return over a 50/50 hold − risk aversion × the spread of that return across windows.</p>
+    <p>On a real pool, Morph trains on the older 70% of history and reports on the newest 30%. Simulated markets come in mirrored pairs, so a shape can't win by luckily betting on direction.</p>
+
+    <h2 id="evolve">Evolution</h2>
+    <p>40 shapes per generation. The best 4 survive unchanged. The rest are children of tournament winners: blended parents plus random mutation, with the mutation size shrinking as the run goes on. A few random newcomers join every generation to keep the search from getting stuck.</p>
+
+    <h2 id="deploy">Deploying</h2>
+    <p>A Meteora position takes one strategy over a range of bins. Morph cuts the champion into up to six side-by-side ranges, choosing the cut points so the stack of flat Spot positions matches the curve as closely as possible. The app shows the match percentage.</p>
+    <p>For each range the server builds a transaction that creates a new position and adds liquidity. Only the new position's own key signs it there; nothing can move until your wallet signs. Positions are standard Meteora positions owned by your address. Close or rebalance them on Meteora whenever you like.</p>
+    <p>Bins above price take token X, bins below take token Y, so you need both tokens in the amounts shown. Swap first if you need to.</p>
+
+    <h2 id="cli">CLI</h2>
+    <p>The same engine runs from the command line, with no rate limits and larger populations.</p>
+<pre><code>npm install
+npm run morph -- evolve --pool &lt;POOL&gt; --gens 60 --risk 0.5
+npm run morph -- baseline --pool &lt;POOL&gt;
+npm run morph -- plan
+npm run morph -- deploy --pool &lt;POOL&gt; --budget 2 --rpc &lt;RPC_URL&gt;          # dry run
+npm run morph -- deploy --pool &lt;POOL&gt; --budget 2 --rpc &lt;RPC_URL&gt; \
+    --keypair ~/.config/solana/id.json --live</code></pre>
+    <p class="mute">Flags: <code>--gens --pop --paths --seed --risk --bin-step --fee --share</code>. Runs are reproducible from the seed.</p>
+
+    <h2 id="limits">Limits</h2>
+    <ul>
+      <li>The simulator is a model of DLMM, not a replay of Meteora's on-chain math. Other LPs' liquidity is modelled, not read from the pool.</li>
+      <li>Past trading doesn't predict future trading. A good score is evidence, not a promise.</li>
+      <li>LP positions can lose money. Start small. Nothing here is financial advice.</li>
+    </ul>
+  </article>
+</main>
+<footer><div class="wrap"><span>Morph · evolutionary liquidity for Meteora DLMM on Solana</span><span><a href="/">Home</a> · <a href="/app">App</a></span></div></footer>
+</body>
+</html>
