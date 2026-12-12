@@ -86,7 +86,7 @@ export async function positionsOf(dlmm, owner, only) {
  * legs: the shape's segments [{ fromOffset, toOffset, xValueShare, yValueShare }] (from planSegments).
  * Returns transactions in send order; reopen transactions are partially signed by their new position keys.
  */
-export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995 }) {
+export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0 }) {
   if (!Array.isArray(legs) || !legs.length) throw new Error("no shape to rebalance into");
   await dlmm.refetchStates();
   const vol = volatilityOf(dlmm);
@@ -109,14 +109,24 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
   }
 
   // 2) swap to the mix the shape needs at today's price
-  let X = before.amountX + before.feeX, Y = before.amountY + before.feeY;
+  // plus anything extra the owner is adding from their wallet (e.g. coin to fill the side above price)
+  let X = before.amountX + before.feeX + Math.max(0, addX), Y = before.amountY + before.feeY + Math.max(0, addY);
   // coin can only sit at or above price, SOL at or below: count each side's share only where it can go
   const xs = legs.reduce((s, l) => s + (l.toOffset >= 0 ? l.xValueShare : 0), 0);
   const ys = legs.reduce((s, l) => s + (l.fromOffset <= 0 ? l.yValueShare : 0), 0);
   const V = X * price + Y, wantXValue = (V * xs) / (xs + ys);
   const gap = X * price - wantXValue; // >0: too much X
   let swap = null;
-  if (Math.abs(gap) > V * 0.01) {
+  // The swap is quoted now but runs after the withdrawal. If most of the pool is our own liquidity,
+  // the quote would be against liquidity that's gone by then, so skip it and reopen with the mix we have.
+  let ownShare = 1;
+  try {
+    const [rx, ry] = await Promise.all([conn.getTokenAccountBalance(dlmm.lbPair.reserveX), conn.getTokenAccountBalance(dlmm.lbPair.reserveY)]);
+    const poolV = Number(rx.value.uiAmount || 0) * price + Number(ry.value.uiAmount || 0);
+    const ownV = (before.amountX + before.feeX) * price + before.amountY + before.feeY;
+    ownShare = poolV > 0 ? ownV / poolV : 1;
+  } catch { /* unknown: be safe */ }
+  if (Math.abs(gap) > V * 0.01 && ownShare < 0.5) {
     // In a thin or brand-new pool (often only your own liquidity, now withdrawn) there may be nothing
     // to swap against. Then skip the swap and reopen with the mix you have: X above price, Y below.
     try {
@@ -165,7 +175,7 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
     t.feePayer = owner; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight;
     if (signers[i]) t.partialSign(signers[i]);
   });
-  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: vol, compounded: { feeX: before.feeX, feeY: before.feeY } };
+  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: vol, compounded: { feeX: before.feeX, feeY: before.feeY }, added: { x: addX, y: addY } };
 }
 
 export const asPubkey = (s) => new PublicKey(s);
