@@ -53,6 +53,8 @@ npm run morph -- plan                      # see the Meteora positions it would 
 npm run morph -- deploy --pool <DLMM_POOL> --budget 2 --rpc <RPC_URL>          # dry run
 npm run morph -- deploy --pool <DLMM_POOL> --budget 2 --rpc <RPC_URL> \
                         --keypair ~/.config/solana/id.json --live              # sends txs
+npm run morph -- keep --strategy morph-keeper.json --keypair keeper.json \
+                      --rpc <RPC_URL> [--live]                               # auto-rebalance keeper
 npm run site                               # builds the website into site/dist
 ```
 
@@ -77,7 +79,9 @@ A full site for Netlify: a landing page (`/`), the app (`/app`) and docs (`/docs
 
 - **App:** paste any Meteora DLMM pool and it pulls live parameters from Meteora plus about a week of 5-minute candles from GeckoTerminal. Evolution runs in a Web Worker in the browser, and the leaderboard compares the champion with the presets. Connect Phantom, Solflare or Backpack, review the positions, and sign.
 - **Server functions** (`netlify/functions`): `/api/pool` reads the pool, `/api/build` builds one Spot-position tx per segment (pre-signed only by the new position's key), and `/api/send` relays wallet-signed txs. The server never holds user funds or keys.
-- `/api/gt/*` proxies GeckoTerminal so the browser doesn't hit CORS issues.
+- **Rebalancing:** `/api/positions` reads a wallet's positions and their drift, and `/api/rebalance` builds withdraw → swap → reopen for the wallet to sign. The app's "Keep it in shape" panel runs it on demand, or automatically while the page is open.
+- **Keeper:** `morph keep` runs the same rebalance logic (`netlify/lib/rebalance.mjs`) unattended, signing with your own keypair.
+- `/api/gt/*` is a fallback proxy for GeckoTerminal (the app calls it directly first) so the browser doesn't hit CORS issues.
 
 Deploy: connect the repo in Netlify (the build settings come from `netlify.toml`). Set the env var
 `SOLANA_RPC_URL` to a paid RPC (Helius, Triton…), because the public endpoint rate-limits hard. To preview locally: `npx netlify dev`.
@@ -87,7 +91,7 @@ Deploy: connect the repo in Netlify (the build settings come from `netlify.toml`
 ```
 src/core/      genome, market generator, DLMM simulator, evolution loop, presets
 src/data/      GeckoTerminal candle fetcher + CSV loader
-src/deploy/    shape → Meteora positions (plan.ts), live execution (meteora.ts)
+src/deploy/    shape → Meteora positions (plan.ts), live execution (meteora.ts), keeper (keeper.ts)
 src/cli.ts     morph command
 site/          website: landing, app, docs, worker (npm run site → site/dist)
 netlify/       serverless functions: pool info, tx builder, tx relay
@@ -103,8 +107,7 @@ test/          invariants
 
 ## Roadmap
 
-- continuous mode: re-evolve on fresh candles and redeploy when the champion changes by enough
+- continuous mode: re-evolve on fresh candles and swap in a new shape when the champion changes by enough
 - a shape library per token / market regime
-- one-click deploy from the web app with a wallet
 
 MIT
