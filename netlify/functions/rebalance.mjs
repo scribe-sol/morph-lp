@@ -1,4 +1,4 @@
-// POST /api/rebalance { pool, owner, legs:[{fromOffset,toOffset,xValueShare,yValueShare}], positions?:string[], slippagePct? }
+// POST /api/rebalance { pool, owner, legs:[{fromOffset,toOffset,xValueShare,yValueShare}], positions?:string[], slippagePct?, addCoin? }
 // → every transaction for one rebalance (withdraw → swap → reopen), in send order, for the wallet to sign.
 import { connection, handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
 import { buildRebalance } from "../lib/rebalance.mjs";
@@ -20,13 +20,23 @@ export default handle(async (req) => {
   const slippagePct = Math.min(5, Math.max(0.1, Number(b.slippagePct) || 1));
   const { dlmm } = await loadPool(b.pool);
   const conn = await connection();
+  // optional: coin added from the wallet, so the shape also has liquidity above price
+  const addCoin = Math.max(0, Number(b.addCoin) || 0);
+  const SOL = "So11111111111111111111111111111111111111112";
+  const coinIsX = dlmm.tokenX.publicKey.toBase58() !== SOL;
+  if (addCoin > 0) {
+    const mint = coinIsX ? dlmm.tokenX.publicKey : dlmm.tokenY.publicKey;
+    const accs = await conn.getParsedTokenAccountsByOwner(owner, { mint });
+    const have = accs.value.reduce((s, a) => s + Number(a.account.data.parsed.info.tokenAmount.uiAmount || 0), 0);
+    if (addCoin > have) throw new HttpError(400, `you hold ${have.toLocaleString()} of this coin, less than the ${addCoin.toLocaleString()} you want to add`);
+  }
   let r;
-  try { r = await buildRebalance({ conn, dlmm, owner, legs, only, slippagePct }); }
+  try { r = await buildRebalance({ conn, dlmm, owner, legs, only, slippagePct, addX: coinIsX ? addCoin : 0, addY: coinIsX ? 0 : addCoin }); }
   catch (e) { throw new HttpError(400, e?.message ?? String(e)); }
   return {
     txs: r.txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),
     kinds: r.kinds, activeBinId: r.activeBinId, price: r.price, before: r.before, swap: r.swap, opened: r.opened,
-    volatility: r.volatility, compounded: r.compounded,
+    volatility: r.volatility, compounded: r.compounded, added: r.added,
   };
 });
 
