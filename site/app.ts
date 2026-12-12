@@ -671,6 +671,9 @@ async function morphIt() {
       if (d.mintX !== SOL && d.mintY !== SOL) token = d.mintX; // a coin/USDC (etc.) pool: look for its SOL pool instead
       else { info = d; token = d.mintX === SOL ? d.mintY : d.mintX; }
     }
+    // Morph liquidity for a coin is the dev's: only the wallet that launched it can deploy
+    const cr = await (await fetch(`/api/creator?mint=${token}`)).json().catch(() => ({}));
+    if (cr.creator && cr.creator !== owner) throw new Error(`Only this coin's dev wallet (${cr.creator.slice(0, 4)}…${cr.creator.slice(-4)}, the wallet that launched it) can deploy Morph liquidity for it. Connect that wallet and try again.`);
     let markets: any[] = [];
     if (!info) {
       const tp = await gt(`networks/solana/tokens/${token}/pools?page=1`).catch(soft(null));
