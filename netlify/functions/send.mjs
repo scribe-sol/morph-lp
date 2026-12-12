@@ -5,7 +5,7 @@ export default handle(async (req) => {
   if (req.method !== "POST") throw new HttpError(405, "POST only");
   const body = await req.json().catch(() => null);
   const txs = Array.isArray(body?.txs) ? body.txs : [];
-  if (!txs.length || txs.length > 8) throw new HttpError(400, "1–8 signed transactions required");
+  if (!txs.length || txs.length > 24) throw new HttpError(400, "1–24 signed transactions required");
   const conn = await connection();
   const results = [];
   for (const b64 of txs) {
