@@ -48,8 +48,9 @@ export function needsRebalance(sum, trigger) {
 export function volatilityOf(dlmm) {
   const v = Number(dlmm.lbPair?.vParameters?.volatilityAccumulator ?? 0);
   const max = Number(dlmm.lbPair?.parameters?.maxVolatilityAccumulator ?? 0);
-  const ratio = max > 0 ? Math.min(1, Math.max(0, v / max)) : 0;
-  return { ratio, factor: 0.8 + 0.6 * ratio };
+  if (!(max > 0)) return { ratio: null, factor: 1, max: 0 }; // can't read it: keep the evolved width
+  const ratio = Math.min(1, Math.max(0, v / max));
+  return { ratio, factor: 0.8 + 0.6 * ratio, max };
 }
 
 export function scaleLegs(legs, factor) {
