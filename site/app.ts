@@ -43,7 +43,9 @@ async function gt(path: string) {
   if (cacheable && gtCache.has(path)) return gtCache.get(path);
   const waits = [3000, 6000, 10000, 15000, 20000];
   for (let attempt = 0; attempt <= waits.length; attempt++) {
-    const r = await fetch(`/api/gt/${path}`, { headers: { accept: "application/json" } });
+    // straight from the browser (each visitor has their own quota); the site's proxy is the backup
+    const r = await fetch(`https://api.geckoterminal.com/api/v2/${path}`, { headers: { accept: "application/json" } })
+      .catch(() => fetch(`/api/gt/${path}`, { headers: { accept: "application/json" } }));
     if (r.status === 429) {
       if (attempt === waits.length) break;
       status(`Market-data service is busy, retrying in ${waits[attempt] / 1000}s\u2026`);
