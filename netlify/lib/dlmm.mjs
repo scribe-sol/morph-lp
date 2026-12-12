@@ -6,8 +6,18 @@ import dlmmPkg from "./dlmm-sdk.cjs"; // CJS build: the SDK's ESM build has a br
 export const DLMM = dlmmPkg.default ?? dlmmPkg;
 export const StrategyType = dlmmPkg.StrategyType;
 
-export const RPC = process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com";
-export const connection = () => new Connection(RPC, "confirmed");
+// Your RPC first (SOLANA_RPC_URL), then the public endpoint as a fallback,
+// so a misconfigured or rate-limited key never takes the site down.
+const RPCS = [process.env.SOLANA_RPC_URL, "https://api.mainnet-beta.solana.com"].filter(Boolean);
+let good = null, goodAt = 0;
+export async function connection() {
+  if (good && Date.now() - goodAt < 5 * 60_000) return good;
+  for (const url of RPCS) {
+    const c = new Connection(url, "confirmed");
+    try { await c.getLatestBlockhash(); good = c; goodAt = Date.now(); return c; } catch { /* try the next one */ }
+  }
+  throw new HttpError(502, "no Solana RPC reachable right now");
+}
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export function pubkey(v, name) {
@@ -33,9 +43,10 @@ export function handle(fn) {
 }
 
 export async function loadPool(address) {
-  const conn = connection();
+  const key = pubkey(address, "pool address");
+  const conn = await connection();
   try {
-    const dlmm = await DLMM.create(conn, pubkey(address, "pool address"));
+    const dlmm = await DLMM.create(conn, key);
     return { conn, dlmm };
   } catch (e) {
     if (e instanceof HttpError) throw e;
