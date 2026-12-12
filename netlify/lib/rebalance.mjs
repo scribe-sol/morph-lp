@@ -38,6 +38,42 @@ export function needsRebalance(sum, trigger) {
   return Math.abs(sum.drift) > trigger * sum.halfWidth;
 }
 
+/**
+ * Volatility-aware width. Meteora tracks how many bins price has crossed recently
+ * (the pool's volatility accumulator, the same number behind its dynamic fee).
+ * Calm pool → the shape is redrawn up to 20% tighter, so each trade earns more.
+ * Wild pool → up to 40% wider, so price stays inside it longer.
+ * Segments stay contiguous and each stays under Meteora's 70-bin position limit.
+ */
+export function volatilityOf(dlmm) {
+  const v = Number(dlmm.lbPair?.vParameters?.volatilityAccumulator ?? 0);
+  const max = Number(dlmm.lbPair?.parameters?.maxVolatilityAccumulator ?? 0);
+  const ratio = max > 0 ? Math.min(1, Math.max(0, v / max)) : 0;
+  return { ratio, factor: 0.8 + 0.6 * ratio };
+}
+
+export function scaleLegs(legs, factor) {
+  if (!(factor > 0) || Math.abs(factor - 1) < 0.02) return legs;
+  const out = [];
+  for (const l of legs) {
+    let from = Math.round(l.fromOffset * factor), to = Math.round((l.toOffset + 1) * factor) - 1;
+    // keep sides: a leg fully above price stays above, fully below stays below
+    if (l.fromOffset > 0) from = Math.max(1, from);
+    if (l.toOffset < 0) to = Math.min(-1, to);
+    if (out.length) from = Math.max(from, out[out.length - 1].toOffset + 1);
+    if (to < from) to = from;
+    // wider than one position allows: split it into equal parts, sharing its amounts by width
+    const parts = Math.ceil((to - from + 1) / 69), width = to - from + 1;
+    for (let k = 0, at = from; k < parts; k++) {
+      const end = k === parts - 1 ? to : at + Math.ceil(width / parts) - 1;
+      const share = (end - at + 1) / width;
+      out.push({ ...l, fromOffset: at, toOffset: end, xValueShare: l.xValueShare * share, yValueShare: l.yValueShare * share, valueShare: (l.valueShare ?? 0) * share });
+      at = end + 1;
+    }
+  }
+  return out;
+}
+
 export async function positionsOf(dlmm, owner, only) {
   const { activeBin, userPositions } = await dlmm.getPositionsByUserAndLbPair(owner);
   const keep = only?.length ? new Set(only) : null;
@@ -52,6 +88,8 @@ export async function positionsOf(dlmm, owner, only) {
 export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995 }) {
   if (!Array.isArray(legs) || !legs.length) throw new Error("no shape to rebalance into");
   await dlmm.refetchStates();
+  const vol = volatilityOf(dlmm);
+  legs = scaleLegs(legs, vol.factor);
   const { activeBin, positions } = await positionsOf(dlmm, owner, only);
   if (!positions.length) throw new Error("no Morph positions found for this wallet in this pool");
   const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
@@ -71,7 +109,9 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
 
   // 2) swap to the mix the shape needs at today's price
   let X = before.amountX + before.feeX, Y = before.amountY + before.feeY;
-  const xs = legs.reduce((s, l) => s + l.xValueShare, 0), ys = legs.reduce((s, l) => s + l.yValueShare, 0);
+  // coin can only sit at or above price, SOL at or below: count each side's share only where it can go
+  const xs = legs.reduce((s, l) => s + (l.toOffset >= 0 ? l.xValueShare : 0), 0);
+  const ys = legs.reduce((s, l) => s + (l.fromOffset <= 0 ? l.yValueShare : 0), 0);
   const V = X * price + Y, wantXValue = (V * xs) / (xs + ys);
   const gap = X * price - wantXValue; // >0: too much X
   let swap = null;
@@ -124,7 +164,7 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
     t.feePayer = owner; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight;
     if (signers[i]) t.partialSign(signers[i]);
   });
-  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened };
+  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: vol, compounded: { feeX: before.feeX, feeY: before.feeY } };
 }
 
 export const asPubkey = (s) => new PublicKey(s);
