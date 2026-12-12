@@ -86,7 +86,7 @@ export async function positionsOf(dlmm, owner, only) {
  * legs: the shape's segments [{ fromOffset, toOffset, xValueShare, yValueShare }] (from planSegments).
  * Returns transactions in send order; reopen transactions are partially signed by their new position keys.
  */
-export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0 }) {
+export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [] }) {
   if (!Array.isArray(legs) || !legs.length) throw new Error("no shape to rebalance into");
   await dlmm.refetchStates();
   const vol = volatilityOf(dlmm);
@@ -99,6 +99,8 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
 
   // 1) withdraw everything, claim fees, close the old positions (their rent comes back)
   const txs = [], kinds = [], signers = [];
+  // anything that must run first (e.g. claiming creator fees into the wallet)
+  for (const p of preTxs) { txs.push(p.tx); kinds.push(p.kind); signers.push(null); }
   for (const p of positions) {
     const d = p.positionData;
     const empty = big(d.totalXAmount) === 0n && big(d.totalYAmount) === 0n && big(d.feeX) === 0n && big(d.feeY) === 0n;
