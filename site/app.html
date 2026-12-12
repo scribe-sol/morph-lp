@@ -90,9 +90,11 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
     <div class="runrow" style="margin-top:6px">
       <label class="small" style="display:flex;align-items:center;gap:8px">Add coin above price
         <input id="addcoin" inputmode="decimal" placeholder="e.g. 1000000" style="width:150px"></label>
-      <button class="btn" id="addbtn" disabled>Re-morph with this coin</button>
+      <label class="small" style="display:flex;align-items:center;gap:8px">Add SOL below price
+        <input id="addsol" inputmode="decimal" placeholder="e.g. 0.3" style="width:90px"></label>
+      <button class="btn" id="addbtn" disabled>Re-morph and add these</button>
     </div>
-    <p class="small mute" style="margin:2px 0 8px">Optional. Puts some of the coin in your wallet above price, so the shape earns on buys and sells. Goes in on the next re-morph, in the same approval.</p>
+    <p class="small mute" style="margin:2px 0 8px">Optional. Adds coin from your wallet above price and/or SOL below it, so the pool gets deeper. Goes in on a re-morph, in one approval.</p>
     <div id="posinfo" class="small mute">After you deploy, your liquidity shows up here.</div>
     <div id="reblog"></div>
     <div class="note-box">Auto-morph checks every minute and asks your wallet to approve each change. To run it 24/7 without the page open, use the keeper file on your own computer or a server (<a href="/docs#keeper">how</a>).</div>
