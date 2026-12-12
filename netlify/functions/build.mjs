@@ -4,7 +4,8 @@
 // final signature in the browser. Nothing here can move funds without the user signing.
 import { Keypair } from "@solana/web3.js";
 import BN from "bn.js";
-import { handle, HttpError, loadPool, pubkey, StrategyType } from "../lib/dlmm.mjs";
+import { connection, handle, HttpError, loadPool, pubkey, StrategyType } from "../lib/dlmm.mjs";
+import { requireDev } from "../lib/creator.mjs";
 
 const toUnits = (v, d) => new BN(BigInt(Math.floor(v * 10 ** d)).toString());
 
@@ -24,6 +25,7 @@ export default handle(async (req) => {
   const slippage = Math.min(5, Math.max(0.1, Number(body.slippagePct) || 1));
 
   const { dlmm } = await loadPool(body.pool);
+  await requireDev(await connection(), dlmm.tokenX.publicKey, dlmm.tokenY.publicKey, user);
   const active = await dlmm.getActiveBin();
   const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
 

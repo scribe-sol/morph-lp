@@ -6,6 +6,7 @@
 import BN from "bn.js";
 import { PublicKey } from "@solana/web3.js";
 import { connection, DLMM, handle, HttpError, pubkey, LBCLMM_PROGRAM_IDS, deriveLbPairWithPresetParamWithIndexKey } from "../lib/dlmm.mjs";
+import { requireDev } from "../lib/creator.mjs";
 
 let presetCache = null, presetAt = 0;
 async function presets(conn) {
@@ -32,6 +33,7 @@ export default handle(async (req) => {
   if (!(price > 0 && Number.isFinite(price))) throw new HttpError(400, "invalid starting price");
 
   const conn = await connection();
+  await requireDev(conn, mintX, mintY, user);
   const programId = new PublicKey(LBCLMM_PROGRAM_IDS["mainnet-beta"]);
   const list = (await presets(conn)).filter((p) => p.binStep === binStep);
   if (!list.length) throw new HttpError(400, `Meteora has no preset for bin step ${binStep}`);
