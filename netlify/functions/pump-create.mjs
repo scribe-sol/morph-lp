@@ -24,7 +24,7 @@ export default handle(async (req) => {
 
   // 1) metadata: pump.fun retired its public upload, so Morph hosts the image and
   //    metadata JSON itself (Netlify Blobs) at a permanent URL on this site.
-  const store = getStore("pump-meta");
+  const store = getStore({ name: "pump-meta", consistency: "strong" });
   if (await store.get(`meta/${mint}`)) throw new HttpError(409, "metadata for this coin address already exists");
   const site = (process.env.URL || new URL(req.url).origin).replace(/\/$/, "");
   await store.set(`img/${mint}`, img, { metadata: { type: m[1] } });

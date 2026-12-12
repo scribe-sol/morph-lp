@@ -7,7 +7,7 @@ const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export default async (req) => {
   const [, , , mint, part] = new URL(req.url).pathname.split("/");
   if (!B58.test(mint || "")) return new Response("not found", { status: 404 });
-  const store = getStore("pump-meta");
+  const store = getStore({ name: "pump-meta", consistency: "strong" });
   const cors = { "access-control-allow-origin": "*", "cache-control": "public, max-age=3600" };
   if (part === "image") {
     const r = await store.getWithMetadata(`img/${mint}`, { type: "arrayBuffer" });
