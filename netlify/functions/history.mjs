@@ -5,6 +5,7 @@
 //   remorph – pulled liquidity and redeployed it around the new price
 //   remove  – pulled liquidity without redeploying
 //   swap    – swapped through the pool (e.g. a re-morph's balancing swap)
+//   fees    – claimed pump.fun creator fees (Morph puts them into the shape on the same re-morph)
 // Plus the owner's SOL change per transaction, so deposits can be traced.
 import { connection, handle, HttpError, pubkey } from "../lib/dlmm.mjs";
 import { getStore } from "@netlify/blobs";
@@ -15,6 +16,7 @@ function label(logs) {
   const has = (s) => logs.some((l) => l.includes("Instruction: " + s));
   const add = has("AddLiquidity");
   const rem = has("RemoveLiquidity") || has("RemoveAllLiquidity") || has("ClosePosition");
+  if (has("CollectCreatorFee") || has("CollectCoinCreatorFee") || has("CollectCreatorFeeV2")) return "fees";
   if (has("InitializeLbPair")) return "pool";
   if (has("RebalanceLiquidity") || (add && rem)) return "remorph";
   if (add) return "deploy";
@@ -64,7 +66,8 @@ export default handle(async (req) => {
   const rows = [];
   for (const s of ok) {
     const v = seen.get(s.signature);
-    if (!v?.pool) continue;
+    const fees = v?.logs?.some((l) => /Instruction: Collect(Coin)?CreatorFee/.test(l));
+    if (!v?.pool && !fees) continue;
     rows.push({ sig: s.signature, time: v.time ?? s.blockTime, kind: label(v.logs), solDelta: v.solDelta });
   }
   // Group transactions sent within 2 minutes of each other into one action.

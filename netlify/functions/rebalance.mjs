@@ -1,7 +1,9 @@
-// POST /api/rebalance { pool, owner, legs:[{fromOffset,toOffset,xValueShare,yValueShare}], positions?:string[], slippagePct?, addCoin? }
+// POST /api/rebalance { pool, owner, legs:[{fromOffset,toOffset,xValueShare,yValueShare}], positions?:string[], slippagePct?, addCoin?, claimCreatorFees? }
 // → every transaction for one rebalance (withdraw → swap → reopen), in send order, for the wallet to sign.
 import { connection, handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
 import { buildRebalance } from "../lib/rebalance.mjs";
+import { creatorFeeBalance, creatorFeeClaimIxs } from "../lib/creatorfees.mjs";
+import { Transaction } from "@solana/web3.js";
 
 export default handle(async (req) => {
   if (req.method !== "POST") throw new HttpError(405, "POST only");
@@ -30,13 +32,24 @@ export default handle(async (req) => {
     const have = accs.value.reduce((s, a) => s + Number(a.account.data.parsed.info.tokenAmount.uiAmount || 0), 0);
     if (addCoin > have) throw new HttpError(400, `you hold ${have.toLocaleString()} of this coin, less than the ${addCoin.toLocaleString()} you want to add`);
   }
+  // optional: claim the creator's pump.fun fees first and put that SOL into the shape too
+  const preTxs = []; let creatorFees = 0;
+  if (b.claimCreatorFees) {
+    const claimable = await creatorFeeBalance(conn, owner).catch(() => 0);
+    if (claimable >= 0.001) {
+      const ixs = await creatorFeeClaimIxs(conn, owner);
+      if (ixs.length) { preTxs.push({ tx: new Transaction().add(...ixs), kind: "claim" }); creatorFees = claimable * 0.98; }
+    }
+  }
+  const solAdd = creatorFees;
   let r;
-  try { r = await buildRebalance({ conn, dlmm, owner, legs, only, slippagePct, addX: coinIsX ? addCoin : 0, addY: coinIsX ? 0 : addCoin }); }
+  try { r = await buildRebalance({ conn, dlmm, owner, legs, only, slippagePct, preTxs,
+    addX: (coinIsX ? addCoin : 0) + (coinIsX ? 0 : solAdd), addY: (coinIsX ? 0 : addCoin) + (coinIsX ? solAdd : 0) }); }
   catch (e) { throw new HttpError(400, e?.message ?? String(e)); }
   return {
     txs: r.txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),
     kinds: r.kinds, activeBinId: r.activeBinId, price: r.price, before: r.before, swap: r.swap, opened: r.opened,
-    volatility: r.volatility, compounded: r.compounded, added: r.added,
+    volatility: r.volatility, compounded: r.compounded, added: r.added, creatorFees,
   };
 });
 
