@@ -17,6 +17,10 @@ const HELP = `morph — liquidity that evolves its own shape
   morph plan     --genome runs/best.json [--segments 6]
   morph deploy   --genome runs/best.json --pool <dlmm addr> --budget <tokenY> [--rpc URL]
                  [--keypair ~/.config/solana/id.json] [--live]
+  morph keep     --strategy <keeper file from the website> --keypair <file> [--rpc URL]
+                 [--interval 60] [--max-per-day 6] [--slippage 1] [--once] [--live]
+                 (or --genome runs/best.json --pool <addr> instead of --strategy)
+                 Rebalances your positions whenever price drifts past the shape's trigger.
 
 Without --pool/--csv, Morph uses synthetic markets across five regimes
 (range, trend up, trend down, chop, jumps). Shapes are trained on one set of
@@ -38,7 +42,7 @@ const pct = (v: number) => `${v >= 0 ? "+" : ""}${(v * 100).toFixed(2)}%`;
 async function markets(o: Record<string, string | boolean>): Promise<{ train: MarketPath[]; test: MarketPath[]; source: string }> {
   const nTrain = num(o.paths, 20), nTest = num(o["test-paths"], 60);
   let candles: Candles | undefined;
-  if (typeof o.pool === "string" && o.command !== "deploy") {
+  if (typeof o.pool === "string" && o.command !== "deploy" && o.command !== "keep") {
     console.error(`fetching candles for ${o.pool} from GeckoTerminal…`);
     candles = await fetchCandles(o.pool, { aggregate: num(o.aggregate, 5), pages: num(o.pages, 3) });
   } else if (typeof o.csv === "string") {
@@ -162,6 +166,23 @@ async function main() {
       keypairPath: typeof o.keypair === "string" ? o.keypair : undefined,
       live: o.live === true,
       maxSegments: num(o.segments, 6),
+    });
+    return;
+  }
+  if (command === "keep") {
+    if (typeof o.keypair !== "string") throw new Error("keep needs --keypair <file> (the wallet that owns the positions)");
+    const { keep } = await import("./deploy/keeper.js");
+    await keep({
+      rpc: typeof o.rpc === "string" ? o.rpc : "https://api.mainnet-beta.solana.com",
+      strategyPath: typeof o.strategy === "string" ? o.strategy : undefined,
+      genomePath: typeof o.genome === "string" ? o.genome : undefined,
+      pool: typeof o.pool === "string" ? o.pool : undefined,
+      keypairPath: o.keypair,
+      live: o.live === true,
+      once: o.once === true,
+      intervalSec: Math.max(15, num(o.interval, 60)),
+      slippagePct: o.slippage === undefined ? undefined : num(o.slippage, 1),
+      maxRebalancesPerDay: num(o["max-per-day"], 6),
     });
     return;
   }
