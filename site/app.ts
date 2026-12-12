@@ -527,7 +527,7 @@ async function checkPositions(quiet = false) {
   const sum = j.summary;
   if (!sum) {
     info.textContent = "No positions for this wallet in this pool yet. Deploy a shape above first.";
-    ($("rebbtn") as HTMLButtonElement).disabled = true; ($("keeperbtn") as HTMLButtonElement).disabled = !strategy;
+    ($("rebbtn") as HTMLButtonElement).disabled = true; ($("addbtn") as HTMLButtonElement).disabled = true; ($("keeperbtn") as HTMLButtonElement).disabled = !strategy;
     return j;
   }
   // a stored strategy only tracks its own positions; fall back to the live champion's shape
@@ -546,11 +546,12 @@ async function checkPositions(quiet = false) {
       ${st ? `<span>rebalance trigger <b>${trigBins.toFixed(0)} bins</b></span><span><b class="${due ? "" : "mute"}">${due ? "Rebalance due" : "In shape"}</b></span>` : `<span>No saved shape for these positions. Evolve a champion to rebalance into it.</span>`}
       ${!strategy && st ? `<span class="mute">using the current champion's shape</span>` : ""}</div>`;
   ($("rebbtn") as HTMLButtonElement).disabled = !st || rebalancing;
+  ($("addbtn") as HTMLButtonElement).disabled = !st || rebalancing;
   ($("keeperbtn") as HTMLButtonElement).disabled = !st;
   return { ...j, due, st };
 }
 
-async function rebalance(auto = false) {
+async function rebalance(auto = false, addCoin = 0) {
   if (rebalancing || !pool) return;
   const state = await checkPositions(auto);
   if (!state?.summary || !state.st) return;
@@ -560,16 +561,17 @@ async function rebalance(auto = false) {
   const log = $("reblog");
   if (!auto) {
     const tracked = strategy?.positions?.length ? "the positions Morph opened" : `all ${state.positions.length} of your positions in this pool`;
-    const ok = await confirmBox(`Rebalance ${tracked}? Morph will withdraw them (claiming fees), swap to the right mix on this pool, and reopen the shape on today's price. Your wallet will ask you to approve every step at once.`);
+    const extra = addCoin > 0 ? ` It will also add <b>${fmt(addCoin)}</b> of the coin from your wallet above the price.` : "";
+    const ok = await confirmBox(`Re-morph ${tracked}? Morph will withdraw them (claiming fees), swap to the right mix on this pool, and reopen the shape on today's price.${extra} Your wallet will ask you to approve every step at once.`);
     if (!ok) return;
   }
-  rebalancing = true; ($("rebbtn") as HTMLButtonElement).disabled = true;
+  rebalancing = true; ($("rebbtn") as HTMLButtonElement).disabled = true; ($("addbtn") as HTMLButtonElement).disabled = true;
   try {
     log.innerHTML = `<div>${auto ? "Rebalance due. " : ""}Building the rebalance…</div>`;
     const only = strategy?.positions?.length ? strategy.positions.filter((a) => state.positions.some((p: any) => p.address === a)) : undefined;
     const r = await fetch("/api/rebalance", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pool: pool.address, owner, legs: st.legs, positions: only?.length ? only : undefined, slippagePct: st.slippagePct || 1 }),
+      body: JSON.stringify({ pool: pool.address, owner, legs: st.legs, positions: only?.length ? only : undefined, slippagePct: st.slippagePct || 1, addCoin: addCoin > 0 ? addCoin : undefined }),
     });
     const b = await r.json();
     if (!r.ok) throw new Error(b.error || "could not build the rebalance");
@@ -590,7 +592,8 @@ async function rebalance(auto = false) {
     }
     if (failedAt < 0) {
       storeStrategy({ ...st, owner, positions: b.opened.map((o: any) => o.position), savedAt: new Date().toISOString() });
-      log.innerHTML += `<div><b>Back in shape</b>, centred on bin ${b.activeBinId}.</div>`;
+      log.innerHTML += `<div><b>Back in shape</b>, centred on bin ${b.activeBinId}.${addCoin > 0 ? " The coin you added now sits above price." : ""}</div>`;
+      if (addCoin > 0) ($("addcoin") as HTMLInputElement).value = "";
     } else if (b.kinds.slice(0, done).includes("withdraw")) {
       const reopened = b.opened.slice(0, Math.max(0, done - b.kinds.indexOf("open"))).map((o: any) => o.position);
       storeStrategy({ ...st, owner, positions: reopened, savedAt: new Date().toISOString() });
@@ -600,7 +603,7 @@ async function rebalance(auto = false) {
   } catch (e: any) {
     log.innerHTML += `<div class="status err">${esc(e?.message ?? e)}</div>`;
     if (auto && /reject|denied|cancel/i.test(String(e?.message))) { ($("auto") as HTMLInputElement).checked = false; setAuto(false); log.innerHTML += `<div class="mute">Auto mode turned off because the wallet request was declined.</div>`; }
-  } finally { rebalancing = false; ($("rebbtn") as HTMLButtonElement).disabled = !posState?.summary; }
+  } finally { rebalancing = false; ($("rebbtn") as HTMLButtonElement).disabled = !posState?.summary; ($("addbtn") as HTMLButtonElement).disabled = !posState?.summary; }
 }
 
 function setAuto(on: boolean) {
@@ -816,6 +819,11 @@ function confirmBox(html: string): Promise<boolean> {
   $("morphit").addEventListener("click", morphIt);
   $("posbtn").addEventListener("click", () => checkPositions());
   $("rebbtn").addEventListener("click", () => rebalance(false));
+  $("addbtn").addEventListener("click", () => {
+    const n = Number(($("addcoin") as HTMLInputElement).value.replace(/[,\s_]/g, ""));
+    if (!(n > 0)) { $("reblog").innerHTML = `<div class="status err">Type how much of the coin to add, e.g. 1000000.</div>`; return; }
+    rebalance(false, n);
+  });
   $("keeperbtn").addEventListener("click", downloadKeeper);
   $("auto").addEventListener("change", async (e) => {
     const on = (e.target as HTMLInputElement).checked;

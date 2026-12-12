@@ -86,6 +86,12 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
       <label class="auto"><input type="checkbox" id="auto"> Auto-morph (keep this page open)</label>
       <button class="btn" id="keeperbtn" disabled>24/7 mode (keeper file)</button>
     </div>
+    <div class="runrow" style="margin-top:6px">
+      <label class="small" style="display:flex;align-items:center;gap:8px">Add coin above price
+        <input id="addcoin" inputmode="decimal" placeholder="e.g. 1000000" style="width:150px"></label>
+      <button class="btn" id="addbtn" disabled>Re-morph with this coin</button>
+    </div>
+    <p class="small mute" style="margin:2px 0 8px">Optional. Puts some of the coin in your wallet above price, so the shape earns on buys and sells. Goes in on the next re-morph, in the same approval.</p>
     <div id="posinfo" class="small mute">After you deploy, your liquidity shows up here.</div>
     <div id="reblog"></div>
     <div class="note-box">Auto-morph checks every minute and asks your wallet to approve each change. To run it 24/7 without the page open, use the keeper file on your own computer or a server (<a href="/docs#keeper">how</a>).</div>
