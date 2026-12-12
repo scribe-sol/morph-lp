@@ -1,0 +1,38 @@
+{
+  "name": "morph-lp",
+  "version": "1.0.0",
+  "description": "Liquidity that evolves its own shape — evolutionary liquidity distributions for Meteora DLMM on Solana",
+  "main": "index.js",
+  "scripts": {
+    "test": "tsx test/run.ts",
+    "build": "tsc",
+    "morph": "tsx src/cli.ts",
+    "site": "tsx site/build.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/bn.js": "^5.2.0",
+    "@types/node": "^26.6.12",
+    "tsx": "4.23.15",
+    "typescript": "^7.0.2",
+    "esbuild": "0.28.2"
+  },
+  "dependencies": {
+    "@meteora-ag/dlmm": "1.9.14",
+    "@solana/web3.js": "1.99.0",
+    "bn.js": "5.2.5"
+  },
+  "type": "module",
+  "bin": {
+    "morph": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "overrides": {
+    "uuid": "11.1.0"
+  },
+  "private": true
+}

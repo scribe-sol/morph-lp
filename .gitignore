@@ -1,0 +1,8 @@
+node_modules/
+dist/
+web/dist/
+*.keypair.json
+id.json
+.env
+site/dist/
+netlify/dist-functions/

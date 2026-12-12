@@ -1,0 +1,30 @@
+[build]
+  command = "npm run site"
+  publish = "site/dist"
+
+[functions]
+  directory = "netlify/dist-functions"
+  node_bundler = "esbuild"
+
+# market data proxy (same-origin, no CORS issues)
+[[redirects]]
+  from = "/api/gt/*"
+  to = "https://api.geckoterminal.com/api/v2/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/app"
+  to = "/app.html"
+  status = 200
+
+[[redirects]]
+  from = "/docs"
+  to = "/docs.html"
+  status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "strict-origin-when-cross-origin"
