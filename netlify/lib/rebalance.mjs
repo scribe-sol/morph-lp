@@ -76,22 +76,29 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
   const gap = X * price - wantXValue; // >0: too much X
   let swap = null;
   if (Math.abs(gap) > V * 0.01) {
-    const swapForY = gap > 0;
-    const inAmt = swapForY ? gap / price : -gap;
-    const inUnits = toUnits(inAmt, swapForY ? decX : decY);
-    const arrays = await dlmm.getBinArrayForSwap(swapForY, 6);
-    const q = dlmm.swapQuote(inUnits, swapForY, new BN(Math.round(slippagePct * 100)), arrays);
-    const minOut = Number(q.minOutAmount.toString()) / 10 ** (swapForY ? decY : decX);
-    const used = Number(q.consumedInAmount.toString()) / 10 ** (swapForY ? decX : decY);
-    const tx = await dlmm.swap({
-      inToken: swapForY ? dlmm.tokenX.publicKey : dlmm.tokenY.publicKey,
-      outToken: swapForY ? dlmm.tokenY.publicKey : dlmm.tokenX.publicKey,
-      inAmount: q.consumedInAmount, minOutAmount: q.minOutAmount,
-      lbPair: dlmm.pubkey, user: owner, binArraysPubkey: q.binArraysPubkey,
-    });
-    txs.push(tx); kinds.push("swap"); signers.push(null);
-    if (swapForY) { X -= used; Y += minOut; } else { Y -= used; X += minOut; }
-    swap = { direction: swapForY ? "X→Y" : "Y→X", in: used, minOut, priceImpactPct: Number(q.priceImpact?.toString?.() ?? 0) };
+    // In a thin or brand-new pool (often only your own liquidity, now withdrawn) there may be nothing
+    // to swap against. Then skip the swap and reopen with the mix you have: X above price, Y below.
+    try {
+      const swapForY = gap > 0;
+      const inAmt = swapForY ? gap / price : -gap;
+      const inUnits = toUnits(inAmt, swapForY ? decX : decY);
+      const arrays = await dlmm.getBinArrayForSwap(swapForY, 6);
+      const q = dlmm.swapQuote(inUnits, swapForY, new BN(Math.round(slippagePct * 100)), arrays);
+      const impact = Number(q.priceImpact?.toString?.() ?? 0);
+      if (q.consumedInAmount.gtn(0) && impact < 5) {
+        const minOut = Number(q.minOutAmount.toString()) / 10 ** (swapForY ? decY : decX);
+        const used = Number(q.consumedInAmount.toString()) / 10 ** (swapForY ? decX : decY);
+        const tx = await dlmm.swap({
+          inToken: swapForY ? dlmm.tokenX.publicKey : dlmm.tokenY.publicKey,
+          outToken: swapForY ? dlmm.tokenY.publicKey : dlmm.tokenX.publicKey,
+          inAmount: q.consumedInAmount, minOutAmount: q.minOutAmount,
+          lbPair: dlmm.pubkey, user: owner, binArraysPubkey: q.binArraysPubkey,
+        });
+        txs.push(tx); kinds.push("swap"); signers.push(null);
+        if (swapForY) { X -= used; Y += minOut; } else { Y -= used; X += minOut; }
+        swap = { direction: swapForY ? "X→Y" : "Y→X", in: used, minOut, priceImpactPct: impact };
+      }
+    } catch { /* not enough liquidity to swap against: reopen with the current mix */ }
   }
 
   // 3) reopen the same shape on the current active bin (a hair under 100% to absorb rounding and fees)
