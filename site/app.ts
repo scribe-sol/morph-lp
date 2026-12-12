@@ -575,7 +575,10 @@ async function rebalance(auto = false) {
     if (!r.ok) throw new Error(b.error || "could not build the rebalance");
     const txs = b.txs.map((x: string) => solanaWeb3.Transaction.from(b64ToBytes(x)));
     const steps = `${b.kinds.filter((k: string) => k === "withdraw").length} withdraw, ${b.swap ? `1 swap (${esc(b.swap.direction)})` : "no swap"}, ${b.opened.length} reopen`;
-    log.innerHTML += `<div>${steps}. Waiting for your wallet…</div>`;
+    const pct = b.volatility ? Math.round((b.volatility.factor - 1) * 100) : 0;
+    const width = Math.abs(pct) < 2 ? "same width" : pct > 0 ? `${pct}% wider (pool is volatile)` : `${-pct}% tighter (pool is calm)`;
+    const fees = b.compounded && (b.compounded.feeX > 0 || b.compounded.feeY > 0) ? " Earned fees go back into the new shape." : "";
+    log.innerHTML += `<div>${steps}. New shape: ${width}.${fees} Waiting for your wallet…</div>`;
     const signed = wallet.signAllTransactions ? await wallet.signAllTransactions(txs) : await (async () => { const o = []; for (const t of txs) o.push(await wallet.signTransaction(t)); return o; })();
     const label: Record<string, string> = { withdraw: "Withdrew", swap: "Swapped", open: "Reopened" };
     let done = 0, failedAt = -1;

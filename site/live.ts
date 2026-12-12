@@ -76,6 +76,11 @@ async function tick() {
       $("s-fees").textContent = `${fmt(fSol + fCoin * priceSol)} SOL`;
       $("s-fees").title = `${fmt(fSol)} SOL + ${fmt(fCoin)} ${sym}`;
     } else { $("s-liq").textContent = "0"; $("s-status").textContent = "No positions"; $("s-status").className = "warn"; $("s-fees").textContent = "—"; }
+    if (pool.volatility) {
+      const f = pool.volatility.factor, pct = Math.round((f - 1) * 100);
+      $("s-vol").textContent = Math.abs(pct) < 2 ? "Normal" : pct > 0 ? `${pct}% wider` : `${-pct}% tighter`;
+      $("s-vol").title = `Pool volatility ${(pool.volatility.ratio * 100).toFixed(0)}%: calm pools get a tighter shape, wild pools a wider one`;
+    }
     $("s-npos").textContent = String(pos.positions.length);
     $("ptable").innerHTML = pos.positions.length ? pos.positions.map((p: any) => {
       const a = p.lowerBinId - pos.activeBinId, b = p.upperBinId - pos.activeBinId;
