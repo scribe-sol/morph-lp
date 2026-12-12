@@ -44,69 +44,171 @@ async function gt(path: string) {
   throw new Error("GeckoTerminal rate limit, try again in a minute");
 }
 
+const SOL = "So11111111111111111111111111111111111111112";
+const gtMint = (id: unknown) => String(id ?? "").replace(/^solana_/, "");
+
+// Pool or token? Pools load directly; for a token we look for its Meteora DLMM pool,
+// and offer to create one if it has none.
 async function loadPool() {
   const addr = ($("pool") as HTMLInputElement).value.trim();
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr)) return status("That doesn't look like a Solana address.", true);
   setBusy(true);
+  $("createpanel").style.display = "none";
   try {
-    status("Reading pool from Meteora…");
+    status("Reading from Meteora…");
     const r = await fetch(`/api/pool?address=${addr}`);
-    const info = await r.json();
-    if (!r.ok) throw new Error(info.error || "pool lookup failed");
-    pool = info as PoolInfo;
-
-    status("Fetching pool details from GeckoTerminal…");
-    const pj = await gt(`networks/solana/pools/${addr}`);
-    const a = pj?.data?.attributes ?? {};
-    const baseMint = String(pj?.data?.relationships?.base_token?.data?.id ?? "").replace(/^solana_/, "");
-    const baseIsX = baseMint === pool.mintX;
-    const [symA, symB] = String(a.name ?? "").split(" / ").map((s: string) => s.trim().split(" ")[0]);
-    pool.name = a.name;
-    pool.symX = (baseIsX ? symA : symB) || "X";
-    pool.symY = (baseIsX ? symB : symA) || "Y";
-    pool.reserveUsd = Number(a.reserve_in_usd) || 0;
-    pool.priceUsdY = Number(baseIsX ? a.quote_token_price_usd : a.base_token_price_usd) || 0;
-
-    // price of X in Y (direction matters) + USD volume, 2 pages of 5-minute candles
-    const side = baseIsX ? "base" : "quote";
-    const priceRows: number[][] = [], volRows: number[][] = [];
-    let before = "";
-    for (let page = 0; page < 2; page++) {
-      status(`Fetching trading history ${page + 1}/2…`);
-      const q = `aggregate=5&limit=1000${before}`;
-      const p = await gt(`networks/solana/pools/${addr}/ohlcv/minute?${q}&currency=token&token=${side}`);
-      await sleep(2100);
-      const v = await gt(`networks/solana/pools/${addr}/ohlcv/minute?${q}&currency=usd&token=${side}`);
-      const pl: number[][] = p?.data?.attributes?.ohlcv_list ?? [];
-      const vl: number[][] = v?.data?.attributes?.ohlcv_list ?? [];
-      if (!pl.length) break;
-      priceRows.push(...pl); volRows.push(...vl);
-      before = `&before_timestamp=${pl[pl.length - 1][0]}`;
-      if (page < 1) await sleep(2100);
+    if (r.ok) { await openPool(await r.json()); return; }
+    // not a DLMM pool: treat it as a token
+    status("Looking up this token's markets…");
+    const tp = await gt(`networks/solana/tokens/${addr}/pools?page=1`).catch(() => null);
+    const pools: any[] = tp?.data ?? [];
+    if (!pools.length) throw new Error("That address isn't a Meteora pool, and no markets were found for it as a token.");
+    const dlmm = pools.filter((p) => /meteora/i.test(String(p.relationships?.dex?.data?.id)) && !/damm|dbc|dyn/i.test(String(p.relationships?.dex?.data?.id)));
+    for (const p of dlmm) {
+      const a = String(p.attributes?.address ?? "");
+      const pr = await fetch(`/api/pool?address=${a}`);
+      if (pr.ok) { ($("pool") as HTMLInputElement).value = a; await openPool(await pr.json(), addr); return; }
     }
-    const vol = new Map(volRows.map((r) => [r[0], r[5]]));
-    priceRows.sort((x, y) => x[0] - y[0]);
-    const rows = priceRows.filter((r, i) => r[4] > 0 && (i === 0 || r[0] !== priceRows[i - 1][0]));
-    if (rows.length < 300) throw new Error(`only ${rows.length} candles of history; pick a pool with more trading`);
-    candles = { close: rows.map((r) => r[4]), volumeUsd: rows.map((r) => vol.get(r[0]) ?? 0), reserveUsd: pool.reserveUsd || 1 };
-
-    mode = "pool";
-    $("ysym").textContent = pool.symY!;
-    const days = (rows.at(-1)![0] - rows[0][0]) / 86400;
-    $("poolcard").style.display = "flex";
-    $("poolcard").innerHTML = [
-      `<span><b>${esc(pool.name ?? "pool")}</b></span>`,
-      `<span>bin step <b>${pool.binStep} bps</b></span>`,
-      `<span>base fee <b>${pool.baseFeePct.toFixed(2)}%</b></span>`,
-      `<span>TVL <b>$${Math.round(pool.reserveUsd!).toLocaleString()}</b></span>`,
-      `<span>price <b>${fmt(pool.price)} ${esc(pool.symY)}</b></span>`,
-      `<span>history <b>${rows.length} candles · ${days.toFixed(1)} days</b></span>`,
-    ].join("");
-    status("Pool loaded. Press Evolve.");
-    resetRun();
+    await offerCreate(addr, pools);
   } catch (e: any) {
     status(e.message || String(e), true);
   } finally { setBusy(false); }
+}
+
+// Fill in the pool, pick the best trading history for it, and get ready to evolve.
+async function openPool(info: PoolInfo, tokenHint?: string) {
+  pool = info;
+  const [tx, ty] = await Promise.all([gt(`networks/solana/tokens/${pool.mintX}`).catch(() => null), gt(`networks/solana/tokens/${pool.mintY}`).catch(() => null)]);
+  pool.symX = tx?.data?.attributes?.symbol || "X";
+  pool.symY = ty?.data?.attributes?.symbol || "Y";
+  pool.priceUsdY = Number(ty?.data?.attributes?.price_usd) || 0;
+  const pj = await gt(`networks/solana/pools/${pool.address}`).catch(() => null);
+  const depthUsd = (pool.depthY ?? []).reduce((a, v) => a + v, 0) * (pool.priceUsdY || 0);
+  pool.reserveUsd = Number(pj?.data?.attributes?.reserve_in_usd) || depthUsd || 0;
+  pool.name = `${pool.symX} / ${pool.symY}`;
+
+  // history: this pool's own candles if it has enough, otherwise the coin's busiest market
+  let rows = pj ? await candlesFor(pool.address, pj.data).catch(() => []) : [];
+  let source = "this pool";
+  if (rows.length < 300) {
+    const coin = tokenHint && tokenHint !== SOL ? tokenHint : pool.mintX !== SOL ? pool.mintX : pool.mintY;
+    const tp = await gt(`networks/solana/tokens/${coin}/pools?page=1`).catch(() => null);
+    const best = (tp?.data ?? []).filter((p: any) => p.attributes?.address !== pool!.address)
+      .sort((a: any, b: any) => Number(b.attributes?.volume_usd?.h24 || 0) - Number(a.attributes?.volume_usd?.h24 || 0))[0];
+    if (best) {
+      const alt = await candlesFor(best.attributes.address, best).catch(() => []);
+      if (alt.length > rows.length) { rows = alt; source = `${best.attributes.name} on ${best.relationships?.dex?.data?.id ?? "another market"}`; }
+    }
+  }
+  if (rows.length < 300) throw new Error(`only ${rows.length} candles of trading history so far; try again once the coin has traded for a day or two`);
+  candles = { close: rows.map((r) => r[4]), volumeUsd: rows.map((r) => r[5]), reserveUsd: pool.reserveUsd || 1 };
+
+  mode = "pool";
+  $("ysym").textContent = pool.symY!;
+  const days = (rows.at(-1)![0] - rows[0][0]) / 86400;
+  $("poolcard").style.display = "flex";
+  $("poolcard").innerHTML = [
+    `<span><b>${esc(pool.name)}</b></span>`,
+    `<span>bin step <b>${pool.binStep} bps</b></span>`,
+    `<span>base fee <b>${pool.baseFeePct.toFixed(2)}%</b></span>`,
+    `<span>TVL <b>$${Math.round(pool.reserveUsd!).toLocaleString()}</b></span>`,
+    `<span>price <b>${fmt(pool.price)} ${esc(pool.symY)}</b></span>`,
+    `<span>history <b>${rows.length} candles · ${days.toFixed(1)} days · from ${esc(source)}</b></span>`,
+  ].join("");
+  status("Pool loaded. Press Evolve.");
+  resetRun();
+}
+
+// 5-minute candles for any GeckoTerminal pool, priced as pool token X in token Y
+// (the market's own base/quote order is matched or inverted as needed). Volume in USD.
+async function candlesFor(addr: string, gtPool: any): Promise<number[][]> {
+  const base = gtMint(gtPool?.relationships?.base_token?.data?.id), quote = gtMint(gtPool?.relationships?.quote_token?.data?.id);
+  const X = pool!.mintX, Y = pool!.mintY;
+  let side = "base", invert = false;
+  if (base === X) side = "base";
+  else if (quote === X) side = "quote";
+  else if (base === Y) { side = "base"; invert = true; }
+  else if (quote === Y) { side = "quote"; invert = true; }
+  else return [];
+  const priceRows: number[][] = [], volRows: number[][] = [];
+  let before = "";
+  for (let page = 0; page < 2; page++) {
+    status(`Fetching trading history ${page + 1}/2…`);
+    const q = `aggregate=5&limit=1000${before}`;
+    const p = await gt(`networks/solana/pools/${addr}/ohlcv/minute?${q}&currency=token&token=${side}`);
+    await sleep(2100);
+    const v = await gt(`networks/solana/pools/${addr}/ohlcv/minute?${q}&currency=usd&token=${side}`);
+    const pl: number[][] = p?.data?.attributes?.ohlcv_list ?? [];
+    const vl: number[][] = v?.data?.attributes?.ohlcv_list ?? [];
+    if (!pl.length) break;
+    priceRows.push(...pl); volRows.push(...vl);
+    before = `&before_timestamp=${pl[pl.length - 1][0]}`;
+    if (page < 1) await sleep(2100);
+  }
+  const vol = new Map(volRows.map((r) => [r[0], r[5]]));
+  priceRows.sort((x, y) => x[0] - y[0]);
+  return priceRows
+    .filter((r, i) => r[4] > 0 && (i === 0 || r[0] !== priceRows[i - 1][0]))
+    .map((r) => [r[0], r[1], r[2], r[3], invert ? 1 / r[4] : r[4], vol.get(r[0]) ?? 0]);
+}
+
+// No Meteora pool yet: offer to create TOKEN/SOL at today's market price.
+let createCtx: { token: string; price: number; sym: string } | null = null;
+async function offerCreate(token: string, pools: any[]) {
+  const withSol = pools.find((p) => [gtMint(p.relationships?.base_token?.data?.id), gtMint(p.relationships?.quote_token?.data?.id)].includes(SOL));
+  const ti = await gt(`networks/solana/tokens/${token}`).catch(() => null);
+  const sym = ti?.data?.attributes?.symbol || "token";
+  let price = 0;
+  if (withSol) {
+    const base = gtMint(withSol.relationships?.base_token?.data?.id);
+    price = base === token ? Number(withSol.attributes?.base_token_price_quote_token) : Number(withSol.attributes?.quote_token_price_base_token);
+  }
+  if (!(price > 0)) {
+    const tUsd = Number(ti?.data?.attributes?.price_usd), sol = await gt(`networks/solana/tokens/${SOL}`).catch(() => null);
+    const sUsd = Number(sol?.data?.attributes?.price_usd);
+    if (tUsd > 0 && sUsd > 0) price = tUsd / sUsd;
+  }
+  if (!(price > 0)) throw new Error("This token has no Meteora pool and no market price yet, so there's nothing to start a pool from.");
+  createCtx = { token, price, sym };
+  $("createsym").textContent = `${sym} / SOL`;
+  $("createprice").textContent = `${fmt(price)} SOL per ${sym}`;
+  $("createpanel").style.display = "block";
+  status(`${sym} has no Meteora pool yet. You can create one below.`);
+}
+
+async function createPool() {
+  if (!createCtx) return;
+  if (!wallet) await connect();
+  if (!wallet) return;
+  const binStep = Number(($("cbin") as HTMLSelectElement).value), feeBps = Math.round(Number(($("cfee") as HTMLSelectElement).value) * 100);
+  const ok = await confirmBox(`Create a Meteora pool for ${esc(createCtx.sym)} / SOL, starting at ${esc(fmt(createCtx.price))} SOL? Creating a pool costs a little SOL for rent. Your wallet will ask you to approve it.`);
+  if (!ok) return;
+  const btn = $("createbtn") as HTMLButtonElement; btn.disabled = true;
+  const note = $("createnote");
+  try {
+    note.textContent = "Building the transaction…";
+    const r = await fetch("/api/create-pool", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ user: wallet.publicKey.toString(), mintX: createCtx.token, mintY: SOL, binStep, feeBps, price: createCtx.price }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "could not build the pool");
+    if (!j.exists) {
+      const tx = solanaWeb3.Transaction.from(b64ToBytes(j.tx));
+      note.textContent = "Waiting for your wallet…";
+      const signed = await wallet.signTransaction(tx);
+      note.textContent = "Sending…";
+      const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [bytesToB64(signed.serialize())] }) });
+      const sent = await s.json();
+      if (!s.ok || !sent.results?.[0]?.ok) throw new Error(sent.error || JSON.stringify(sent.results?.[0]?.err) || "send failed");
+    }
+    note.textContent = j.exists ? "That pool already exists. Opening it…" : "Pool created. Opening it…";
+    ($("pool") as HTMLInputElement).value = j.pool;
+    await sleep(2500);
+    await loadPool();
+  } catch (e: any) {
+    note.textContent = e.message || String(e);
+  } finally { btn.disabled = false; }
 }
 
 function useSynthetic() {
@@ -139,7 +241,7 @@ function start() {
     const usd = budget * (pool.priceUsdY || 0);
     if (usd > 0 && pool.reserveUsd) sim.myShare = Math.min(0.25, Math.max(0.0005, usd / pool.reserveUsd));
     // score against the pool's real liquidity around price, as a fraction of TVL
-    if (pool.depthY && pool.priceUsdY && pool.reserveUsd) (sim as any).extProfile = pool.depthY.map((v) => (v * pool!.priceUsdY!) / pool!.reserveUsd!);
+    if (pool.depthY && pool.depthY.some((v) => v > 0) && pool.priceUsdY && pool.reserveUsd) (sim as any).extProfile = pool.depthY.map((v) => (v * pool!.priceUsdY!) / pool!.reserveUsd!);
   }
   history = []; ghosts = []; lastKey = ""; champ = null; finished = false;
   worker?.terminate();
@@ -362,7 +464,8 @@ function confirmBox(html: string): Promise<boolean> {
   $("budget").addEventListener("input", drawDeploy);
   $("wallet").addEventListener("click", connect);
   $("deploybtn").addEventListener("click", deploy);
-  const q = new URLSearchParams(location.search).get("pool");
+  $("createbtn").addEventListener("click", createPool);
+  const q = new URLSearchParams(location.search).get("pool") || new URLSearchParams(location.search).get("token");
   if (q) { ($("pool") as HTMLInputElement).value = q; loadPool(); }
   const ro = new ResizeObserver(() => { drawHero(); drawChart(); });
   ro.observe($("hero")); ro.observe($("chart"));

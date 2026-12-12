@@ -17,6 +17,8 @@
 .status.err{color:var(--bad)}
 .poolcard{display:none;flex-wrap:wrap;gap:6px 22px;margin-top:12px;font-size:14px}
 .poolcard b{font-weight:500}
+.createpanel{display:none;margin-top:16px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:100%}
 .settings{display:flex;flex-wrap:wrap;gap:14px 26px;align-items:end;margin-top:16px}
 .settings > div{width:150px}
 .settings .rk{width:200px}
@@ -34,19 +36,29 @@
 <body>
 <header class="top"><nav class="wrap">
   <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
-  <div><a href="/docs" class="hide-s">Docs</a><button class="btn" id="wallet">Connect wallet</button></div>
+  <div><a href="/launch" class="hide-s">Launch a coin</a><a href="/docs" class="hide-s">Docs</a><button class="btn" id="wallet">Connect wallet</button></div>
 </nav></header>
 
 <main class="wrap">
   <section class="panel">
     <h1 style="font-size:clamp(28px,4vw,42px)">Evolve a shape for your pool</h1>
     <div class="src">
-      <div class="grow"><label for="pool">Meteora DLMM pool address</label><input id="pool" type="text" autocomplete="off" spellcheck="false" placeholder="Paste a pool address"></div>
+      <div class="grow"><label for="pool">Meteora pool address, or any coin's token address</label><input id="pool" type="text" autocomplete="off" spellcheck="false" placeholder="Paste a pool or token address"></div>
       <button class="btn primary" id="load">Load pool</button>
       <button class="btn" id="synthetic">Try simulated markets</button>
     </div>
     <div class="status" id="status"></div>
     <div class="poolcard" id="poolcard"></div>
+    <div class="createpanel" id="createpanel">
+      <h3>Create a Meteora pool for <span id="createsym"></span></h3>
+      <p class="small mute">This coin trades elsewhere but has no Meteora pool yet. Create one at today's price, <b id="createprice"></b>; Morph then evolves a shape for it from the coin's trading.</p>
+      <div class="settings">
+        <div><label for="cbin">Bin step</label><select id="cbin"><option value="25">25 bps (calmer coins)</option><option value="50">50 bps</option><option value="100" selected>100 bps (memecoins)</option><option value="200">200 bps (very volatile)</option></select></div>
+        <div><label for="cfee">Pool fee</label><select id="cfee"><option value="0.25">0.25%</option><option value="1" selected>1%</option><option value="2">2%</option><option value="5">5%</option></select></div>
+      </div>
+      <div class="runrow"><button class="btn primary" id="createbtn">Create pool</button></div>
+      <div class="small mute" id="createnote"></div>
+    </div>
     <div class="settings">
       <div><label for="budget">Budget (<span id="ysym">token Y</span>)</label><input id="budget" type="number" min="0" step="any" value="1"></div>
       <div class="rk"><label for="risk">Risk aversion <span id="riskv">0.5</span></label><input id="risk" type="range" min="0" max="1.5" step="0.1" value="0.5" style="width:100%"></div>
