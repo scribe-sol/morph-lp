@@ -1,3 +1,4 @@
+import { connectWallet, toast } from "./wallet";
 import { decode, render, Genes } from "../src/core/genome.js";
 import type { Candles } from "../src/core/market.js";
 import type { Score } from "../src/core/sim.js";
@@ -391,24 +392,11 @@ function drawDeploy() {
 function drawAll() { drawHero(); drawChart(); drawPop(); drawBoard(); drawDeploy(); if (!champ) $("k-gen").textContent = "—"; }
 
 // ---------------- wallet & deploy ----------------
-function provider() {
-  const w = window as any;
-  return w.phantom?.solana ?? w.solflare ?? w.backpack ?? w.solana ?? null;
-}
-
 async function connect() {
-  const p = provider();
-  if (!p) {
-    const here = encodeURIComponent(location.href), ref = encodeURIComponent(location.origin);
-    $("deploynote").innerHTML = `No Solana wallet found in this browser. On desktop, install Phantom or Solflare. On a phone, <a href="https://phantom.app/ul/browse/${here}?ref=${ref}">open Morph inside Phantom</a>.`;
-    return;
-  }
-  try {
-    const r = await p.connect();
-    wallet = p;
-    const pk = (r?.publicKey ?? p.publicKey).toString();
-    $("wallet").textContent = `${pk.slice(0, 4)}…${pk.slice(-4)}`;
-  } catch { /* user closed the popup */ }
+  const c = await connectWallet();
+  if (!c) return;
+  wallet = c.provider;
+  $("wallet").textContent = `${c.address.slice(0, 4)}…${c.address.slice(-4)}`;
 }
 
 const b64ToBytes = (b: string) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0));

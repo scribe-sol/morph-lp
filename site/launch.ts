@@ -1,3 +1,4 @@
+import { connectWallet } from "./wallet";
 // pump.fun launch flow: metadata + unsigned tx from our server, signatures from the mint key and the user's wallet.
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)! as any;
@@ -6,25 +7,12 @@ const log = (html: string, cls = "") => { $("log").insertAdjacentHTML("beforeend
 let wallet: any = null;
 let imageData = "";
 
-function provider() {
-  const w = window as any;
-  return w.phantom?.solana ?? w.solflare ?? w.backpack ?? w.solana ?? null;
-}
-
 async function connect() {
-  const p = provider();
-  if (!p) {
-    const here = encodeURIComponent(location.href), ref = encodeURIComponent(location.origin);
-    log(`No Solana wallet found. On desktop, install Phantom or Solflare. On a phone, <a href="https://phantom.app/ul/browse/${here}?ref=${ref}">open this page inside Phantom</a>.`, "err");
-    return null;
-  }
-  try {
-    const r = await p.connect();
-    wallet = p;
-    const pk = (r?.publicKey ?? p.publicKey).toString();
-    $("wallet").textContent = `${pk.slice(0, 4)}…${pk.slice(-4)}`;
-    return p;
-  } catch { return null; }
+  const c = await connectWallet();
+  if (!c) return null;
+  wallet = c.provider;
+  $("wallet").textContent = `${c.address.slice(0, 4)}…${c.address.slice(-4)}`;
+  return wallet;
 }
 
 const bytesToB64 = (u: Uint8Array) => { let s = ""; for (const x of u) s += String.fromCharCode(x); return btoa(s); };
