@@ -8,6 +8,7 @@ export const StrategyType = dlmmPkg.StrategyType;
 export const ActivationType = dlmmPkg.ActivationType;
 export const deriveCustomizablePermissionlessLbPair = dlmmPkg.deriveCustomizablePermissionlessLbPair;
 export const LBCLMM_PROGRAM_IDS = dlmmPkg.LBCLMM_PROGRAM_IDS;
+export const deriveLbPairWithPresetParamWithIndexKey = dlmmPkg.deriveLbPairWithPresetParamWithIndexKey;
 
 // Your RPC first (SOLANA_RPC_URL), then the public endpoint as a fallback,
 // so a misconfigured or rate-limited key never takes the site down.
