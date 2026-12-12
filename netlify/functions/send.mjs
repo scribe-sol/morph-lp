@@ -6,7 +6,7 @@ export default handle(async (req) => {
   const body = await req.json().catch(() => null);
   const txs = Array.isArray(body?.txs) ? body.txs : [];
   if (!txs.length || txs.length > 8) throw new HttpError(400, "1–8 signed transactions required");
-  const conn = connection();
+  const conn = await connection();
   const results = [];
   for (const b64 of txs) {
     if (typeof b64 !== "string" || b64.length > 3000) throw new HttpError(400, "bad transaction");
