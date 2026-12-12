@@ -1,5 +1,6 @@
 import { connectWallet, toast } from "./wallet";
-import { decode, render, Genes } from "../src/core/genome.js";
+import { decode, encode, render, Genes } from "../src/core/genome.js";
+import { spot } from "../src/core/presets.js";
 import type { Candles } from "../src/core/market.js";
 import type { Score } from "../src/core/sim.js";
 import { amountsFor, planSegments } from "../src/deploy/plan.js";
@@ -31,6 +32,7 @@ let champ: { genes: Genes; test: Score } | null = null;
 let top: { genes: Genes; fitness: number; origin: string }[] = [];
 let presets: { name: string; s: Score; genes?: number[] }[] = [];
 let doneResolve: ((ok: boolean) => void) | null = null;
+let shortCap = 0;
 let wallet: any = null;
 
 const status = (msg: string, err = false) => { const s = $("status"); s.textContent = msg; s.className = "status" + (err ? " err" : ""); };
@@ -127,7 +129,7 @@ async function openPool(info: PoolInfo, tokenHint?: string, allowShort = false):
     const tp = await gt(`networks/solana/tokens/${coin}/pools?page=1`).catch(soft(null));
     const best = (tp?.data ?? []).sort((a: any, b: any) => Number(b.attributes?.volume_usd?.h24 || 0) - Number(a.attributes?.volume_usd?.h24 || 0))[0];
     if (best) {
-      const m1 = await candlesFor(best.attributes.address, best, 1).catch(soft([] as number[][]));
+      const m1 = await Promise.race([candlesFor(best.attributes.address, best, 1).catch(() => [] as number[][]), sleep(Math.max(0, (shortCap || Date.now() + 60000) - Date.now())).then(() => [] as number[][])]);
       if (m1.length >= 120) { rows = m1; source = `${best.attributes.name} on ${best.relationships?.dex?.data?.id ?? "another market"} (1-minute candles)`; }
     }
     if (rows.length < 120) short = true;
@@ -690,6 +692,13 @@ async function morphIt() {
     else {
       const price = (markets.length ? await priceInSol(token, markets) : 0) || cr.priceSol || 0;
       if (!(price > 0)) throw new Error("This coin has no price yet, so there's nothing to start a pool from.");
+      const pre = await fetch("/api/create-pool", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: owner, mintX: token, mintY: SOL, binStep: 100, feeBps: 100, price }) });
+      const pj = await pre.json(); if (!pre.ok) throw new Error(pj.error || "could not check the pool");
+      if (pj.exists) { for (let i = 0; i < 10 && !info; i++) { const pr = await fetch(`/api/pool?address=${pj.pool}`); if (pr.ok) info = await pr.json(); else await sleep(1000); } }
+    }
+    if (info) S.done("found it");
+    else {
+      const price = (markets.length ? await priceInSol(token, markets) : 0) || cr.priceSol || 0;
       S.note("none yet, creating one");
       const ok = await confirmBox(`This coin has no Meteora pool yet. Create a <b>coin / SOL</b> pool at today's price (${esc(fmt(price))} SOL)? Meteora charges about ${(0.0072 + 2 * RENT_BINARRAY).toFixed(2)} SOL to set up a new pool and its price storage. Your wallet will ask you to approve it.`);
       if (!ok) throw new Error("Stopped before creating the pool.");
@@ -704,16 +713,24 @@ async function morphIt() {
 
     // 2) learn from the coin's real trading
     S.step("Reading your coin's trading");
+    shortCap = Date.now() + 10000; // brand-new coins: don't wait on slow price sites
     const hist = await openPool(info!, token, true);
+    shortCap = 0;
     S.done(hist.startsWith("simulated") ? "very new coin: using typical memecoin markets for now" : "done");
 
     // 3) evolve, then deploy whichever shape scored best on the most recent trading
     S.step("Finding the best liquidity shape");
     ($("gens") as HTMLInputElement).value = "60";
-    const finishedOk = await new Promise<boolean>((res) => { doneResolve = res; start(); });
-    if (!finishedOk || !champ) throw new Error("Evolution stopped before it finished.");
-    const cands = [{ name: "Morph's evolved shape", fit: champ.test.fitness, genes: champ.genes as unknown as number[] },
+    // never hang: give the search 20 seconds, then go with the best shape found so far
+    const finishedOk = await Promise.race([
+      new Promise<boolean>((res) => { doneResolve = res; start(); }),
+      sleep(20000).then(() => false),
+    ]);
+    if (!finishedOk) { doneResolve = null; worker?.terminate(); worker = null; running = false; syncButtons(); }
+    const cands: { name: string; fit: number; genes: number[] }[] = [
+      ...(champ ? [{ name: "Morph's evolved shape", fit: champ.test.fitness, genes: champ.genes as unknown as number[] }] : []),
       ...presets.filter((p) => p.genes).map((p) => ({ name: `Meteora ${p.name.replace("-R", " ±")} bins`, fit: p.s.fitness, genes: p.genes! }))];
+    if (!cands.length) cands.push({ name: "Meteora spot ±34 bins", fit: 0, genes: Array.from(encode(spot(34, 1.0))) });
     const win = cands.reduce((a, b) => (b.fit > a.fit ? b : a));
     S.done(win.name.startsWith("Morph") ? "Morph's evolved shape won" : `a standard ${esc(win.name.split(" ")[1] ?? "")} shape won this time`);
 
