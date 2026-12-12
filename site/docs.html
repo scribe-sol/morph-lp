@@ -10,7 +10,8 @@
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 <style>
-.doc{display:grid;grid-template-columns:200px minmax(0,1fr);gap:40px;padding:36px 0 56px}
+.doc{display:grid;grid-template-columns:200px minmax(0,1fr);gap:40px;padding:36px 20px 56px}
+.doc pre{overflow-x:auto;max-width:100%}
 .doc nav{position:sticky;top:20px;align-self:start;display:flex;flex-direction:column;gap:8px;font-size:15px}
 .doc nav a{text-decoration:none;color:var(--mute)}.doc nav a:hover{color:var(--ink)}
 .doc article{max-width:720px}
@@ -23,7 +24,7 @@
 <body>
 <header class="top"><nav class="wrap">
   <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
-  <div><a href="/" class="hide-s">Home</a><a class="btn primary" href="/app">Launch app</a></div>
+  <div><a href="/live" class="show-s">Live</a><a href="/live" class="hide-s">$MORPH live</a><a href="/" class="hide-s">Home</a><a class="btn primary" href="/app">Launch app</a></div>
 </nav></header>
 <main class="wrap doc">
   <nav><a href="#start">Using the app</a><a href="#shapes">Shapes</a><a href="#score">Scoring</a><a href="#evolve">Evolution</a><a href="#deploy">Deploying</a><a href="#rebalance">Rebalancing</a><a href="#keeper">Keeper</a><a href="#cli">CLI</a><a href="#limits">Limits</a></nav>

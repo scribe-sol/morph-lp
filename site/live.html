@@ -16,7 +16,8 @@
 .dot i{width:8px;height:8px;border-radius:50%;background:#fff;animation:pulse 1.6s ease-in-out infinite}
 .dot.off{background:#8a8290}.dot.off i{animation:none}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:20px 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:20px 0}
+@media(max-width:560px){.stats{gap:8px}.stat{padding:10px 12px}.stat b{font-size:18px}#lchart{height:240px}table.pos{font-size:12px}table.pos th,table.pos td{padding:7px 4px}}
 .stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
 .stat small{display:block;color:var(--mute);font-size:13px;margin-bottom:4px}
 .stat b{font:500 22px/1.2 Geist,sans-serif;font-variant-numeric:tabular-nums}

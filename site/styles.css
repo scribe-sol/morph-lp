@@ -27,6 +27,7 @@ label{font-size:14px;color:var(--mute);display:block}
 .top .btn{border-color:#141114;color:#141114;min-height:40px;padding:0 18px}
 .top .btn.primary{background:#6a35c9;border-color:#6a35c9;color:#fff}
 @media(max-width:560px){.top nav .hide-s{display:none}}
+.top nav .show-s{display:none}@media(max-width:560px){.top nav .show-s{display:inline}}
 footer{border-top:1px solid var(--line);padding:26px 0 44px;color:var(--mute);font-size:14px}
 footer .wrap{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

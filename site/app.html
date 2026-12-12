@@ -36,7 +36,7 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
 <body>
 <header class="top"><nav class="wrap">
   <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
-  <div><a href="/live" class="hide-s">$MORPH live</a><a href="/launch" class="hide-s">Launch a coin</a><a href="/docs" class="hide-s">Docs</a><button class="btn" id="wallet">Connect wallet</button></div>
+  <div><a href="/live" class="show-s">Live</a><a href="/live" class="hide-s">$MORPH live</a><a href="/launch" class="hide-s">Launch a coin</a><a href="/docs" class="hide-s">Docs</a><button class="btn" id="wallet">Connect wallet</button></div>
 </nav></header>
 
 <main class="wrap">
@@ -55,7 +55,7 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
 .msteps li.err{color:#b3261e}
 .msteps li small{color:var(--mute)}
 @keyframes spin{to{transform:translateY(4px) rotate(360deg)}}
-@media(max-width:640px){#morph1 .src .sol{width:100%}}
+@media(max-width:640px){#morph1 .src .sol{width:100%;grid-column:1/-1}#morph1 #morphit{grid-column:1/-1;width:100%;min-width:0}}
 </style>
     <h1>Give your coin liquidity that moves with the chart</h1>
     <p class="mute lead">Connect your coin's dev wallet (the one that launched it), paste the coin's address, pick how much SOL to put in, press the button. Morph sets up the pool, picks the best liquidity shape from the coin's own trading, deploys it, and keeps moving it as the price moves. You approve each step in your wallet.</p>
