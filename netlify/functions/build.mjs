@@ -1,0 +1,57 @@
+// POST /api/build  { pool, user, legs:[{fromOffset,toOffset,amountX,amountY}], slippagePct }
+// → one transaction per leg, each opening a Spot position over that leg's bins.
+// Each tx is partially signed by its fresh position keypair; the user's wallet adds the
+// final signature in the browser. Nothing here can move funds without the user signing.
+import { Keypair } from "@solana/web3.js";
+import BN from "bn.js";
+import { handle, HttpError, loadPool, pubkey, StrategyType } from "../lib/dlmm.mjs";
+
+const toUnits = (v, d) => new BN(BigInt(Math.floor(v * 10 ** d)).toString());
+
+export default handle(async (req) => {
+  if (req.method !== "POST") throw new HttpError(405, "POST only");
+  const body = await req.json().catch(() => null);
+  if (!body) throw new HttpError(400, "bad json");
+  const user = pubkey(body.user, "wallet");
+  const legs = Array.isArray(body.legs) ? body.legs : [];
+  if (!legs.length || legs.length > 8) throw new HttpError(400, "1–8 legs required");
+  for (const l of legs) {
+    const ok = Number.isInteger(l.fromOffset) && Number.isInteger(l.toOffset) && l.toOffset >= l.fromOffset &&
+      l.toOffset - l.fromOffset < 70 && Math.abs(l.fromOffset) <= 200 && Math.abs(l.toOffset) <= 200 &&
+      Number.isFinite(l.amountX) && Number.isFinite(l.amountY) && l.amountX >= 0 && l.amountY >= 0;
+    if (!ok) throw new HttpError(400, "invalid leg");
+  }
+  const slippage = Math.min(5, Math.max(0.1, Number(body.slippagePct) || 1));
+
+  const { dlmm } = await loadPool(body.pool);
+  const active = await dlmm.getActiveBin();
+  const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
+
+  const txs = [], positions = [];
+  for (const l of legs) {
+    // a leg entirely above price holds only X; entirely below holds only Y
+    const amountX = l.toOffset < 0 ? 0 : l.amountX;
+    const amountY = l.fromOffset > 0 ? 0 : l.amountY;
+    if (amountX === 0 && amountY === 0) continue;
+    const position = Keypair.generate();
+    const tx = await dlmm.initializePositionAndAddLiquidityByStrategy({
+      positionPubKey: position.publicKey,
+      user,
+      totalXAmount: toUnits(amountX, decX),
+      totalYAmount: toUnits(amountY, decY),
+      strategy: {
+        minBinId: active.binId + l.fromOffset,
+        maxBinId: active.binId + l.toOffset,
+        strategyType: StrategyType.Spot,
+      },
+      slippage,
+    });
+    tx.feePayer = user;
+    tx.partialSign(position);
+    txs.push(tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"));
+    positions.push(position.publicKey.toBase58());
+  }
+  return { activeBinId: active.binId, txs, positions };
+});
+
+export const config = { path: "/api/build" };
