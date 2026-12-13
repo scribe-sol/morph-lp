@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One-click keeper · Morph</title>
+<meta name="description" content="Download a ready-to-run Morph keeper for your coin. It re-morphs your liquidity 24/7 from your own computer, and your key never leaves it.">
+<link rel="icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+.launch{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:40px;padding-block:30px 56px}
+@media(max-width:860px){.launch{grid-template-columns:minmax(0,1fr)}}
+.form{display:grid;gap:14px}
+.row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+@media(max-width:560px){.row2{grid-template-columns:minmax(0,1fr)}}
+textarea{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:100%;min-height:90px;resize:vertical}
+.drop{display:flex;gap:14px;align-items:center;border:1px dashed var(--line);border-radius:10px;padding:12px;background:var(--card);cursor:pointer}
+.drop img{width:72px;height:72px;border-radius:10px;object-fit:cover;background:var(--bg)}
+.drop span{font-size:14px;color:var(--mute)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+.card h3{margin-bottom:8px}
+.steps{margin:0;padding-left:20px;color:var(--mute);font-size:15px}
+.steps li{margin:6px 0}
+#log{font-size:14px;margin-top:12px}
+#log div{padding:3px 0}
+.err{color:var(--bad)}
+.ok{color:var(--acc)}
+.venues{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+@media(max-width:560px){.venues{grid-template-columns:minmax(0,1fr)}}
+.venues label{display:flex;gap:10px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--card);cursor:pointer;font-weight:500;margin:0}
+.venues input{accent-color:var(--acc);width:auto}
+.venues label:has(input:checked){border-color:var(--acc)}
+#venuenote{font-size:14px;color:var(--mute);margin-top:6px}
+select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:100%}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <div><a href="/live" class="show-s">Live</a><a href="/live" class="hide-s">$MORPH live</a><a href="/app" class="hide-s">App</a><a href="/docs" class="hide-s">Docs</a><button class="btn" id="wallet">Connect wallet</button></div>
+</nav></header>
+
+<main class="wrap launch">
+  <section>
+    <h1 style="font-size:clamp(28px,4vw,42px)">One-click keeper</h1>
+    <p class="mute">Paste your coin's address. Morph finds its dev wallet and its Morph pool, and builds a keeper folder with your settings already filled in. Run it on your own computer and it re-morphs your liquidity 24/7.</p>
+    <form class="form" id="f" autocomplete="off">
+      <div class="row2">
+        <div><label for="mint">Coin address</label><input id="mint" type="text" required placeholder="Your coin's mint address"></div>
+        <div><label for="sym">Ticker (for the folder name)</label><input id="sym" type="text" maxlength="10" placeholder="MORPH"></div>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" type="submit">Find my pool</button><button class="btn primary" type="button" id="dl" hidden>Download my keeper</button></div>
+      <div id="log"></div>
+    </form>
+  </section>
+  <aside>
+    <div class="card">
+      <h3>How it works</h3>
+      <ol class="steps">
+        <li>Morph looks up who launched the coin (its dev wallet) and that wallet's Morph pool for it.</li>
+        <li>You download a folder: the keeper program, your settings, and an empty dev-key.txt.</li>
+        <li>On your own computer, paste your dev wallet's key into dev-key.txt and double-click Start Morph Keeper.</li>
+        <li>It checks your pool every minute and re-morphs when price moves, with the Swarm evolving the shape every hour.</li>
+      </ol>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h3>Good to know</h3>
+      <ol class="steps">
+        <li>Your key is only ever typed into a file on your own computer. This page never sees it, and Morph never holds it.</li>
+        <li>You need Morph liquidity for the coin first. Deploy it in the <a href="/app">Morph app</a>.</li>
+        <li>The market maker, the Backstop's 2% pool and Last Stand start off. Turn them on in settings.json if you want them.</li>
+      </ol>
+    </div>
+  </aside>
+</main>
+<footer><div class="wrap"><span>Morph · not financial advice</span><span><a href="/app">App</a> · <a href="/docs">Docs</a></span></div></footer>
+<script src="/keeper.js"></script>
+</body>
+</html>

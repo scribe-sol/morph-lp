@@ -27,11 +27,13 @@ textarea{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;bord
 #log div{padding:3px 0}
 .err{color:var(--bad)}
 .ok{color:var(--acc)}
-.venues{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.venues{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+@media(max-width:560px){.venues{grid-template-columns:minmax(0,1fr)}}
 .venues label{display:flex;gap:10px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--card);cursor:pointer;font-weight:500;margin:0}
 .venues input{accent-color:var(--acc);width:auto}
 .venues label:has(input:checked){border-color:var(--acc)}
 #venuenote{font-size:14px;color:var(--mute);margin-top:6px}
+select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:100%}
 </style>
 </head>
 <body>
@@ -47,9 +49,10 @@ textarea{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;bord
     <form class="form" id="f" autocomplete="off">
       <div>
         <label>Where to launch</label>
-        <div class="venues"><label><input type="radio" name="venue" value="pump" id="v-pump" checked> pump.fun</label><label><input type="radio" name="venue" value="launchlab" id="v-ll"> Raydium LaunchLab</label></div>
+        <div class="venues"><label><input type="radio" name="venue" value="pump" id="v-pump" checked> pump.fun</label><label><input type="radio" name="venue" value="launchlab" id="v-ll"> Raydium LaunchLab</label><label><input type="radio" name="venue" value="stonkfun" id="v-sf"> StonkFun</label></div>
         <div id="venuenote"></div>
       </div>
+      <input id="quote" type="hidden" value="SOL"><div id="quoterow" hidden></div>
       <div class="row2">
         <div><label for="name">Name</label><input id="name" type="text" maxlength="32" required placeholder="Morph Coin"></div>
         <div><label for="symbol">Ticker</label><input id="symbol" type="text" maxlength="10" required placeholder="MORPH"></div>

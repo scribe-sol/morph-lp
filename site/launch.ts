@@ -7,8 +7,8 @@ const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCode
 const log = (html: string, cls = "") => { $("log").insertAdjacentHTML("beforeend", `<div class="${cls}">${html}</div>`); };
 let wallet: any = null;
 let imageData = "";
-const venue = () => (document.querySelector('input[name="venue"]:checked') as any)?.value === "launchlab" ? "launchlab" : "pump";
-const VENUE = { pump: { label: "pump.fun", api: "/api/pump-create", page: (m: string) => `https://pump.fun/coin/${m}` }, launchlab: { label: "Raydium LaunchLab", api: "/api/launchlab-create", page: (m: string) => `https://raydium.io/launchpad/token/?mint=${m}` } } as const;
+const venue = (): "pump" | "launchlab" | "stonkfun" => { const v = (document.querySelector('input[name="venue"]:checked') as any)?.value; return v === "launchlab" || v === "stonkfun" ? v : "pump"; };
+const VENUE = { pump: { label: "pump.fun", api: "/api/pump-create", page: (m: string) => `https://pump.fun/coin/${m}` }, launchlab: { label: "Raydium LaunchLab", api: "/api/launchlab-create", page: (m: string) => `https://raydium.io/launchpad/token/?mint=${m}` }, stonkfun: { label: "StonkFun", api: "/api/launchlab-create", page: (m: string) => `https://solscan.io/token/${m}` } } as const;
 
 async function connect() {
   const c = await connectWallet();
@@ -42,6 +42,7 @@ async function launch(e: Event) {
         publicKey: wallet.publicKey.toString(), mint: mintKp.publicKey.toBase58(),
         name, symbol, description: $("desc").value, twitter: $("twitter").value, telegram: $("telegram").value,
         website: $("website").value, image: imageData, devBuySol: devBuy,
+        platform: venue() === "stonkfun" ? "stonkfun" : undefined, quote: venue() === "stonkfun" ? $("quote").value : undefined,
       }),
     });
     const j = await r.json();
@@ -76,9 +77,9 @@ async function launch(e: Event) {
 {
   $("wallet").addEventListener("click", connect);
   $("f").addEventListener("submit", launch);
-  const sync = () => { const v = VENUE[venue()]; $("go").textContent = `Launch on ${v.label}`; $("venuenote").textContent = venue() === "launchlab" ? "Built with Raydium's own SDK. The coin trades on a SOL curve, then graduates into a Raydium pool with creator fees paid in SOL." : "Built through PumpPortal. The coin trades on pump.fun's curve, then moves to PumpSwap."; };
+  const sync = () => { const v = VENUE[venue()]; $("go").textContent = `Launch on ${v.label}`; $("venuenote").textContent = venue() === "launchlab" ? "Built with Raydium's own SDK. The coin trades on a SOL curve, then graduates into a Raydium pool with creator fees paid in SOL." : venue() === "stonkfun" ? "Launched on StonkFun's platform, which runs on Raydium LaunchLab. The coin trades on a SOL curve and graduates into a Raydium pool. Pairing with tokenized stocks like SPYx is coming next." : "Built through PumpPortal. The coin trades on pump.fun's curve, then moves to PumpSwap."; $("quoterow").hidden = venue() !== "stonkfun"; };
   document.querySelectorAll('input[name="venue"]').forEach((el) => el.addEventListener("change", sync));
-  const q = new URLSearchParams(location.search).get("venue"); if (q === "launchlab") ($("v-ll") as any).checked = true;
+  const q = new URLSearchParams(location.search).get("venue"); if (q === "launchlab") ($("v-ll") as any).checked = true; if (q === "stonkfun") ($("v-sf") as any).checked = true;
   sync();
   $("img").addEventListener("change", () => {
     const f: File | undefined = $("img").files[0];

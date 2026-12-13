@@ -1,18 +1,35 @@
 // Builds the static site into site/dist, and pre-bundles the serverless functions
 // into netlify/dist-functions (fully self-contained, so Netlify ships them as-is).
 import { buildSync } from "esbuild";
-import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 const out = "site/dist";
 mkdirSync(out, { recursive: true });
-for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay"]) {
+for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper"]) {
   buildSync({ entryPoints: [`site/${name}.ts`], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${name}.js` });
 }
 for (const f of readdirSync("site")) if (/\.(html|css|png|jpg|webp|svg|txt)$/.test(f)) copyFileSync(`site/${f}`, `${out}/${f}`);
+// the downloadable keeper program (keeper-src/), bundled into each dev's keeper folder by /keeper
+mkdirSync(`${out}/keeper`, { recursive: true });
+buildSync({ entryPoints: ["keeper-src/entry.mjs"], bundle: true, platform: "node", format: "esm", target: "node20", outfile: `${out}/keeper/morph-keeper.mjs`, logLevel: "error",
+  banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" } });
 console.log("site:", readdirSync(out).join(" "));
 
 const fnOut = "netlify/dist-functions";
 mkdirSync(fnOut, { recursive: true });
+// Raydium's SDK only makes a Token-2022 coin when it also has a transfer fee; launchpads like StonkFun require
+// Token-2022 coins without one. Let an explicit token2022: true through (the instruction supports no fee).
+const raydiumToken2022 = {
+  name: "raydium-token2022",
+  setup(b: any) {
+    b.onLoad({ filter: /raydium-sdk-v2[\\/]lib[\\/].*\.(m?js)$/ }, (args: any) => {
+      const src = readFileSync(args.path, "utf8");
+      const out = src.replace(/(\w+)=!!(\w+),\1&&\((\w+)="cpmm"\)/g, "$1=!!$1||!!$2,$1&&($3=\"cpmm\")");
+      return { contents: out, loader: "js" };
+    });
+  },
+};
+const { build } = await import("esbuild");
 for (const f of readdirSync("netlify/functions").filter((f) => f.endsWith(".mjs"))) {
-  buildSync({ entryPoints: [`netlify/functions/${f}`], bundle: true, platform: "node", format: "esm", target: "node20", outfile: `${fnOut}/${f}`, logLevel: "error" });
+  await build({ entryPoints: [`netlify/functions/${f}`], bundle: true, platform: "node", format: "esm", target: "node20", outfile: `${fnOut}/${f}`, logLevel: "error", plugins: f === "launchlab-create.mjs" ? [raydiumToken2022] : [] });
 }
 console.log("functions:", readdirSync(fnOut).join(" "));
