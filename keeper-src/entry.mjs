@@ -1,0 +1,429 @@
+// Morph Keeper: re-morphs your Morph liquidity 24/7 from your own PC.
+// Your private key stays on this computer: Morph's site only reads the pool and builds the
+// transactions; this program signs them here and hands them back to send.
+import { readFileSync, writeFileSync, existsSync, appendFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Keypair, Transaction } from "@solana/web3.js";
+import bs58 from "bs58";
+import { ed25519 } from "@noble/curves/ed25519";
+import { initialGenome, legsOf, creditFees, evolve, report } from "./swarm.mjs";
+import { lsDefaults, initLS, tickLS, judgeLS, sizeLS, recordBurn, lsReport } from "./laststand.mjs";
+import { initMemory, openShape, tickShape, pickWidth, nudge, memoryReport, widthLean, scaleLegs, lesson } from "./memory.mjs";
+
+const DIR = dirname(fileURLToPath(import.meta.url));
+const cfg = JSON.parse(readFileSync(join(DIR, "settings.json"), "utf8"));
+const SITE = (cfg.site || "https://morphliquidity.fun").replace(/\/$/, "");
+const LOG = join(DIR, "keeper-log.txt");
+const STATE = join(DIR, "state.json");
+const loadState = () => { try { return JSON.parse(readFileSync(STATE, "utf8")); } catch { return {}; } };
+const saveState = (st) => { try { writeFileSync(STATE, JSON.stringify(st, null, 2)); } catch {} };
+const COIN = "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe";
+const SOL_MINT = "So11111111111111111111111111111111111111112";
+const stamp = () => new Date().toLocaleString();
+const say = (m) => { const line = `${stamp()}  ${m}`; console.log(line); try { appendFileSync(LOG, line + "\n"); } catch {} };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function loadKey() {
+  const p = join(DIR, "dev-key.txt");
+  if (!existsSync(p)) throw new Error("dev-key.txt is missing. Paste your dev wallet's private key into dev-key.txt (see README).");
+  const raw = readFileSync(p, "utf8").trim();
+  if (!raw || raw.startsWith("PASTE")) throw new Error("dev-key.txt is empty. Paste your dev wallet's private key into it (see README).");
+  const bytes = raw.startsWith("[") ? Uint8Array.from(JSON.parse(raw)) : bs58.decode(raw);
+  return Keypair.fromSecretKey(bytes);
+}
+
+async function api(path, body) {
+  const r = await fetch(SITE + path, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {});
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(b.error || `HTTP ${r.status}`);
+  return b;
+}
+
+// The shape to keep: the current positions' layout around their centre (Spot = even across bins).
+function legsFrom(pos) {
+  const lo = Math.min(...pos.map((p) => p.lowerBinId)), hi = Math.max(...pos.map((p) => p.upperBinId));
+  const c = Math.round((lo + hi) / 2), total = hi - lo + 1;
+  return pos.map((p) => ({ fromOffset: p.lowerBinId - c, toOffset: p.upperBinId - c }))
+    .sort((a, b) => a.fromOffset - b.fromOffset)
+    .map((l) => {
+      const above = Math.max(0, l.toOffset - Math.max(0, l.fromOffset) + 1);
+      const below = Math.max(0, Math.min(0, l.toOffset) - l.fromOffset + 1);
+      return { ...l, xValueShare: above / total, yValueShare: below / total };
+    });
+}
+
+async function sendSigned(b64) {
+  const r = await api("/api/send", { txs: [b64] });
+  const x = r.results?.[0];
+  if (!x?.ok) throw new Error(x?.err ? String(typeof x.err === "string" ? x.err : JSON.stringify(x.err)) : "send failed");
+  if (x.pending) {
+    for (let i = 0; i < 40; i++) {
+      await sleep(1500);
+      const s = await api(`/api/status?sig=${x.sig}`).catch(() => ({ state: "pending" }));
+      if (s.state === "confirmed") return x.sig;
+      if (s.state === "failed") throw new Error("failed on-chain: " + JSON.stringify(s.err));
+    }
+    throw new Error("not confirmed after 60s: " + x.sig);
+  }
+  return x.sig;
+}
+
+async function main() {
+  const key = loadKey();
+  const me = key.publicKey.toBase58();
+  if (cfg.devWallet && me !== cfg.devWallet) throw new Error(`dev-key.txt is the key for ${me}, but this keeper is set up for the dev wallet ${cfg.devWallet}. Paste the dev wallet's key.`);
+  const trigger = Number(cfg.trigger) || 0.6, every = Math.max(30, Number(cfg.checkEverySeconds) || 60), cap = Number(cfg.maxReMorphsPerDay) || 24;
+  say(`Morph Keeper running for ${me}`);
+  say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
+  let legs = null; const done = [];
+  let state = loadState(); // { legs, sol, coin }: the shape and amounts Morph should have in the pool
+  const swarmOn = cfg.swarm?.enabled !== false, swarmMinutes = Math.max(15, Number(cfg.swarm?.generationMinutes) || 60);
+  let lastReport = 0;
+  // the swarm report is signed with the dev wallet, so the dashboard only shows reports really from this keeper
+  const lsOpt = { ...lsDefaults, ...(cfg.lastStand || {}) };
+  // Only signs a transaction made of compute-budget settings and BurnChecked of our own coin, at most `maxRaw`.
+  const burnOnly = (tx, maxRaw) => {
+    const TOKEN = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"], CB = "ComputeBudget111111111111111111111111111111";
+    let burns = 0;
+    for (const ix of tx.instructions) {
+      const pid = ix.programId.toBase58();
+      if (pid === CB) continue;
+      if (!TOKEN.includes(pid) || ix.data[0] !== 15 || ix.keys[1]?.pubkey.toBase58() !== (cfg.coin || COIN) || ix.keys[2]?.pubkey.toBase58() !== me) return false;
+      if (Buffer.from(ix.data).readBigUInt64LE(1) > maxRaw) return false;
+      burns++;
+    }
+    return burns === 1;
+  };
+  async function publish() {
+    try {
+      const text = JSON.stringify(report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null }));
+      const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(text), key.secretKey.slice(0, 32)));
+      await api("/api/swarm", { report: text, sig }); lastReport = Date.now();
+    } catch (e) { if (Date.now() - lastReport > 30 * 60_000) say(`(couldn't publish the swarm report: ${e.message})`); }
+  }
+
+  // Put the liquidity back if a re-morph stopped after pulling it (or the pool is empty for any reason).
+  async function redeploy() {
+    if (!state.legs?.length || !(state.sol > 0 || state.coin > 0)) { say("No Morph positions and nothing remembered to put back. Waiting."); return; }
+    const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
+    const sol = Math.max(0, Math.min(state.sol, bal.sol - 0.08)), coin = Math.max(0, Math.min(state.coin || 0, bal.token));
+    if (sol <= 0.001 && coin <= 0) { say(`Wallet has ${bal.sol.toFixed(4)} SOL; not enough to put the liquidity back. Waiting.`); return; }
+    const xs = state.legs.reduce((a, l) => a + (l.toOffset >= 0 ? l.xValueShare : 0), 0), ys = state.legs.reduce((a, l) => a + (l.fromOffset <= 0 ? l.yValueShare : 0), 0);
+    const legsAmt = state.legs.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset,
+      amountX: xs > 0 && l.toOffset >= 0 ? (coin * 0.995 * l.xValueShare) / xs : 0,
+      amountY: ys > 0 && l.fromOffset <= 0 ? (sol * 0.995 * l.yValueShare) / ys : 0 }));
+    say(`Putting the liquidity back: ${sol.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toFixed(2)} coin` : ""} in ${legsAmt.length} pieces...`);
+    const b = await api("/api/build", { pool: cfg.pool, user: me, slippagePct: 2, legs: legsAmt });
+    for (const t of b.txs) {
+      const tx = Transaction.from(Buffer.from(t, "base64"));
+      if (tx.feePayer?.toBase58() !== me) throw new Error("refusing to sign: transaction is not paid by your wallet");
+      tx.partialSign(key);
+      const sig = await sendSigned(tx.serialize().toString("base64"));
+      say(`  open done  https://solscan.io/tx/${sig}`);
+    }
+    say("Liquidity is back in the pool.");
+  }
+
+  // ---- The Backstop's own pool: same pair, higher fee tier (settings.backstopPool) ----
+  // The Backstop agent's bands live in a second Meteora pool with a higher base fee, so the big moves
+  // that reach it pay more. Its positions follow the main pool's price, not the second pool's.
+  const bpCfg = cfg.backstopPool || {};
+  const bpOn = () => bpCfg.enabled === true;
+  const bpPoolAddr = () => state.bpPool || bpCfg.pool || null;
+  const signAndSend = async (b64s, kinds) => {
+    for (let i = 0; i < b64s.length; i++) {
+      const tx = Transaction.from(Buffer.from(b64s[i], "base64"));
+      if (tx.feePayer?.toBase58() !== me) throw new Error("refusing to sign: transaction is not paid by your wallet");
+      tx.partialSign(key);
+      const sig = await sendSigned(tx.serialize().toString("base64"));
+      say(`  ${kinds?.[i] || "tx"} done  https://solscan.io/tx/${sig}`);
+    }
+  };
+  // the Backstop's bands, widened like the main shape was on its last re-morph
+  const backstopLegs = () => {
+    const f = Number(state.lastVolFactor) || 1;
+    const out = [];
+    for (const l of legsOf(state.swarm).filter((x) => x.agent === "backstop")) {
+      const lo = Math.round(l.fromOffset * f), hi = Math.round(l.toOffset * f), parts = Math.ceil((hi - lo + 1) / 69);
+      // a Meteora position holds at most 69 bins: split a widened band, sharing its weight evenly
+      for (let k = 0, at = lo; k < parts; k++) {
+        const end = k === parts - 1 ? hi : at + Math.ceil((hi - lo + 1) / parts) - 1;
+        out.push({ ...l, fromOffset: at, toOffset: end, xValueShare: l.xValueShare / parts, yValueShare: l.yValueShare / parts });
+        at = end + 1;
+      }
+    }
+    return out;
+  };
+  async function bpCreate(price) {
+    const feeBps = Math.round((Number(bpCfg.feePct) || 2) * 100);
+    say(`Creating the Backstop's ${feeBps / 100}% Morph pool...`);
+    const r = await api("/api/create-pool", { user: me, mintX: cfg.coin || COIN, mintY: SOL_MINT, binStep: Number(bpCfg.binStep) || 100, feeBps, price, exactFee: true });
+    if (!r.exists) await signAndSend([r.tx], ["create pool"]);
+    state = { ...state, bpPool: r.pool }; saveState(state);
+    say(`Backstop pool ${r.exists ? "found" : "created"}: ${r.pool} (${r.feeBps / 100}% base fee).`);
+  }
+  // put what the main re-morph held back into the Backstop pool, centred on the main pool's price
+  async function bpDeploy(mainActive, sol, coin) {
+    const pool = bpPoolAddr();
+    const p2 = await api(`/api/positions?pool=${pool}&owner=${me}`);
+    const a2 = p2.activeBinId;
+    const legs2 = backstopLegs();
+    const xs = legs2.reduce((t, l) => t + (mainActive + l.toOffset >= a2 ? l.xValueShare : 0), 0);
+    const ys = legs2.reduce((t, l) => t + (mainActive + l.fromOffset <= a2 ? l.yValueShare : 0), 0);
+    const legsAmt = legs2.map((l) => ({ fromOffset: mainActive + l.fromOffset - a2, toOffset: mainActive + l.toOffset - a2,
+      amountX: xs > 0 && mainActive + l.toOffset >= a2 ? (coin * 0.995 * l.xValueShare) / xs : 0,
+      amountY: ys > 0 && mainActive + l.fromOffset <= a2 ? (sol * 0.995 * l.yValueShare) / ys : 0 }))
+      .filter((l) => l.amountX > 0 || l.amountY > 0);
+    if (!legsAmt.length) throw new Error("nothing to put in the Backstop pool");
+    say(`Moving the Backstop into its pool: ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin in ${legsAmt.length} pieces...`);
+    const b = await api("/api/build", { pool, user: me, slippagePct: 2.5, legs: legsAmt });
+    await signAndSend(b.txs, b.txs.map(() => "open"));
+    state = { ...state, bpMigrated: true, bpCenter: mainActive }; saveState(state);
+    say("The Backstop now lives in its own higher-fee pool.");
+  }
+  for (;;) {
+    try {
+      const pos = await api(`/api/positions?pool=${cfg.pool}&owner=${me}`);
+      const s = pos.summary;
+      if (!s) await redeploy();
+      else {
+        // The base shape is fixed and never re-read from the pool: the server widens or tightens it for volatility
+        // on every re-morph, so re-reading an already-widened layout would make it grow each time.
+        if (!legs) {
+          if (!state.baseLegs?.length || state.baseVersion !== 2) {
+            const half = Math.max(30, Math.min(80, Number(cfg.baseHalfWidth) || 80));
+            const cuts = [-half, -Math.round(half * 0.6), -Math.round(half * 0.2), Math.round(half * 0.2), Math.round(half * 0.6), half];
+            const segs = []; for (let i = 0; i < 5; i++) segs.push({ fromOffset: i ? cuts[i] + 1 : cuts[0], toOffset: cuts[i + 1] });
+            const total = 2 * half + 1;
+            state = { ...state, baseVersion: 2, baseLegs: segs.map((l) => {
+              const above = Math.max(0, l.toOffset - Math.max(0, l.fromOffset) + 1), below = Math.max(0, Math.min(0, l.toOffset) - l.fromOffset + 1);
+              return { ...l, xValueShare: above / total, yValueShare: below / total };
+            }) }; saveState(state);
+          }
+          if (swarmOn) {
+            if (!state.swarm) { state = { ...state, swarm: initialGenome(), swarmPending: true }; saveState(state); say("The Swarm is born: Scalper 40%, Flank 35%, Backstop 25% of the liquidity."); }
+            legs = legsOf(state.swarm);
+            if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop");
+            const w = state.swarm.weights;
+            say(`Swarm generation ${state.swarm.generation}: Scalper ${Math.round(w.scalper * 100)}%, Flank ${Math.round(w.flank * 100)}%, Backstop ${Math.round(w.backstop * 100)}%, ${legs[legs.length - 1].toOffset - legs[0].fromOffset + 1}-bin shape.`);
+          } else {
+            legs = state.baseLegs;
+            say(`Keeping a ${legs[legs.length - 1].toOffset - legs[0].fromOffset + 1}-bin base shape in ${legs.length} pieces (the site widens it for volatility).`);
+          }
+        }
+        // Swarm: credit fees to the agents that earned them, evolve once a generation, publish a signed report
+        let swarmDue = false;
+        if (swarmOn && state.swarm) {
+          let bpPos = null;
+          if (bpOn() && state.bpMigrated && bpPoolAddr()) bpPos = await api(`/api/positions?pool=${bpPoolAddr()}&owner=${me}`).catch(() => null);
+          const earned = creditFees(state.swarm, pos, bpPos);
+          // Memory: track how the live shape is doing
+          if (!state.memory) state = { ...state, memory: initMemory() };
+          if (!state.memory.current && s.halfWidth) openShape(state.memory, { widths: state.swarm.widths, weights: state.swarm.weights, volFactor: state.lastVolFactor, active: pos.activeBinId, value: s.amountY + s.amountX * pos.price, halfWidth: s.halfWidth });
+          { const w = state.swarm.widths, k = s.halfWidth / ((state.bpMigrated ? w.scalper + w.flank : w.scalper + w.flank + w.backstop) || 1);
+            tickShape(state.memory, { added: earned, drift: s.drift, scalperBins: w.scalper * k }); }
+          // keep the Backstop's bands lined up with the main pool's price
+          if (bpPos?.summary && Number.isInteger(pos.activeBinId)) {
+            const off = Math.abs(pos.activeBinId - (state.bpCenter ?? pos.activeBinId));
+            const bw = Math.max(1, state.swarm.widths.backstop);
+            if (off > Math.max(4, Math.round(bw * 0.3)) && done.filter((t) => Date.now() - t < 86_400_000).length < cap) {
+              say(`Price moved ${off} bins since the Backstop was placed. Re-centring the Backstop pool...`);
+              try {
+                const r2 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: pos.activeBinId, noScale: true });
+                await signAndSend(r2.txs, r2.kinds); done.push(Date.now());
+                state = { ...state, bpCenter: pos.activeBinId }; saveState(state);
+                say("Backstop pool re-centred.");
+              } catch (e) { say(`  Backstop re-centre stopped: ${e.message}. Will try again next round.`); }
+            }
+          }
+          const ev = evolve(state.swarm, swarmMinutes, Math.random, (agent, w) => {
+            const p = pickWidth(state.memory, agent, w);
+            if (p.why === "memory") say(`Memory: ${agent} width ${w} → ${p.width}, the width remembered shapes earned most at.`);
+            return p.width;
+          });
+          if (!ev) { const n = nudge(state.memory, state.swarm); if (n) { say(`Memory: ${n}`); swarmDue = true; state = { ...state, swarmPending: true }; legs = legsOf(state.swarm); if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop"); } }
+          if (ev) {
+            const a = ev.entry.weightsAfter, f = ev.entry.fees;
+            say(`Swarm evolved to generation ${state.swarm.generation}. Fees last generation: Scalper ${f.scalper.toFixed(4)}, Flank ${f.flank.toFixed(4)}, Backstop ${f.backstop.toFixed(4)} SOL. New split: Scalper ${Math.round(a.scalper * 100)}%, Flank ${Math.round(a.flank * 100)}%, Backstop ${Math.round(a.backstop * 100)}%.`);
+            legs = legsOf(state.swarm);
+            if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop");
+            if (ev.moved > 0.08) { swarmDue = true; state = { ...state, swarmPending: true }; }
+          }
+          if (state.swarmPending) swarmDue = true;
+          saveState(state);
+          if (ev || Date.now() - lastReport > 5 * 60_000) await publish();
+        }
+        // Last Stand: burn coin from the wallet during slow bleeds, sized by creator fees since the last burn
+        {
+          const now = Date.now();
+          if (!state.ls?.seeded) {
+            // fill in recent price history from Meteora's 5-minute candles, so Last Stand can judge the trend right away
+            try {
+              const t1 = Math.floor(now / 1000), t0 = t1 - (lsOpt.hours + 1) * 3600;
+              const r = await fetch(`https://dlmm.datapi.meteora.ag/pools/${cfg.pool}/ohlcv?timeframe=5m&start_time=${t0}&end_time=${t1}`);
+              const j = await r.json();
+              const old = (j.data || []).filter((d) => d.close > 0).map((d) => [d.timestamp * 1000 + 300_000, d.close]).filter((x) => x[0] < now);
+              const ls0 = initLS(state.ls);
+              state = { ...state, ls: { ...ls0, seeded: true, samples: [...old, ...ls0.samples].sort((x, y) => x[0] - y[0]) } };
+              say(`Last Stand: loaded ${old.length} price points from the last ${lsOpt.hours + 1}h.`);
+            } catch (e) { state = { ...state, ls: { ...initLS(state.ls), seeded: true } }; say(`Last Stand: couldn't load price history (${e.message}); building it from live checks.`); }
+          }
+          state = { ...state, ls: tickLS(initLS(state.ls), pos.price, now, lsOpt) };
+          const j = judgeLS(state.ls, pos.price, now, lsOpt);
+          if (j.awake !== state.ls.awake) say(j.awake ? `Last Stand awake: ${j.why}.` : `Last Stand back to sleep: ${j.why}.`);
+          state.ls = { ...state.ls, awake: j.awake, why: j.why };
+          if (lsOpt.enabled && j.awake) {
+            const held = Number((await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => ({}))).token) || 0;
+            const z = sizeLS(state.ls, pos.price, held, now, lsOpt);
+            if (z.coin >= 1) {
+              try {
+                const b = await api("/api/burn", { owner: me, mint: cfg.coin || COIN, amount: z.coin });
+                const tx = Transaction.from(Buffer.from(b.tx, "base64"));
+                if (tx.feePayer?.toBase58() !== me) throw new Error("not paid by your wallet");
+                if (!burnOnly(tx, BigInt(b.raw))) throw new Error("transaction is not a plain burn of Morph, refusing to sign");
+                tx.partialSign(key);
+                const sig = await sendSigned(tx.serialize().toString("base64"));
+                state.ls = recordBurn(state.ls, { coin: z.coin, sol: z.sol, sig, now, drop: j.drop });
+                say(`Last Stand burned ${z.coin.toLocaleString()} coin (worth ${z.sol.toFixed(4)} SOL, matching creator fees earned)  https://solscan.io/tx/${sig}`);
+                saveState(state); await publish();
+              } catch (e) { say(`  Last Stand burn stopped: ${e.message}`); }
+            }
+          }
+          saveState(state);
+        }
+        // remember what should be in the pool, in case a re-morph stops halfway
+        state = { ...state, legs, sol: s.amountY + s.feeY, coin: s.amountX + s.feeX }; saveState(state);
+        const drifted = Math.abs(s.drift) > trigger * s.halfWidth;
+        // creator fees: when enough has built up, re-morph anyway so it goes into the pool
+        const useFees = cfg.creatorFeesToPool !== false;
+        const waiting = useFees ? (await api(`/api/creator-fees?creator=${me}`).catch(() => ({ claimable: 0 }))).claimable : 0;
+        const topUp = useFees && waiting >= (Number(cfg.topUpAtSol) || 0.05);
+        // Evolving market maker: keep coin above price worth `coinSideRatio` of the SOL below price.
+        // Tops up from the wallet when buyers have taken it, within per-top-up, daily and total limits.
+        const mm = cfg.marketMaker || {};
+        let addCoin = 0;
+        if (mm.enabled !== false && pos.price > 0) {
+          const ratio = Number(mm.coinSideRatio) || 0.5, perTopUp = Number(mm.maxPerTopUp) || 2_500_000;
+          const perDay = Number(mm.maxPerDay) || 5_000_000, total = Number(mm.maxTotal) || 10_000_000;
+          const gapMin = Number(mm.minMinutesBetween) || 15;
+          const adds = (state.coinAdds || []).filter((a) => Date.now() - a[0] < 86_400_000);
+          const today = adds.reduce((t, a) => t + a[1], 0), ever = state.coinAddedTotal || 0;
+          const last = (state.coinAdds || []).reduce((t, a) => Math.max(t, a[0]), 0);
+          const wantCoin = (ratio * (s.amountY + s.feeY)) / pos.price; // coin units worth ratio × SOL side
+          const need = wantCoin - (s.amountX + s.feeX);
+          if (need > wantCoin * 0.25 && Date.now() - last > gapMin * 60_000) {
+            // never more than a slice of what the wallet holds right now, so the dev bag is never sold all at once
+            const held = Number((await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`)).token) || 0;
+            const slice = held * (Number(mm.maxShareOfWalletPerTopUp) || 0.25);
+            addCoin = Math.floor(Math.max(0, Math.min(need, perTopUp, perDay - today, total - ever, slice)));
+          }
+          if (addCoin < 100_000) addCoin = 0;
+        }
+        // Funds left in the wallet by a re-morph that stopped halfway: put them back in the shape.
+        let addSol = 0, restoring = false;
+        if (state.restore && (state.restore.sol > 0 || state.restore.coin > 0)) {
+          const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
+          addSol = Math.max(0, Math.min(state.restore.sol || 0, bal.sol - 0.08 - 0.05));
+          const rc = Math.max(0, Math.min(state.restore.coin || 0, Number(bal.token) || 0));
+          if (addSol < 0.01) addSol = 0;
+          if (rc >= 10_000) addCoin = Math.floor(Math.max(addCoin, rc));
+          restoring = addSol > 0 || rc >= 10_000;
+          if (!restoring) { state = { ...state, restore: null }; saveState(state); }
+        }
+        // Idle SOL sweep: SOL sitting in the wallet above the gas reserve goes back into the shape
+        let sweep = false;
+        if (!restoring && cfg.walletSolReserve != null && Date.now() - (state.lastSweep || 0) > 60 * 60_000) {
+          const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+          const extra = bal ? Math.floor((bal.sol - Number(cfg.walletSolReserve)) * 1e4) / 1e4 : 0;
+          if (extra >= (Number(cfg.sweepMinSol) || 0.2)) { addSol = extra; sweep = true; state = { ...state, lastSweep: Date.now() }; saveState(state); }
+        }
+        // Backstop pool: create it once, then move the Backstop's share there on the next re-morph
+        let migrate = false;
+        if (bpOn() && swarmOn && state.swarm && !state.bpMigrated && !restoring && (state.bpFails || 0) < 3) {
+          if (!bpPoolAddr()) { try { await bpCreate(pos.price); } catch (e) { say(`Couldn't create the Backstop pool: ${e.message}. Will try again next round.`); } }
+          if (bpPoolAddr()) migrate = true;
+        }
+        const due = drifted || topUp || addCoin > 0 || restoring || sweep || swarmDue || migrate;
+        const today = done.filter((t) => Date.now() - t < 86_400_000).length;
+        if (!due) say(`In shape. Price is ${Math.abs(s.drift)} bins from centre (re-morph at ${Math.ceil(trigger * s.halfWidth)}). Creator fees waiting: ${waiting.toFixed(4)} SOL.`);
+        else if (today >= cap) say(`Re-morph due, but already did ${today} in 24h (limit ${cap}). Skipping.`);
+        else {
+          if (swarmDue && !drifted && !restoring && !topUp && !addCoin) say("Re-morphing into the evolved swarm shape...");
+          else if (restoring) say(`Putting back what a stopped re-morph left in the wallet: ${addSol.toFixed(4)} SOL${addCoin > 0 ? ` + ${addCoin.toLocaleString()} coin` : ""}...`);
+          else if (sweep && !drifted && !addCoin) say(`Moving ${addSol.toFixed(4)} idle SOL from the wallet into the pool (keeping ${cfg.walletSolReserve} SOL for gas)...`);
+          else say(drifted ? `Price drifted ${s.drift} bins. Re-morphing...` : addCoin > 0 ? `Market maker top-up: adding ${addCoin.toLocaleString()} coin above price to match the SOL side...` : `${waiting.toFixed(4)} SOL of creator fees waiting. Adding them to the pool...`);
+          const before = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+          if (migrate) say(`Moving the Backstop (${Math.round(state.swarm.weights.backstop * 100)}% of the shape) to its own pool: re-morphing the main pool without it...`);
+          let mainLegs = migrate ? legs.filter((l) => l.agent !== "backstop") : legs;
+          // Memory: lean the whole shape wider or tighter, from what paid best at this time of day
+          let lean = 1;
+          if (swarmOn && state.memory && !restoring) {
+            const wl = widthLean(state.memory);
+            lean = wl.k;
+            if (lean !== 1) mainLegs = scaleLegs(mainLegs, lean);
+            const prev = state.memory.lastLean;
+            state.memory.lastLean = { at: Date.now(), k: lean, block: wl.block, why: wl.why };
+            if (lean !== 1 && (!prev || prev.k !== lean)) { lesson(state.memory, `Shape ${lean > 1 ? Math.round((lean - 1) * 100) + "% wider" : Math.round((1 - lean) * 100) + "% tighter"} this ${wl.block}: ${wl.why}.`); }
+            if (lean !== 1) say(`Memory: making the shape ${lean > 1 ? Math.round((lean - 1) * 100) + "% wider" : Math.round((1 - lean) * 100) + "% tighter"} (${wl.why}).`);
+          }
+          const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: Number(cfg.slippagePct) || 1, claimCreatorFees: useFees, addCoin: addCoin || undefined, addSol: addSol || undefined,
+            holdBack: migrate ? state.swarm.weights.backstop : undefined });
+          const isMM = addCoin > 0 && !restoring;
+          state = { ...state, sol: state.sol + (r.creatorFees || 0) + addSol, coin: (state.coin || 0) + addCoin,
+            coinAdds: isMM ? [...(state.coinAdds || []), [Date.now(), addCoin]] : state.coinAdds,
+            coinAddedTotal: (state.coinAddedTotal || 0) + (isMM ? addCoin : 0) }; saveState(state);
+          let ok = true;
+          for (let i = 0; i < r.txs.length; i++) {
+            const tx = Transaction.from(Buffer.from(r.txs[i], "base64"));
+            if (tx.feePayer?.toBase58() !== me) throw new Error("refusing to sign: transaction is not paid by your wallet");
+            tx.partialSign(key);
+            try { const sig = await sendSigned(tx.serialize().toString("base64")); say(`  ${r.kinds[i]} done  https://solscan.io/tx/${sig}`); }
+            catch (e) { say(`  ${r.kinds[i]} failed: ${e.message}`); ok = false; break; }
+          }
+          done.push(Date.now());
+          if (ok) {
+            const pct = r.volatility ? Math.round((r.volatility.factor - 1) * 100) : 0;
+            say(`Re-morphed. New shape around bin ${r.activeBinId}${pct ? ` (${pct > 0 ? pct + "% wider" : -pct + "% tighter"} for current volatility)` : ""}, LP fees put back in${r.creatorFees > 0 ? `, plus ${r.creatorFees.toFixed(4)} SOL of creator fees` : ""}.`);
+            if (r.volatility?.factor) { state = { ...state, lastVolFactor: r.volatility.factor }; saveState(state); }
+            if (r.creatorFees > 0) { state = { ...state, ls: { ...initLS(state.ls), bank: initLS(state.ls).bank + r.creatorFees } }; saveState(state); }
+            if (swarmOn && state.swarm) {
+              if (!state.memory) state = { ...state, memory: initMemory() };
+              const why = drifted ? "price moved" : topUp ? "creator fees" : swarmDue ? "evolved" : addCoin > 0 && !restoring ? "top-up" : migrate ? "backstop moved" : "other";
+              const fresh = await api(`/api/positions?pool=${cfg.pool}&owner=${me}`).catch(() => null);
+              const fs = fresh?.summary;
+              openShape(state.memory, { widths: state.swarm.widths, weights: state.swarm.weights, volFactor: state.lastVolFactor, active: r.activeBinId,
+                value: fs ? fs.amountY + fs.amountX * (Number(fresh.price) || pos.price) : s.amountY + s.amountX * pos.price, halfWidth: fs?.halfWidth, lean }, why);
+              const last = state.memory.shapes[state.memory.shapes.length - 1];
+              if (last && last.at > Date.now() - 6 * 3_600_000 && last.minutes >= 1) say(`Memory: last shape lived ${last.minutes} min, earned ${last.fees.toFixed(4)} SOL, price in the Scalper band ${last.inRangePct}% of the time. Remembering ${state.memory.shapes.length} shapes.`);
+              saveState(state);
+            }
+            if (migrate) {
+              legs = legs.filter((l) => l.agent !== "backstop");
+              const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+              const sol = before && after ? Math.max(0, Math.min(after.sol - before.sol, after.sol - 0.1)) : 0;
+              const coin = before && after ? Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) : 0;
+              try { await bpDeploy(r.activeBinId, sol, coin); }
+              catch (e) { legs = legsOf(state.swarm); state = { ...state, restore: { sol, coin }, bpFails: (state.bpFails || 0) + 1 }; saveState(state); say(`Couldn't open the Backstop pool positions (${e.message}). Putting it back in the main pool next round.${state.bpFails >= 3 ? " Giving up on the Backstop pool after 3 tries." : ""}`); }
+            }
+            if (restoring) { state = { ...state, restore: null }; saveState(state); say("Wallet funds are back in the pool."); }
+            if (state.swarmPending) { state = { ...state, swarmPending: false }; saveState(state); }
+            if (swarmOn) await publish();
+          } else {
+            // remember exactly what came out into the wallet, so the next round puts it back
+            const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+            if (before && after) {
+              const rs = Math.max(0, after.sol - before.sol) + (restoring ? addSol : 0);
+              const rcn = Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) + (restoring ? addCoin : 0);
+              if (rs > 0.01 || rcn >= 10_000) { state = { ...state, restore: { sol: rs, coin: rcn } }; saveState(state); }
+            }
+            say("Stopped at the failed step. Anything withdrawn is back in your wallet. Will put it back next round.");
+          }
+        }
+      }
+    } catch (e) { say(`Problem: ${e.message}. Trying again next round.`); }
+    await sleep(every * 1000);
+  }
+}
+
+main().catch((e) => { say(`Can't start: ${e.message}`); process.exitCode = 1; });
