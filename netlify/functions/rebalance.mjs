@@ -4,6 +4,7 @@ import { connection, handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs
 import { buildRebalance } from "../lib/rebalance.mjs";
 import { creatorFeeBalance, creatorFeeClaimIxs } from "../lib/creatorfees.mjs";
 import { Transaction } from "@solana/web3.js";
+import { registerCoin } from "../lib/registry.mjs";
 
 export default handle(async (req) => {
   if (req.method !== "POST") throw new HttpError(405, "POST only");
@@ -52,6 +53,7 @@ export default handle(async (req) => {
   try { r = await buildRebalance({ conn, dlmm, owner, legs, only, slippagePct, preTxs,
     addX: (coinIsX ? addCoin : 0) + (coinIsX ? 0 : solAdd), addY: (coinIsX ? 0 : addCoin) + (coinIsX ? solAdd : 0) }); }
   catch (e) { throw new HttpError(400, e?.message ?? String(e)); }
+  await registerCoin({ pool: dlmm.pubkey.toBase58(), owner: owner.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
   return {
     txs: r.txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),
     kinds: r.kinds, activeBinId: r.activeBinId, price: r.price, before: r.before, swap: r.swap, opened: r.opened,

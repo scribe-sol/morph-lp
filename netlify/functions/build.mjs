@@ -6,6 +6,7 @@ import { Keypair } from "@solana/web3.js";
 import BN from "bn.js";
 import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority } from "../lib/dlmm.mjs";
 import { requireDev } from "../lib/creator.mjs";
+import { registerCoin } from "../lib/registry.mjs";
 
 const toUnits = (v, d) => new BN(BigInt(Math.floor(v * 10 ** d)).toString());
 
@@ -54,6 +55,7 @@ export default handle(async (req) => {
     txs.push(tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"));
     positions.push(position.publicKey.toBase58());
   }
+  await registerCoin({ pool: dlmm.pubkey.toBase58(), owner: user.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
   return { activeBinId: active.binId, txs, positions };
 });
 

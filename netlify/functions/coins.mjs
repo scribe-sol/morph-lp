@@ -1,0 +1,52 @@
+// GET /api/coins → every coin running on Morph liquidity, with live numbers, for /coins.
+// Only coins whose Morph positions belong to the coin's own dev wallet, and that still have
+// live positions, are listed.
+import { PublicKey } from "@solana/web3.js";
+import { connection, handleCached, loadPool } from "../lib/dlmm.mjs";
+import { positionsOf, summarize } from "../lib/rebalance.mjs";
+import { creatorOf } from "../lib/creator.mjs";
+import { listCoins } from "../lib/registry.mjs";
+
+const SOL = "So11111111111111111111111111111111111111112";
+// $MORPH itself, so the page is never empty while the list fills
+const SEED = [{ pool: "9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG", owner: "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX", mint: "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe", first: 0 }];
+
+// name, symbol and image from the RPC's asset API (Helius), falling back to Morph's own launch metadata
+async function info(conn, mint) {
+  try {
+    const r = await fetch(conn.rpcEndpoint, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAsset", params: { id: mint } }) });
+    const a = (await r.json())?.result;
+    if (a?.content?.metadata?.symbol) return { name: a.content.metadata.name, symbol: a.content.metadata.symbol, image: a.content.links?.image || a.content.files?.[0]?.cdn_uri || null };
+  } catch { /* public RPCs don't have getAsset */ }
+  return { name: null, symbol: null, image: `/api/meta/${mint}/image` };
+}
+
+export default handleCached(30, async () => {
+  const conn = await connection();
+  const seen = new Set(), list = [];
+  for (const c of [...SEED, ...(await listCoins().catch(() => []))]) {
+    const k = `${c.pool}:${c.owner}`; if (seen.has(k)) continue; seen.add(k); list.push(c);
+  }
+  const rows = await Promise.all(list.slice(0, 40).map(async (c) => {
+    try {
+      const dev = await creatorOf(conn, new PublicKey(c.mint)).catch(() => ({}));
+      if (dev.creator && dev.creator !== c.owner) return null; // not the coin's own dev wallet
+      const { dlmm } = await loadPool(c.pool);
+      const { activeBin, positions } = await positionsOf(dlmm, new PublicKey(c.owner));
+      if (!positions.length) return null;
+      const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
+      const s = summarize(positions, activeBin.binId, decX, decY);
+      const xIsCoin = dlmm.tokenX.publicKey.toBase58() !== SOL;
+      const p = Number(activeBin.pricePerToken), priceSol = xIsCoin ? p : 1 / p;
+      const coinAmt = xIsCoin ? s.amountX : s.amountY, solAmt = xIsCoin ? s.amountY : s.amountX;
+      const inRange = activeBin.binId >= s.lowerBinId && activeBin.binId <= s.upperBinId;
+      return { ...c, ...(await info(conn, c.mint)), priceSol, solBelow: solAmt, coinAbove: coinAmt,
+        liquiditySol: solAmt + coinAmt * priceSol, positions: positions.length, width: s.upperBinId - s.lowerBinId + 1, inRange };
+    } catch { return null; }
+  }));
+  const coins = rows.filter(Boolean).sort((a, b) => b.liquiditySol - a.liquiditySol);
+  return { coins, total: coins.length, liquiditySol: coins.reduce((t, c) => t + c.liquiditySol, 0), at: Date.now() };
+});
+
+export const config = { path: "/api/coins" };
