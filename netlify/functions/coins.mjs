@@ -45,7 +45,14 @@ export default handleCached(30, async () => {
         liquiditySol: solAmt + coinAmt * priceSol, positions: positions.length, width: s.upperBinId - s.lowerBinId + 1, inRange };
     } catch { return null; }
   }));
-  const coins = rows.filter(Boolean).sort((a, b) => b.liquiditySol - a.liquiditySol);
+  // one card per coin: a coin's extra Morph pools (e.g. the Backstop's 2% pool) fold into its main one
+  const byCoin = new Map();
+  for (const r of rows.filter(Boolean).sort((a, b) => b.liquiditySol - a.liquiditySol)) {
+    const k = `${r.mint}:${r.owner}`, m = byCoin.get(k);
+    if (!m) { byCoin.set(k, { ...r, pools: 1 }); continue; }
+    m.pools += 1; m.solBelow += r.solBelow; m.coinAbove += r.coinAbove; m.liquiditySol += r.liquiditySol; m.positions += r.positions;
+  }
+  const coins = [...byCoin.values()];
   return { coins, total: coins.length, liquiditySol: coins.reduce((t, c) => t + c.liquiditySol, 0), at: Date.now() };
 });
 
