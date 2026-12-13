@@ -1,11 +1,13 @@
 // POST /api/evm/build
 //  deploy: { chain, dex, coin, owner, action:"deploy", segments:[{from,to,amount}], slippagePct }
 //          amount is a decimal string: coin units for segments above price, native units below.
+//  create: { chain, dex, coin, owner, action:"create", fee? } opens a v3 pool at the coin's v2-pair price (e.g. a graduated
+//          Four.meme coin), when no v3 pool exists at that fee yet.
 //  remove: { chain, dex, coin, owner, action:"remove", tokenIds:[…] (empty = all Morph positions in the pool) }
 // Returns unsigned transactions [{to,data,value,label}] for the owner's wallet to sign and send.
 // The server never holds keys and never sends anything.
 import { handle, HttpError } from "../lib/dlmm.mjs";
-import { chainOf, dexOf, findPool, poolState, positionsOf, token, call, enc, encMulticall, words, rangeOf, amountsOf, deadline, SIG, MAXU128, ADDR } from "../lib/evm.mjs";
+import { chainOf, dexOf, findPool, poolState, positionsOf, token, call, enc, encMulticall, words, rangeOf, amountsOf, deadline, SIG, MAXU128, ADDR, v2Price, sqrtX96For } from "../lib/evm.mjs";
 
 const units = (s, d) => {
   const t = String(s ?? "").trim(); if (!/^\d+(\.\d+)?$/.test(t)) throw new HttpError(400, `bad amount "${s}"`);
@@ -19,6 +21,18 @@ export default handle(async (req) => {
   const chain = chainOf(b.chain), dex = dexOf(chain, b.dex);
   for (const k of ["coin", "owner"]) if (!ADDR.test(b[k] || "")) throw new HttpError(400, `${k} must be a 0x address`);
   const { pools, weth } = await findPool(chain, dex, b.coin);
+  if (b.action === "create") {
+    const fee = Number(b.fee) || 10000;
+    if (!dex.fees.includes(fee)) throw new HttpError(400, `fee must be one of ${dex.fees.join(", ")}`);
+    if (pools.some((p) => p.fee === fee)) throw new HttpError(400, "a v3 pool already exists at that fee");
+    const v2 = await v2Price(chain, dex, b.coin, weth);
+    if (!v2) throw new HttpError(400, "no v2 pair to take the starting price from");
+    const [cT, nT] = await Promise.all([token(chain, b.coin), token(chain, weth)]);
+    const coinIs0 = b.coin.toLowerCase() < weth.toLowerCase();
+    const [t0, t1] = coinIs0 ? [b.coin, weth] : [weth, b.coin];
+    const sq = sqrtX96For(v2.price, coinIs0, cT.decimals, nT.decimals);
+    return { chainId: chain.id, txs: [{ to: dex.npm, data: enc(SIG.create, t0, t1, fee, sq), value: "0x0", label: `Open a ${fee / 10000}% ${dex.name} pool at the v2 price` }], price: v2.price, v2 };
+  }
   if (!pools.length) throw new HttpError(400, `no ${dex.name} pool for this coin yet`);
   const st = await poolState(chain, (b.pool && pools.find((p) => p.pool.toLowerCase() === String(b.pool).toLowerCase())?.pool) || pools[0].pool);
   const coinIs0 = st.token0.toLowerCase() === b.coin.toLowerCase();
