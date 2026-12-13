@@ -16,7 +16,7 @@ async function load() {
       const sym = c.symbol ? `$${c.symbol}` : `${c.mint.slice(0, 4)}…${c.mint.slice(-4)}`;
       return `<a class="coin" href="/live?coin=${esc(c.mint)}">
         <div class="head"><img src="${esc(c.image || "/logo.png")}" alt="" onerror="this.src='/logo.png'">
-          <div><div class="nm">${esc(sym)}</div><div class="sub">${esc(c.name || "Coin on Morph")}</div></div>
+          <div><div class="nm">${esc(sym)}</div><div class="sub">${esc(c.name || "Coin on Morph")}${c.pools > 1 ? ` · ${c.pools} pools` : ""}</div></div>
           <span class="tag${c.inRange ? "" : " warn"}">${c.inRange ? "In range" : "Re-morph due"}</span></div>
         <dl><dt>Price</dt><dt>Morph liquidity</dt><dd>${fmt(c.priceSol)} SOL</dd><dd>${fmt(c.liquiditySol)} SOL</dd>
         <dt>SOL below price</dt><dt>Coin above price</dt><dd>${fmt(c.solBelow)}</dd><dd>${short(c.coinAbove)}</dd>
