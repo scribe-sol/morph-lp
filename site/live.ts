@@ -3,7 +3,7 @@
 // /live?coin=MINT  → any coin deployed with Morph (its dev wallet's positions in its coin/SOL pool)
 const $ = (id: string) => document.getElementById(id)!;
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const fmt = (v: number) => (v === 0 ? "0" : Math.abs(v) < 0.001 ? v.toExponential(2) : v.toLocaleString(undefined, { maximumSignificantDigits: 5 }));
+const fmt = (v: number) => (v === 0 ? "0" : Math.abs(v) < 0.001 ? v.toFixed(Math.min(20, 2 - Math.floor(Math.log10(Math.abs(v))))) : v.toLocaleString(undefined, { maximumSignificantDigits: 5 }));
 const SOL = "So11111111111111111111111111111111111111112";
 const q = new URLSearchParams(location.search);
 const COIN = (q.get("coin") || "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe").replace(/[^1-9A-HJ-NP-Za-km-z]/g, "");

@@ -9,7 +9,7 @@ declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)!;
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const pct = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(2)}%`;
-const fmt = (v: number) => (v === 0 ? "0" : v < 0.001 ? v.toExponential(2) : v.toLocaleString(undefined, { maximumSignificantDigits: 6 }));
+const fmt = (v: number) => (v === 0 ? "0" : Math.abs(v) < 0.001 ? v.toFixed(Math.min(20, 2 - Math.floor(Math.log10(Math.abs(v))))) : v.toLocaleString(undefined, { maximumSignificantDigits: 6 }));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 interface PoolInfo {
