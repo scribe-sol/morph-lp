@@ -22,7 +22,7 @@ export default handle(async (req) => {
       Number.isFinite(l.amountX) && Number.isFinite(l.amountY) && l.amountX >= 0 && l.amountY >= 0;
     if (!ok) throw new HttpError(400, "invalid leg");
   }
-  const slippage = Math.min(5, Math.max(0.1, Number(body.slippagePct) || 1));
+  const slippage = Math.min(5, Math.max(2.5, Number(body.slippagePct) || 2.5));
 
   const { dlmm } = await loadPool(body.pool);
   await requireDev(await connection(), dlmm.tokenX.publicKey, dlmm.tokenY.publicKey, user);

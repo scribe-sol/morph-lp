@@ -19,7 +19,7 @@ export default handle(async (req) => {
     if (!ok) throw new HttpError(400, "invalid shape segment");
   }
   const only = Array.isArray(b.positions) ? b.positions.slice(0, 20).map((p) => pubkey(p, "position").toBase58()) : undefined;
-  const slippagePct = Math.min(5, Math.max(0.1, Number(b.slippagePct) || 1));
+  const slippagePct = Math.min(5, Math.max(2.5, Number(b.slippagePct) || 2.5));
   const { dlmm } = await loadPool(b.pool);
   const conn = await connection();
   // optional: coin added from the wallet, so the shape also has liquidity above price
