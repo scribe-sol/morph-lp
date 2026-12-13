@@ -32,7 +32,8 @@ function decode(tx, owner) {
   const fees = logs.some((l) => /Instruction: Collect(Coin)?CreatorFee/.test(l)) && oi >= 0
     ? Math.max(0, (tx.meta.postBalances[oi] - tx.meta.preBalances[oi]) / 1e9) : 0;
   const removes = logs.some((l) => /Instruction: (RemoveLiquidity|RemoveAllLiquidity|ClosePosition)/.test(l));
-  return { time: tx.blockTime, opens, fees, removes };
+  // which of the transaction's accounts are pools (kept so re-morphs of different pools can be told apart)
+  return { time: tx.blockTime, opens, fees, removes, keys: msg.accountKeys.slice(0, 40) };
 }
 
 export default handleCached(30, async (req) => {
@@ -43,7 +44,7 @@ export default handleCached(30, async (req) => {
   const conn = await connection();
   const sigs = (await conn.getSignaturesForAddress(pubkey(owner, "wallet"), { limit: 100 })).filter((s) => !s.err);
   // transactions never change: each is decoded once and cached
-  const store = getStore({ name: "replay-cache-v1" });
+  const store = getStore({ name: "replay-cache-v2" });
   const seen = new Map();
   await Promise.all(sigs.map(async (s) => { const v = await store.get(s.signature, { type: "json" }).catch(() => null); if (v) seen.set(s.signature, v); }));
   const need = sigs.filter((s) => !seen.has(s.signature));
@@ -68,23 +69,37 @@ export default handleCached(30, async (req) => {
       await store.setJSON(s.signature, v).catch(() => {});
     }));
   }
-  // group transactions sent within 2 minutes of each other into one re-morph
+  // Split into re-morphs: a new one starts after a 2-minute gap, or when a pool that already got its new
+  // shape in this group is pulled again. Each event shows the full picture: the pools it reshaped plus the
+  // latest shape of the other pools (e.g. the Backstop's pool), so every frame is the whole liquidity.
   const asc = sigs.map((s) => ({ sig: s.signature, ...(seen.get(s.signature) || {}) })).filter((r) => r.time).sort((a, b) => a.time - b.time);
-  const events = []; let g = [];
+  const events = [], latest = {}; let g = [], lastActive = null;
   const flush = () => {
-    const opens = g.flatMap((r) => (r.opens || []).filter((o) => pools.includes(o.pool)));
-    if (opens.length) {
-      const main = opens.find((o) => o.pool === pools[0]) || opens[0];
+    const opened = {};
+    for (const r of g) for (const o of r.opens || []) if (pools.includes(o.pool)) (opened[o.pool] ||= []).push({ pool: o.pool, min: o.min, max: o.max, x: o.x, y: o.y });
+    const changed = Object.keys(opened);
+    if (changed.length) {
+      for (const p of changed) latest[p] = opened[p];
+      const firstOpen = g.flatMap((r) => (r.opens || []).filter((o) => pools.includes(o.pool)).map((o) => ({ ...o, sig: r.sig })));
+      const main = firstOpen.find((o) => o.pool === pools[0]);
+      // a satellite pool's own price can lag; its shape follows the main pool's price
+      const active = main ? main.active : lastActive ?? firstOpen[0].active;
+      if (main) lastActive = main.active;
       events.push({
-        time: g[0].time, sig: g.find((r) => r.opens?.length)?.sig,
-        active: main.active, remorph: g.some((r) => r.removes),
-        creatorFees: g.reduce((t, r) => t + (r.fees || 0), 0),
-        legs: opens.map((o) => ({ pool: o.pool, min: o.min, max: o.max, x: o.x, y: o.y })),
+        time: g[0].time, sig: (main || firstOpen[0]).sig, active, remorph: g.some((r) => r.removes),
+        reshaped: changed, creatorFees: g.reduce((t, r) => t + (r.fees || 0), 0),
+        legs: pools.flatMap((p) => latest[p] || []),
       });
     }
     g = [];
   };
-  for (const r of asc) { if (g.length && r.time - g[g.length - 1].time > 120) flush(); g.push(r); }
+  const touches = (r) => pools.filter((p) => r.keys?.includes(p));
+  for (const r of asc) {
+    const gap = g.length && r.time - g[g.length - 1].time > 120;
+    const again = g.length && r.removes && touches(r).some((p) => g.some((x) => (x.opens || []).some((o) => o.pool === p)));
+    if (gap || again) flush();
+    g.push(r);
+  }
   flush();
   return { events: events.slice(-25), complete: need.every((s) => seen.has(s.signature)) };
 });
