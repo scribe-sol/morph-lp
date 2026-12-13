@@ -39,6 +39,11 @@
   status = 200
 
 [[redirects]]
+  from = "/replay"
+  to = "/replay.html"
+  status = 200
+
+[[redirects]]
   from = "/docs"
   to = "/docs.html"
   status = 200
