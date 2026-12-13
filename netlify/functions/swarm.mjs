@@ -1,0 +1,34 @@
+// GET  /api/swarm?pool=<pool>&owner=<wallet>   the latest swarm report for a pool (agents, capital split, fees, generation)
+// POST /api/swarm { report, sig } the keeper publishes its swarm report, signed by the coin's dev wallet.
+// A report is only stored when its signature matches the wallet it claims to be from, so nobody can fake one.
+import { getStore } from "@netlify/blobs";
+import { ed25519 } from "@noble/curves/ed25519";
+import bs58 from "bs58";
+import { handle, HttpError } from "../lib/dlmm.mjs";
+
+const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+export default handle(async (req) => {
+  const store = getStore({ name: "swarm" });
+  if (req.method === "GET") {
+    const q = new URL(req.url).searchParams, pool = q.get("pool") || "", owner = q.get("owner") || "";
+    if (!B58.test(pool) || !B58.test(owner)) throw new HttpError(400, "bad pool or owner");
+    return (await store.get(`${pool}:${owner}`, { type: "json" }).catch(() => null)) || { none: true };
+  }
+  if (req.method !== "POST") throw new HttpError(405, "GET or POST");
+  const b = await req.json().catch(() => null);
+  if (!b || typeof b.report !== "string" || typeof b.sig !== "string" || b.report.length > 20000) throw new HttpError(400, "report and sig required");
+  let r; try { r = JSON.parse(b.report); } catch { throw new HttpError(400, "bad report"); }
+  if (!B58.test(r.pool || "") || !B58.test(r.owner || "")) throw new HttpError(400, "bad pool or owner");
+  const ok = (() => { try { return ed25519.verify(bs58.decode(b.sig), new TextEncoder().encode(b.report), bs58.decode(r.owner)); } catch { return false; } })();
+  if (!ok) throw new HttpError(401, "signature does not match the owner wallet");
+  if (!(Math.abs(Date.now() - Number(r.at)) < 10 * 60_000)) throw new HttpError(400, "stale report");
+  // stored per pool AND wallet: the dashboard asks for the coin's dev wallet, so another wallet can't overwrite it
+  const key = `${r.pool}:${r.owner}`;
+  const prev = await store.get(key, { type: "json" }).catch(() => null);
+  if (prev && Number(prev.at) > Number(r.at)) return { ok: true, ignored: "older than stored" };
+  await store.setJSON(key, r);
+  return { ok: true };
+});
+
+export const config = { path: "/api/swarm" };
