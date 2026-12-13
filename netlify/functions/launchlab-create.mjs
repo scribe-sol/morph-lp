@@ -39,6 +39,15 @@ export default handle(async (req) => {
     feePayer: owner,
   });
   const txs = transactions.map((t) => Buffer.from(t.serialize()).toString("base64"));
+  if (b.simulate) {
+    // dry run without signatures, so the launch can be checked before anyone signs
+    const sims = [];
+    for (const t of transactions) {
+      const r = await conn.simulateTransaction(t, { sigVerify: false, replaceRecentBlockhash: true });
+      sims.push({ err: r.value.err, units: r.value.unitsConsumed, logs: (r.value.logs || []).slice(-8) });
+    }
+    return { simulate: sims, mint: mintA.toBase58(), pool: extInfo?.address?.poolId?.toBase58?.() };
+  }
   return { txs, mint: mintA.toBase58(), pool: extInfo?.address?.poolId?.toBase58?.(), metadataUri: meta.uri };
 });
 
