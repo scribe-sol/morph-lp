@@ -24,6 +24,11 @@
   status = 200
 
 [[redirects]]
+  from = "/keeper"
+  to = "/keeper.html"
+  status = 200
+
+[[redirects]]
   from = "/live"
   to = "/live.html"
   status = 200
