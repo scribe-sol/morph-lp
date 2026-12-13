@@ -36,6 +36,20 @@ export class HttpError extends Error {
 export const json = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
+// Same as handle(), but a good answer is cached on Netlify's CDN for `seconds`, per full URL,
+// so many people watching the dashboard share one Solana read instead of each making their own.
+export function handleCached(seconds, fn) {
+  const h = handle(fn);
+  return async (req) => {
+    const r = await h(req);
+    if (r.status !== 200) return r;
+    r.headers.set("cache-control", "public, max-age=0, must-revalidate");
+    r.headers.set("netlify-cdn-cache-control", `public, durable, s-maxage=${seconds}, stale-while-revalidate=${seconds * 3}`);
+    r.headers.set("netlify-vary", "query");
+    return r;
+  };
+}
+
 export function handle(fn) {
   return async (req) => {
     try { return json(await fn(req)); }
