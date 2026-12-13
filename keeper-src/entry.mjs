@@ -4,13 +4,14 @@
 import { readFileSync, writeFileSync, existsSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Keypair, Transaction, VersionedTransaction } from "@solana/web3.js";
+import { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
 import { initialGenome, legsOf, creditFees, evolve, report } from "./swarm.mjs";
 import { lsDefaults, initLS, tickLS, judgeLS, sizeLS, recordBurn, lsReport } from "./laststand.mjs";
 import { initMemory, openShape, tickShape, pickWidth, nudge, memoryReport, widthLean, scaleLegs, lesson } from "./memory.mjs";
 import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport } from "./quiet.mjs";
+import { treasuryTxOk } from "./feesplit.mjs";
 import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJarvis } from "./jarvis.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
@@ -74,11 +75,24 @@ async function sendSigned(b64) {
 async function main() {
   const key = loadKey();
   const me = key.publicKey.toBase58();
-  if (cfg.devWallet && me !== cfg.devWallet) throw new Error(`dev-key.txt is the key for ${me}, but this keeper is set up for the dev wallet ${cfg.devWallet}. Paste the dev wallet's key.`);
+  if (cfg.devWallet && me !== cfg.devWallet) throw new Error(`dev-key.txt is the key for ${me}, but this keeper is set up for the wallet ${cfg.devWallet}. Paste that wallet's key.`);
+  // Fee split (community keepers): the LP fees claimed on each re-morph go part back into the shape, part stays with
+  // the owner, part goes to the Morph treasury. Not set = 100% back into the shape, as before.
+  const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+  const split = (() => {
+    const f = cfg.feeSplit; if (!f || f.enabled === false) return null;
+    let p = Math.max(0, Number(f.pool) || 0), o = Math.max(0, Number(f.owner) || 0), t = Math.max(0, Number(f.treasury) || 0);
+    const tw = typeof f.treasuryWallet === "string" && B58.test(f.treasuryWallet) && f.treasuryWallet !== me ? f.treasuryWallet : null;
+    if (!tw) { o += t; t = 0; } // no treasury wallet set: its share stays with the owner
+    const sum = p + o + t; if (!(sum > 0)) return null;
+    return { pool: p / sum, owner: o / sum, treasury: t / sum, treasuryWallet: tw };
+  })();
+  const pctS = (x) => `${Math.round(x * 1000) / 10}%`;
   const trigger = Number(cfg.trigger) || 0.6, every = Math.max(30, Number(cfg.checkEverySeconds) || 60), cap = Number(cfg.maxReMorphsPerDay) || 24;
   const qOpt = quietOpts(cfg);
   const jOpt = jarvisOpts(cfg);
   say(`Morph Keeper running for ${me}`);
+  if (split) say(`Fee split: ${pctS(split.pool)} of LP fees back into your shape, ${pctS(split.owner)} to your wallet${split.treasury ? `, ${pctS(split.treasury)} to the Morph treasury ${split.treasuryWallet}` : ""}.`);
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
   let legs = null; const done = [];
   let state = loadState(); // { legs, sol, coin }: the shape and amounts Morph should have in the pool
@@ -108,9 +122,31 @@ async function main() {
     if (keys[0] !== me) return false;
     return vtx.message.compiledInstructions.length > 0 && vtx.message.compiledInstructions.every((ix) => ok.has(keys[ix.programIdIndex]));
   };
+  // Only signs the treasury's share of the fee split: compute budget, SOL to the treasury, the treasury's own token
+  // account for this coin (created if missing) and coin into exactly that account. Nothing else, nothing more.
+  const splitOnly = (tx, treasury, maxLamports, maxCoin) => treasuryTxOk(tx, { me, mint: cfg.coin || COIN, treasury, maxLamports, maxCoin });
+  // send the treasury what it's owed once it adds up to something worth a transaction (smaller bits wait)
+  async function payTreasury(price) {
+    const sp = state.split; if (!split?.treasuryWallet || !sp) return;
+    const sol = sp.owedSol || 0, coin = sp.owedCoin || 0;
+    const sendSol = sol >= 0.002 ? sol : 0, sendCoin = coin * price >= 0.002 ? coin : 0;
+    if (!sendSol && !sendCoin) return;
+    try {
+      const f = await api("/api/fee-split", { owner: me, treasury: split.treasuryWallet, mint: cfg.coin || COIN, sol: sendSol, coin: sendCoin });
+      const tx = Transaction.from(Buffer.from(f.tx, "base64"));
+      if (!splitOnly(tx, split.treasuryWallet, BigInt(Math.floor(sendSol * 1e9)), sendCoin)) throw new Error("treasury transaction has unexpected instructions, refusing to sign");
+      tx.partialSign(key);
+      const sig = await sendSigned(tx.serialize().toString("base64"));
+      state.split = { ...sp, owedSol: sol - sendSol, owedCoin: coin - sendCoin, paidSol: (sp.paidSol || 0) + sendSol, paidCoin: (sp.paidCoin || 0) + sendCoin, lastPaid: Date.now() };
+      saveState(state);
+      say(`  treasury share sent: ${sendSol.toFixed(4)} SOL${sendCoin ? ` + ${Math.round(sendCoin).toLocaleString()} coin` : ""}  https://solscan.io/tx/${sig}`);
+    } catch (e) { say(`  treasury share not sent yet (${e.message}); it stays in your wallet and is tried again next re-morph.`); }
+  }
+  const splitReport = () => split ? { pool: split.pool, owner: split.owner, treasury: split.treasury, treasuryWallet: split.treasuryWallet,
+    toPool: state.split?.toPool || 0, toOwner: state.split?.toOwner || 0, toTreasury: (state.split?.paidSol || 0), treasuryCoin: state.split?.paidCoin || 0, owedSol: state.split?.owedSol || 0 } : null;
   async function publish() {
     try {
-      const text = JSON.stringify(report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null }));
+      const text = JSON.stringify(report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport() }));
       const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(text), key.secretKey.slice(0, 32)));
       await api("/api/swarm", { report: text, sig }); lastReport = Date.now();
     } catch (e) { if (Date.now() - lastReport > 30 * 60_000) say(`(couldn't publish the swarm report: ${e.message})`); }
@@ -442,7 +478,7 @@ async function main() {
             } catch (e) { say(`  LaunchLab creator-fee claim stopped: ${e.message}`); }
           }
           const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: Number(cfg.slippagePct) || 1, claimCreatorFees: useFees && !llFees, addCoin: addCoin || undefined, addSol: addSol || undefined,
-            holdBack: migrate ? state.swarm.weights.backstop : undefined });
+            holdBack: migrate ? state.swarm.weights.backstop : undefined, feeKeep: split ? 1 - split.pool : undefined });
           const isMM = addCoin > 0 && !restoring;
           state = { ...state, sol: state.sol + (r.creatorFees || 0) + addSol, coin: (state.coin || 0) + addCoin,
             coinAdds: isMM ? [...(state.coinAdds || []), [Date.now(), addCoin]] : state.coinAdds,
@@ -458,7 +494,16 @@ async function main() {
           done.push(Date.now());
           if (ok) {
             const pct = r.volatility ? Math.round((r.volatility.factor - 1) * 100) : 0;
-            say(`Re-morphed. New shape around bin ${r.activeBinId}${pct ? ` (${pct > 0 ? pct + "% wider" : -pct + "% tighter"} for current volatility)` : ""}, LP fees put back in${r.creatorFees > 0 ? `, plus ${r.creatorFees.toFixed(4)} SOL of creator fees` : ""}.`);
+            say(`Re-morphed. New shape around bin ${r.activeBinId}${pct ? ` (${pct > 0 ? pct + "% wider" : -pct + "% tighter"} for current volatility)` : ""}, ${split ? pctS(split.pool) + " of" : ""} LP fees put back in${r.creatorFees > 0 ? `, plus ${r.creatorFees.toFixed(4)} SOL of creator fees` : ""}.`);
+            if (split && r.before) {
+              const fx = Number(r.before.feeX) || 0, fy = Number(r.before.feeY) || 0, px = Number(r.price) || pos.price, v = fy + fx * px;
+              const sp = state.split || {};
+              state.split = { ...sp, toPool: (sp.toPool || 0) + v * split.pool, toOwner: (sp.toOwner || 0) + v * split.owner,
+                owedSol: (sp.owedSol || 0) + fy * split.treasury, owedCoin: (sp.owedCoin || 0) + fx * split.treasury };
+              saveState(state);
+              if (v > 0) say(`  fee split: ${(v * split.pool).toFixed(4)} SOL back in, ${(v * split.owner).toFixed(4)} SOL to you${split.treasury ? `, ${(v * split.treasury).toFixed(4)} SOL owed to the treasury` : ""} (worth, at today's price).`);
+              await payTreasury(px);
+            }
             if (r.volatility?.factor) { state = { ...state, lastVolFactor: r.volatility.factor }; saveState(state); }
             if (swarmOn && state.swarm && !restoring) { state = { ...state, quietShape: quietOn, swarm: { ...state.swarm, liveWidths: liveW || undefined } }; saveState(state); }
             const feesIn = (r.creatorFees || 0) + llClaimed;
