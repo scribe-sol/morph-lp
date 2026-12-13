@@ -87,11 +87,11 @@ export async function positionsOf(dlmm, owner, only) {
  * legs: the shape's segments [{ fromOffset, toOffset, xValueShare, yValueShare }] (from planSegments).
  * Returns transactions in send order; reopen transactions are partially signed by their new position keys.
  */
-export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [] }) {
+export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [], centerBinId = null, holdBack = 0, noScale = false }) {
   if (!Array.isArray(legs) || !legs.length) throw new Error("no shape to rebalance into");
   await dlmm.refetchStates();
   const vol = volatilityOf(dlmm);
-  legs = scaleLegs(legs, vol.factor);
+  if (!noScale) legs = scaleLegs(legs, vol.factor);
   const { activeBin, positions } = await positionsOf(dlmm, owner, only);
   if (!positions.length) throw new Error("no Morph positions found for this wallet in this pool");
   const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
@@ -115,8 +115,9 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
   // plus anything extra the owner is adding from their wallet (e.g. coin to fill the side above price)
   let X = before.amountX + before.feeX + Math.max(0, addX), Y = before.amountY + before.feeY + Math.max(0, addY);
   // coin can only sit at or above price, SOL at or below: count each side's share only where it can go
-  const xs = legs.reduce((s, l) => s + (l.toOffset >= 0 ? l.xValueShare : 0), 0);
-  const ys = legs.reduce((s, l) => s + (l.fromOffset <= 0 ? l.yValueShare : 0), 0);
+  const centre = Number.isInteger(centerBinId) ? centerBinId : activeBin.binId;
+  const xs = legs.reduce((s, l) => s + (centre + l.toOffset >= activeBin.binId ? l.xValueShare : 0), 0);
+  const ys = legs.reduce((s, l) => s + (centre + l.fromOffset <= activeBin.binId ? l.yValueShare : 0), 0);
   const V = X * price + Y, wantXValue = (V * xs) / (xs + ys);
   const gap = X * price - wantXValue; // >0: too much X
   let swap = null;
@@ -155,21 +156,26 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
     } catch { /* not enough liquidity to swap against: reopen with the current mix */ }
   }
 
-  // 3) reopen the same shape on the current active bin (a hair under 100% to absorb rounding and fees)
+  // 3) reopen the same shape on the current active bin (a hair under 100% to absorb rounding and fees).
+  // centerBinId: centre the shape on another bin (a satellite pool follows the main pool's price).
+  // holdBack: leave this share of everything in the wallet (it is moved to another pool next).
+  // Coin can only sit above this pool's active bin and SOL below it, wherever the shape is centred.
+  const hb = Math.min(0.5, Math.max(0, Number(holdBack) || 0)), use = keep * (1 - hb);
   const opened = [];
   for (const l of legs) {
-    const amountX = l.toOffset < 0 || xs <= 0 ? 0 : (X * keep * l.xValueShare) / xs;
-    const amountY = l.fromOffset > 0 || ys <= 0 ? 0 : (Y * keep * l.yValueShare) / ys;
+    const lo = centre + l.fromOffset, hi = centre + l.toOffset;
+    const amountX = hi < activeBin.binId || xs <= 0 ? 0 : (X * use * l.xValueShare) / xs;
+    const amountY = lo > activeBin.binId || ys <= 0 ? 0 : (Y * use * l.yValueShare) / ys;
     if (amountX <= 0 && amountY <= 0) continue;
     const position = Keypair.generate();
     const tx = await dlmm.initializePositionAndAddLiquidityByStrategy({
       positionPubKey: position.publicKey, user: owner,
       totalXAmount: toUnits(amountX, decX), totalYAmount: toUnits(amountY, decY),
-      strategy: { minBinId: activeBin.binId + l.fromOffset, maxBinId: activeBin.binId + l.toOffset, strategyType: 0 /* Spot */ },
+      strategy: { minBinId: lo, maxBinId: hi, strategyType: 0 /* Spot */ },
       slippage: slippagePct,
     });
     txs.push(tx); kinds.push("open"); signers.push(position);
-    opened.push({ position: position.publicKey.toBase58(), fromBinId: activeBin.binId + l.fromOffset, toBinId: activeBin.binId + l.toOffset, amountX, amountY });
+    opened.push({ position: position.publicKey.toBase58(), fromBinId: lo, toBinId: hi, amountX, amountY });
   }
 
   // one fresh blockhash and fee payer for the whole batch, then the new position keys sign
@@ -179,7 +185,7 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
     t.feePayer = owner; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight;
     if (signers[i]) t.partialSign(signers[i]);
   });
-  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: vol, compounded: { feeX: before.feeX, feeY: before.feeY }, added: { x: addX, y: addY } };
+  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: noScale ? null : vol, heldBack: hb, compounded: { feeX: before.feeX, feeY: before.feeY }, added: { x: addX, y: addY } };
 }
 
 export const asPubkey = (s) => new PublicKey(s);
