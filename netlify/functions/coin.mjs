@@ -1,9 +1,9 @@
 // GET /api/coin?mint=<token>  → { creator, priceSol, onCurve, graduated }
 // For brand-new pump.fun coins that price sites haven't listed yet.
-import { connection, handle, pubkey } from "../lib/dlmm.mjs";
+import { connection, handle, handleCached, pubkey } from "../lib/dlmm.mjs";
 import { creatorOf, pumpCurve } from "../lib/creator.mjs";
 
-export default handle(async (req) => {
+export default handleCached(60, async (req) => {
   const mint = pubkey(new URL(req.url).searchParams.get("mint"), "mint");
   const conn = await connection();
   const [c, curve] = await Promise.all([creatorOf(conn, mint), pumpCurve(conn, mint)]);

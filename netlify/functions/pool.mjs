@@ -1,8 +1,8 @@
 // GET /api/pool?address=<DLMM pool>  →  live pool parameters for the app
-import { handle, loadPool } from "../lib/dlmm.mjs";
+import { handle, handleCached, loadPool } from "../lib/dlmm.mjs";
 import { volatilityOf } from "../lib/rebalance.mjs";
 
-export default handle(async (req) => {
+export default handleCached(10, async (req) => {
   const address = new URL(req.url).searchParams.get("address");
   const { dlmm } = await loadPool(address);
   const active = await dlmm.getActiveBin();

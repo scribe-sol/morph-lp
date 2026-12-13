@@ -7,7 +7,7 @@
 //   swap    – swapped through the pool (e.g. a re-morph's balancing swap)
 //   fees    – claimed pump.fun creator fees (Morph puts them into the shape on the same re-morph)
 // Plus the owner's SOL change per transaction, so deposits can be traced.
-import { connection, handle, HttpError, pubkey } from "../lib/dlmm.mjs";
+import { connection, handle, handleCached, HttpError, pubkey } from "../lib/dlmm.mjs";
 import { getStore } from "@netlify/blobs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -25,7 +25,7 @@ function label(logs) {
   return "other";
 }
 
-export default handle(async (req) => {
+export default handleCached(30, async (req) => {
   const q = new URL(req.url).searchParams;
   const pool = q.get("pool") || "", owner = q.get("owner") || "";
   if (!B58.test(pool) || !B58.test(owner)) throw new HttpError(400, "bad pool or owner");

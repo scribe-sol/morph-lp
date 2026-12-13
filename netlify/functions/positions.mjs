@@ -1,9 +1,9 @@
 // GET /api/positions?pool=<pool>&owner=<wallet>
 // The wallet's positions in this pool, the shape's centre and how far price has drifted from it.
-import { handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
+import { handle, handleCached, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
 import { positionsOf, summarize } from "../lib/rebalance.mjs";
 
-export default handle(async (req) => {
+export default handleCached(10, async (req) => {
   const u = new URL(req.url);
   const owner = pubkey(u.searchParams.get("owner"), "wallet");
   const { dlmm } = await loadPool(u.searchParams.get("pool"));
