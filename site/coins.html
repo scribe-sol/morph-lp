@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Coins on Morph · Morph liquidity</title>
+<meta name="description" content="Every coin running on Morph liquidity, live: price, liquidity in its Morph shape and whether it's in range.">
+<link rel="icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+.livehead{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;margin:26px 0 6px}
+.livehead h1{font-size:clamp(28px,4.4vw,46px);margin:0}
+.dot{display:inline-flex;align-items:center;gap:8px;font:500 14px Geist,sans-serif;letter-spacing:.06em;color:#fff;background:var(--acc);padding:6px 12px;border-radius:999px}
+.dot i{width:8px;height:8px;border-radius:50%;background:#fff;animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+.totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:20px 0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.stat small{display:block;color:var(--mute);font-size:13px;margin-bottom:4px}
+.stat b{font:500 22px/1.2 Geist,sans-serif;font-variant-numeric:tabular-nums}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px;margin:10px 0 40px}
+.coin{display:block;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;color:inherit;text-decoration:none;transition:border-color .15s,transform .15s}
+.coin:hover{border-color:var(--acc);transform:translateY(-2px)}
+.coin .head{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.coin img{width:44px;height:44px;border-radius:50%;object-fit:cover;background:var(--line);flex:none}
+.coin .nm{font:500 18px/1.2 Geist,sans-serif}.coin .sub{color:var(--mute);font-size:13px}
+.coin dl{display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;margin:0}
+.coin dt{color:var(--mute);font-size:12px}.coin dd{margin:0;font:500 15px Geist,sans-serif;font-variant-numeric:tabular-nums}
+.tag{margin-left:auto;font-size:12px;padding:3px 9px;border-radius:999px;background:#e9ddff;color:var(--acc)}
+.tag.warn{background:#f6dcd8;color:#b3261e}
+.cta{background:var(--card);border:1px dashed var(--acc);border-radius:14px;padding:18px;margin-bottom:40px}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <div><a href="/live" class="hide-s">$MORPH live</a><a href="/app" class="hide-s">Deploy</a><a href="/docs" class="hide-s">Docs</a><a class="btn primary" href="/app">Use Morph</a></div>
+</nav></header>
+<main class="wrap">
+  <div class="livehead">
+    <h1>Coins on Morph</h1>
+    <span class="dot"><i></i>LIVE</span>
+  </div>
+  <p class="mute">Every coin whose dev wallet runs Morph liquidity, read straight from Solana. Tap a coin to watch its shape live.</p>
+  <div class="totals">
+    <div class="stat"><small>Coins on Morph</small><b id="t-n">—</b></div>
+    <div class="stat"><small>Liquidity in Morph shapes</small><b id="t-liq">—</b></div>
+    <div class="stat"><small>In range right now</small><b id="t-in">—</b></div>
+    <div class="stat"><small>Last update</small><b id="t-upd">—</b></div>
+  </div>
+  <div class="grid" id="grid"><p class="mute">Loading…</p></div>
+  <div class="cta"><b>Your coin here.</b> <span class="mute">Launched a coin? Deploy Morph liquidity from its dev wallet and it shows up on this page automatically.</span> <a href="/app">Deploy Morph liquidity →</a></div>
+</main>
+<footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs">Docs</a></span></div></footer>
+<script src="/coins.js"></script>
+</body>
+</html>
