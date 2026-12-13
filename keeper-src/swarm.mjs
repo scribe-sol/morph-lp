@@ -122,8 +122,8 @@ export function evolve(g, minutes, rand = Math.random, pick = null) {
 }
 
 /** The public report the dashboard shows (signed by the keeper before it's published). */
-export function report(g, { pool, owner, minutes, backstopPool, memory, lastStand, quiet }) {
-  return { pool, owner, at: Date.now(), generation: g.generation, startedAt: g.startedAt, minutes, backstopPool: backstopPool || undefined, memory: memory || undefined, lastStand: lastStand || undefined, quiet: quiet || undefined,
+export function report(g, { pool, owner, minutes, backstopPool, memory, lastStand, quiet, jarvis }) {
+  return { pool, owner, at: Date.now(), generation: g.generation, startedAt: g.startedAt, minutes, backstopPool: backstopPool || undefined, memory: memory || undefined, lastStand: lastStand || undefined, quiet: quiet || undefined, jarvis: jarvis || undefined,
     nextEvolutionAt: g.startedAt + minutes * 60_000,
     agents: ROLES.map((r) => ({ ...r, weight: g.weights[r.id], halfWidth: g.widths[r.id], feesThisGen: g.fees[r.id], feesTotal: g.total[r.id] })),
     history: (g.history || []).slice(-12) };

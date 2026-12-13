@@ -11,6 +11,7 @@ import { initialGenome, legsOf, creditFees, evolve, report } from "./swarm.mjs";
 import { lsDefaults, initLS, tickLS, judgeLS, sizeLS, recordBurn, lsReport } from "./laststand.mjs";
 import { initMemory, openShape, tickShape, pickWidth, nudge, memoryReport, widthLean, scaleLegs, lesson } from "./memory.mjs";
 import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport } from "./quiet.mjs";
+import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJarvis } from "./jarvis.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const cfg = JSON.parse(readFileSync(join(DIR, "settings.json"), "utf8"));
@@ -76,6 +77,7 @@ async function main() {
   if (cfg.devWallet && me !== cfg.devWallet) throw new Error(`dev-key.txt is the key for ${me}, but this keeper is set up for the dev wallet ${cfg.devWallet}. Paste the dev wallet's key.`);
   const trigger = Number(cfg.trigger) || 0.6, every = Math.max(30, Number(cfg.checkEverySeconds) || 60), cap = Number(cfg.maxReMorphsPerDay) || 24;
   const qOpt = quietOpts(cfg);
+  const jOpt = jarvisOpts(cfg);
   say(`Morph Keeper running for ${me}`);
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
   let legs = null; const done = [];
@@ -108,7 +110,7 @@ async function main() {
   };
   async function publish() {
     try {
-      const text = JSON.stringify(report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null }));
+      const text = JSON.stringify(report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null }));
       const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(text), key.secretKey.slice(0, 32)));
       await api("/api/swarm", { report: text, sig }); lastReport = Date.now();
     } catch (e) { if (Date.now() - lastReport > 30 * 60_000) say(`(couldn't publish the swarm report: ${e.message})`); }
@@ -238,12 +240,12 @@ async function main() {
           if (bpPos?.summary && Number.isInteger(pos.activeBinId)) {
             const off = Math.abs(pos.activeBinId - (state.bpCenter ?? pos.activeBinId));
             const bw = Math.max(1, state.swarm.widths.backstop);
-            if (off > Math.max(4, Math.round(bw * 0.3)) && done.filter((t) => Date.now() - t < 86_400_000).length < cap) {
-              say(`Price moved ${off} bins since the Backstop was placed. Re-centring the Backstop pool...`);
+            if ((state.bpReshape || off > Math.max(4, Math.round(bw * 0.3))) && done.filter((t) => Date.now() - t < 86_400_000).length < cap) {
+              say(state.bpReshape ? `Rebuilding the Backstop pool at its new width (${bw} bins)...` : `Price moved ${off} bins since the Backstop was placed. Re-centring the Backstop pool...`);
               try {
                 const r2 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: pos.activeBinId, noScale: true });
                 await signAndSend(r2.txs, r2.kinds); done.push(Date.now());
-                state = { ...state, bpCenter: pos.activeBinId }; saveState(state);
+                state = { ...state, bpCenter: pos.activeBinId, bpReshape: false }; saveState(state);
                 say("Backstop pool re-centred.");
               } catch (e) { say(`  Backstop re-centre stopped: ${e.message}. Will try again next round.`); }
             }
@@ -260,6 +262,21 @@ async function main() {
             legs = legsOf(state.swarm);
             if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop");
             if (ev.moved > 0.08) { swarmDue = true; state = { ...state, swarmPending: true }; }
+            // Jarvis reviews the generation: agents that keep failing die and are reborn, a failing lineage is rolled back
+            if (jOpt.enabled !== false) {
+              const bw0 = state.swarm.widths.backstop;
+              const jr = jarvisReview(state.swarm, state.jarvis, jOpt);
+              state = { ...state, jarvis: jr.j };
+              for (const a of jr.acts) say(describeJarvis(a));
+              if (jr.acts.length) {
+                legs = legsOf(state.swarm);
+                if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop");
+                swarmDue = true; state = { ...state, swarmPending: true };
+                if (state.bpMigrated && state.swarm.widths.backstop !== bw0) state = { ...state, bpReshape: true };
+                const w = state.swarm.weights, wd = state.swarm.widths;
+                say(`Jarvis's genome: Scalper ${Math.round(w.scalper * 100)}% at ${wd.scalper} bins, Flank ${Math.round(w.flank * 100)}% at ${wd.flank}, Backstop ${Math.round(w.backstop * 100)}% at ${wd.backstop}.`);
+              }
+            }
           }
           if (state.swarmPending) swarmDue = true;
           saveState(state);
