@@ -14,14 +14,16 @@ async function j(url: string, init?: RequestInit) { const r = await fetch(url, i
 
 async function setup() {
   const coin = await j(`/api/coin?mint=${COIN}`);
-  dev = coin.creator;
+  // ?owner=<wallet>: show a community LP's own Morph positions and Swarm instead of the dev's
+  const ownerQ = (q.get("owner") || "").replace(/[^1-9A-HJ-NP-Za-km-z]/g, "");
+  dev = ownerQ.length >= 32 ? ownerQ : coin.creator;
   const meta = await fetch(`/api/meta/${COIN}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   sym = meta?.symbol || "coin";
   $("title").textContent = `$${sym} · Morph liquidity`;
   document.title = `$${sym} live · Morph liquidity`;
   if (!poolAddr) {
     // the coin's coin/SOL pool (asking as the dev wallet only checks; nothing is built or signed)
-    const cp = await j("/api/create-pool", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: dev, mintX: COIN, mintY: SOL, binStep: 100, feeBps: 100, price: coin.priceSol || 1e-9 }) });
+    const cp = await j("/api/create-pool", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: coin.creator, mintX: COIN, mintY: SOL, binStep: 100, feeBps: 100, price: coin.priceSol || 1e-9 }) });
     if (!cp.exists) throw new Error("This coin has no Morph pool yet.");
     poolAddr = cp.pool;
   }

@@ -28,6 +28,36 @@ cd "$(dirname "$0")"
 command -v node >/dev/null 2>&1 || { echo "Morph Keeper needs Node.js 20 or newer: https://nodejs.org"; exit 1; }
 node --no-deprecation morph-keeper.mjs
 `;
+const readmeLP = (sym: string, wallet: string, split: any) => `MORPH KEEPER (community LP) - re-morphs YOUR ${sym} Morph liquidity 24/7 from your own computer
+
+SETUP (one time)
+1. In your wallet app, open the wallet you added Morph liquidity with (${short(wallet)}) and export its private key.
+2. Open dev-key.txt in this folder, replace the line with the key, save, close. (The file name is the same for
+   everyone; it holds YOUR wallet's key.)
+3. Windows: double-click "Start Morph Keeper". (The first time it may install Node.js; then run it again.)
+   Mac/Linux: run ./start-morph-keeper.sh in a terminal (needs Node.js 20+).
+
+WHAT IT DOES
+- Every minute it checks your positions. When price drifts far enough it re-morphs: pulls your liquidity,
+  claims your LP fees, and rebuilds the shape around the new price.
+- Your own Swarm (Scalper, Flank, Backstop) and Jarvis evolve your shape every hour from the fees each part earns.
+
+FEE SPLIT (in settings.json, "feeSplit")
+- Each re-morph claims your LP fees and splits them:
+  ${Math.round(split.pool * 100)}% back into your shape, ${Math.round(split.owner * 100)}% stays in your wallet, ${Math.round(split.treasury * 100)}% to the Morph treasury${split.treasuryWallet ? ` (${split.treasuryWallet})` : " (not set yet, so that share stays with you)"}.
+- The treasury adds liquidity to the main Morph pool. Small treasury amounts wait until they add up to 0.002 SOL.
+- The keeper only signs a treasury transfer to that exact address and for at most what it owes.
+
+RISK
+- LP can lose money compared with just holding when the price moves a lot. Fees don't always make up for it.
+- Only add what you can afford to lose. Not financial advice.
+
+SAFETY
+- Your private key never leaves this computer. Morph builds the transactions; this program signs them here.
+- It only signs transactions paid by your own wallet, and refuses any other key.
+- Max 24 re-morphs per day (change in settings.json).
+- Anyone with dev-key.txt controls your wallet. Never share it, upload it, or send it to anyone.
+`;
 const readme = (sym: string, dev: string) => `MORPH KEEPER - re-morphs your ${sym} Morph liquidity 24/7 from your own computer
 
 SETUP (one time)
@@ -84,15 +114,16 @@ let setup: any = null;
 async function lookup(e?: Event) {
   e?.preventDefault();
   $("log").innerHTML = ""; $("dl").hidden = true; setup = null;
-  const mint = $("mint").value.trim();
+  const mint = $("mint").value.trim(), owner = $("owner").value.trim();
   if (!mint) return log("Paste your coin's address.", "err");
-  log("Looking up the coin, its dev wallet and its Morph pool…");
+  log(owner ? "Looking up the coin and your Morph liquidity in its pool…" : "Looking up the coin, its dev wallet and its Morph pool…");
   try {
-    const r = await fetch(`/api/keeper-setup?mint=${encodeURIComponent(mint)}`);
+    const r = await fetch(`/api/keeper-setup?mint=${encodeURIComponent(mint)}${owner ? `&owner=${encodeURIComponent(owner)}` : ""}`);
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || "lookup failed");
     $("log").innerHTML = "";
-    log(`Dev wallet: <code>${esc(short(j.devWallet))}</code> (the wallet that launched the coin).`);
+    if (j.community) log(`Community LP keeper for your wallet <code>${esc(short(j.wallet))}</code>. Fee split: 50% back into your shape, 45% to you, 5% to the Morph treasury.`);
+    else log(`Dev wallet: <code>${esc(short(j.devWallet))}</code> (the wallet that launched the coin).`);
     if (!j.ready) { log(esc(j.next), "err"); log(`<a href="/app?pool=${esc(j.mint)}">Open it in the Morph app</a> to deploy Morph liquidity first.`); return; }
     const p = j.pools[0];
     log(`Morph pool: <code>${esc(short(j.pool))}</code> · ${p.positions} positions · ${p.sol} SOL.`, "ok");
@@ -109,7 +140,15 @@ async function download() {
     const prog = await fetch("/keeper/morph-keeper.mjs");
     if (!prog.ok) throw new Error("couldn't load the keeper program");
     const sym = ($("sym").value.trim() || "coin").toUpperCase();
-    const settings = {
+    const lp = !!setup.community;
+    const split = { pool: 0.5, owner: 0.45, treasury: 0.05, treasuryWallet: setup.treasury || null };
+    const settings: any = lp ? {
+      site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.wallet,
+      checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 24, slippagePct: 1,
+      creatorFeesToPool: false, topUpAtSol: 0,
+      swarm: { enabled: true, generationMinutes: 60 }, feeSplit: split,
+      marketMaker: { enabled: false }, backstopPool: { enabled: false }, lastStand: { enabled: false },
+    } : {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.devWallet,
       checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 24, slippagePct: 1,
       creatorFeesToPool: true, topUpAtSol: 0.05,
@@ -121,15 +160,15 @@ async function download() {
     const blob = zip([
       { name: dir + "morph-keeper.mjs", data: new Uint8Array(await prog.arrayBuffer()) },
       { name: dir + "settings.json", data: enc.encode(JSON.stringify(settings, null, 2)) },
-      { name: dir + "dev-key.txt", data: enc.encode("PASTE YOUR DEV WALLET PRIVATE KEY HERE (replace this whole line)\n") },
+      { name: dir + "dev-key.txt", data: enc.encode(`PASTE YOUR ${lp ? "" : "DEV "}WALLET PRIVATE KEY HERE (replace this whole line)\n`) },
       { name: dir + "Start Morph Keeper.bat", data: enc.encode(BAT) },
       { name: dir + "start-morph-keeper.sh", data: enc.encode(SH) },
-      { name: dir + "README.txt", data: enc.encode(readme(sym, setup.devWallet)) },
+      { name: dir + "README.txt", data: enc.encode(lp ? readmeLP(sym, setup.wallet, split) : readme(sym, setup.devWallet)) },
     ]);
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = `MorphKeeper-${sym}.zip`; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
-    log(`Downloaded <b>MorphKeeper-${esc(sym)}.zip</b>. Unzip it, paste your dev wallet's key into dev-key.txt, then start it.`, "ok");
+    log(`Downloaded <b>MorphKeeper-${esc(sym)}.zip</b>. Unzip it, paste your ${lp ? "" : "dev "}wallet's key into dev-key.txt, then start it.`, "ok");
   } catch (err: any) { log(esc(err?.message ?? err), "err"); }
   finally { btn.disabled = false; }
 }
@@ -137,6 +176,7 @@ async function download() {
 {
   $("f").addEventListener("submit", lookup);
   $("dl").addEventListener("click", download);
-  const q = new URLSearchParams(location.search).get("mint");
+  const qs = new URLSearchParams(location.search), q = qs.get("mint");
+  if (qs.get("owner")) $("owner").value = qs.get("owner");
   if (q) { $("mint").value = q; lookup(); }
 }
