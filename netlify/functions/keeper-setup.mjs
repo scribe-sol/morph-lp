@@ -46,7 +46,7 @@ export default handleCached(30, async (req) => {
     pool: main?.pool || null, pools,
     ready: !!main,
     // community keepers send this wallet 5% of their LP fees (the Morph treasury, which adds liquidity to the main pool)
-    treasury: community ? (process.env.MORPH_TREASURY || null) : null,
+    treasury: community ? (process.env.MORPH_TREASURY || "43pSFBi2K8mQMhdS9xxtYuwHkR6WS8S4MtWcAoqMJqA2") : null,
     next: main ? `Download the keeper, paste ${community ? "your wallet's" : "the dev wallet's"} key into dev-key.txt on your own PC, and start it.` :
       `${community ? "This wallet" : "This dev wallet"} has no Morph liquidity for this coin yet. Deploy it first in the Morph app, then come back.`,
   };
