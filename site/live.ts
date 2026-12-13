@@ -131,7 +131,7 @@ async function swarm() {
       const was = last?.weightsBefore?.[a.id], d = was != null ? Math.round((a.weight - was) * 100) : 0;
       return `<div class="agent"><div class="ahead"><b>${esc(a.name)}</b><span class="pct">${Math.round(a.weight * 100)}%</span></div>
         <div class="bar"><i style="width:${Math.round(a.weight * 100)}%"></i></div><small>${esc(a.role)}</small>
-        <dl><dt>Band width</dt><dd>${a.halfWidth} bins each side</dd><dt>Fees this generation</dt><dd>${fmt(a.feesThisGen)} SOL</dd>
+        <dl>${a.id === "backstop" && r.backstopPool ? `<dt>Pool</dt><dd><a href="https://app.meteora.ag/dlmm/${esc(r.backstopPool)}" target="_blank" rel="noopener">own 2% fee pool</a></dd>` : ""}<dt>Band width</dt><dd>${a.halfWidth} bins each side</dd><dt>Fees this generation</dt><dd>${fmt(a.feesThisGen)} SOL</dd>
         <dt>Fees all time</dt><dd>${fmt(a.feesTotal)} SOL</dd><dt>Last evolution</dt><dd>${last ? (d > 0 ? "+" : "") + d + " pts" : "first generation"}</dd></dl></div>`;
     }).join("");
   } catch { /* keep the last report */ }
