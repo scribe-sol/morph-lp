@@ -43,17 +43,46 @@ export default handle(async (req) => {
   const qi = quoteMint === WSOL ? null : await conn.getParsedAccountInfo(pubkey(quoteMint, "quote"));
   const quoteDecimals = quoteMint === WSOL ? 9 : qi?.value?.data?.parsed?.info?.decimals ?? 9;
 
+  // A platform can restrict launch params with a curve rule (StonkFun does). Pick the first rule group a plain
+  // SPL-token launch (no transfer fee) can satisfy, and set supply / sell amount / fundraising / migration from it.
+  let ruled = {}, ruleInfo = null;
+  if (PLATFORMS[platform]) {
+    const rule = await raydium.launchpad.getRpcPlatformCurveRule({ platformId: pubkey(PLATFORMS[platform], "platform"), configId }).catch(() => undefined);
+    if (rule) {
+      const F = { 1: "migrateType", 2: "creatorFeeOn", 3: "supply", 4: "totalSellA", 5: "totalFundRaisingB", 6: "totalLockedAmount", 9: "tokenProgram", 10: "transferFee", 13: "sellRate", 17: "fundRate", 18: "time" };
+      ruleInfo = rule.groups.map((g) => g.constraints.map((c) => `${F[c.field] ?? c.field}${["=", ">=", "<=", "!="][c.op]}${c.value.toString()}`).join(" "));
+      for (const g of rule.groups) {
+        const want = {}; let ok = true;
+        const now = Math.floor(Date.now() / 1000);
+        for (const c of g.constraints) {
+          const v = BigInt(c.value.toString());
+          if (c.field === 9 && !(c.op === 0 ? v === 0n : c.op === 3 ? v !== 0n : true)) ok = false; // needs Token-2022
+          if (c.field === 10 && c.op === 0 && v !== 0n) ok = false; // needs a transfer fee
+          if (c.field === 18 && ((c.op === 1 && BigInt(now) < v) || (c.op === 2 && BigInt(now) > v))) ok = false;
+          if (c.op === 0 && [1, 2, 3, 4, 5, 6].includes(c.field)) want[F[c.field]] = v;
+          if (c.op === 1 && [3, 4, 5].includes(c.field) && want[F[c.field]] === undefined) want[F[c.field]] = v; // at least the minimum
+        }
+        if (!ok) continue;
+        ruled = want; break;
+      }
+    }
+  }
+
   const { transactions, extInfo } = await raydium.launchpad.createLaunchpad({
     programId: LAUNCHPAD_PROGRAM,
     mintA, decimals: 6, name: meta.name, symbol: meta.symbol, uri: meta.uri,
-    migrateType: "cpmm", // graduates into a Raydium CPMM pool, where creator fees exist
+    migrateType: ruled.migrateType === 0n ? "amm" : "cpmm", // graduates into a Raydium CPMM pool, where creator fees exist
+    ...(ruled.supply ? { supply: new BN(ruled.supply.toString()) } : {}),
+    ...(ruled.totalSellA ? { totalSellA: new BN(ruled.totalSellA.toString()) } : {}),
+    ...(ruled.totalFundRaisingB ? { totalFundRaisingB: new BN(ruled.totalFundRaisingB.toString()) } : {}),
+    ...(ruled.totalLockedAmount !== undefined ? { totalLockedAmount: new BN(ruled.totalLockedAmount.toString()) } : {}),
     configId, configInfo, mintBDecimals: quoteDecimals,
     slippage: new BN(100), // 1%
     // a first buy is only offered in SOL; coins quoted in a stock token launch without one
     buyAmount: new BN(quoteMint === WSOL ? Math.round(devBuy * 1e9) : 0),
     createOnly: devBuy <= 0 || quoteMint !== WSOL,
     ...(PLATFORMS[platform] ? { platformId: pubkey(PLATFORMS[platform], "platform") } : {}),
-    creatorFeeOn: CpmmCreatorFeeOn.OnlyTokenB, // creator fees paid in SOL
+    creatorFeeOn: ruled.creatorFeeOn === 1n ? CpmmCreatorFeeOn.BothToken : CpmmCreatorFeeOn.OnlyTokenB, // creator fees in the quote token
     txVersion: TxVersion.V0,
     feePayer: owner,
   });
@@ -65,7 +94,7 @@ export default handle(async (req) => {
       const r = await conn.simulateTransaction(t, { sigVerify: false, replaceRecentBlockhash: true });
       sims.push({ err: r.value.err, units: r.value.unitsConsumed, logs: (r.value.logs || []).slice(-8) });
     }
-    return { simulate: sims, mint: mintA.toBase58(), pool: extInfo?.address?.poolId?.toBase58?.(), platform, quote: quoteMint, configId: configId.toBase58() };
+    return { simulate: sims, mint: mintA.toBase58(), pool: extInfo?.address?.poolId?.toBase58?.(), platform, quote: quoteMint, configId: configId.toBase58(), rule: ruleInfo, used: Object.fromEntries(Object.entries(ruled).map(([k, v]) => [k, v.toString()])) };
   }
   return { txs, platform, quote: quoteMint, mint: mintA.toBase58(), pool: extInfo?.address?.poolId?.toBase58?.(), metadataUri: meta.uri };
 });
