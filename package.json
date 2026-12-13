@@ -27,7 +27,8 @@
     "@raydium-io/raydium-sdk-v2": "0.2.88-alpha",
     "@solana/web3.js": "1.99.0",
     "bn.js": "5.2.5",
-    "bs58": "4.0.1"
+    "bs58": "4.0.1",
+    "ethers": "^6.17.0"
   },
   "type": "module",
   "bin": {
