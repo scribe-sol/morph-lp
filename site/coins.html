@@ -27,6 +27,7 @@
 .coin .nm{font:500 18px/1.2 Geist,sans-serif}.coin .sub{color:var(--mute);font-size:13px}
 .coin dl{display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;margin:0}
 .coin dt{color:var(--mute);font-size:12px}.coin dd{margin:0;font:500 15px Geist,sans-serif;font-variant-numeric:tabular-nums}
+.score{margin:0 0 12px}.score .sh{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;color:var(--mute)}.score b{font:600 22px Geist,sans-serif;color:var(--acc)}.score small{font-size:12px;color:var(--mute);font-weight:400;margin-left:4px}.sbar{height:6px;border-radius:99px;background:var(--line);margin-top:6px;overflow:hidden}.sbar i{display:block;height:100%;background:var(--acc);border-radius:99px}
 .tag{margin-left:auto;font-size:12px;padding:3px 9px;border-radius:999px;background:#e9ddff;color:var(--acc)}
 .tag.warn{background:#f6dcd8;color:#b3261e}
 .cta{background:var(--card);border:1px dashed var(--acc);border-radius:14px;padding:18px;margin-bottom:40px}
@@ -42,7 +43,7 @@
     <h1>Coins on Morph</h1>
     <span class="dot"><i></i>LIVE</span>
   </div>
-  <p class="mute">Every coin whose dev wallet runs Morph liquidity, read straight from Solana. Tap a coin to watch its shape live.</p>
+  <p class="mute">Every coin whose dev wallet runs Morph liquidity, read straight from Solana. Tap a coin to watch its shape live. Each coin gets a <b>Morph Score</b> out of 100: in range, centred on price, depth, two-sided balance and width (hover the score for the breakdown).</p>
   <div class="totals">
     <div class="stat"><small>Coins on Morph</small><b id="t-n">—</b></div>
     <div class="stat"><small>Liquidity in Morph shapes</small><b id="t-liq">—</b></div>
