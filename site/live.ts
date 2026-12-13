@@ -129,7 +129,7 @@ async function swarm() {
     const last = r.history?.[r.history.length - 1];
     $("swarm").innerHTML = r.agents.map((a: any) => {
       const was = last?.weightsBefore?.[a.id], d = was != null ? Math.round((a.weight - was) * 100) : 0;
-      return `<div class="agent"><div class="top"><b>${esc(a.name)}</b><span class="pct">${Math.round(a.weight * 100)}%</span></div>
+      return `<div class="agent"><div class="ahead"><b>${esc(a.name)}</b><span class="pct">${Math.round(a.weight * 100)}%</span></div>
         <div class="bar"><i style="width:${Math.round(a.weight * 100)}%"></i></div><small>${esc(a.role)}</small>
         <dl><dt>Band width</dt><dd>${a.halfWidth} bins each side</dd><dt>Fees this generation</dt><dd>${fmt(a.feesThisGen)} SOL</dd>
         <dt>Fees all time</dt><dd>${fmt(a.feesTotal)} SOL</dd><dt>Last evolution</dt><dd>${last ? (d > 0 ? "+" : "") + d + " pts" : "first generation"}</dd></dl></div>`;

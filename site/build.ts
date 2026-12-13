@@ -4,7 +4,7 @@ import { buildSync } from "esbuild";
 import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
 const out = "site/dist";
 mkdirSync(out, { recursive: true });
-for (const name of ["app", "worker", "landing", "launch", "live", "coins"]) {
+for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm"]) {
   buildSync({ entryPoints: [`site/${name}.ts`], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${name}.js` });
 }
 for (const f of readdirSync("site")) if (/\.(html|css|png|jpg|webp|svg|txt)$/.test(f)) copyFileSync(`site/${f}`, `${out}/${f}`);
