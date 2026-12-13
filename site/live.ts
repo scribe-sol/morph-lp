@@ -119,6 +119,23 @@ async function history() {
   } catch { /* keep the last good log */ }
 }
 
+
+async function swarm() {
+  try {
+    const r = await j(`/api/swarm?pool=${poolAddr}&owner=${dev}`);
+    if (r.none || !r.agents) return;
+    const mins = Math.max(0, Math.round((r.nextEvolutionAt - Date.now()) / 60000));
+    $("swgen").textContent = `· generation ${r.generation} · next evolution in ${mins} min`;
+    const last = r.history?.[r.history.length - 1];
+    $("swarm").innerHTML = r.agents.map((a: any) => {
+      const was = last?.weightsBefore?.[a.id], d = was != null ? Math.round((a.weight - was) * 100) : 0;
+      return `<div class="agent"><div class="top"><b>${esc(a.name)}</b><span class="pct">${Math.round(a.weight * 100)}%</span></div>
+        <div class="bar"><i style="width:${Math.round(a.weight * 100)}%"></i></div><small>${esc(a.role)}</small>
+        <dl><dt>Band width</dt><dd>${a.halfWidth} bins each side</dd><dt>Fees this generation</dt><dd>${fmt(a.feesThisGen)} SOL</dd>
+        <dt>Fees all time</dt><dd>${fmt(a.feesTotal)} SOL</dd><dt>Last evolution</dt><dd>${last ? (d > 0 ? "+" : "") + d + " pts" : "first generation"}</dd></dl></div>`;
+    }).join("");
+  } catch { /* keep the last report */ }
+}
 setInterval(() => { $("s-upd").textContent = lastOk ? `${Math.round((Date.now() - lastOk) / 1000)}s ago` : "—"; }, 1000);
-setup().then(() => { tick(); history(); setInterval(tick, 15000); setInterval(history, 60000); addEventListener("resize", () => tick()); })
+setup().then(() => { tick(); history(); swarm(); setInterval(tick, 15000); setInterval(history, 60000); setInterval(swarm, 30000); addEventListener("resize", () => tick()); })
   .catch((e) => { $("sub").textContent = String(e?.message ?? e); $("live").className = "dot off"; });
