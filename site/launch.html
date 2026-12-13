@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Launch a coin · Morph</title>
-<meta name="description" content="Launch a coin on pump.fun from Morph, then give it an evolved Meteora liquidity shape once it trades.">
+<meta name="description" content="Launch a coin on pump.fun or Raydium LaunchLab from Morph, then give it an evolved Meteora liquidity shape once it trades.">
 <link rel="icon" href="/logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
@@ -27,6 +27,11 @@ textarea{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;bord
 #log div{padding:3px 0}
 .err{color:var(--bad)}
 .ok{color:var(--acc)}
+.venues{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.venues label{display:flex;gap:10px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--card);cursor:pointer;font-weight:500;margin:0}
+.venues input{accent-color:var(--acc);width:auto}
+.venues label:has(input:checked){border-color:var(--acc)}
+#venuenote{font-size:14px;color:var(--mute);margin-top:6px}
 </style>
 </head>
 <body>
@@ -37,9 +42,14 @@ textarea{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;bord
 
 <main class="wrap launch">
   <section>
-    <h1 style="font-size:clamp(28px,4vw,42px)">Launch a coin on pump.fun</h1>
+    <h1 style="font-size:clamp(28px,4vw,42px)">Launch a coin</h1>
     <p class="mute">Create the coin here and sign in your wallet. Once it trades, Morph can evolve a Meteora liquidity shape for it from its real trading.</p>
     <form class="form" id="f" autocomplete="off">
+      <div>
+        <label>Where to launch</label>
+        <div class="venues"><label><input type="radio" name="venue" value="pump" id="v-pump" checked> pump.fun</label><label><input type="radio" name="venue" value="launchlab" id="v-ll"> Raydium LaunchLab</label></div>
+        <div id="venuenote"></div>
+      </div>
       <div class="row2">
         <div><label for="name">Name</label><input id="name" type="text" maxlength="32" required placeholder="Morph Coin"></div>
         <div><label for="symbol">Ticker</label><input id="symbol" type="text" maxlength="10" required placeholder="MORPH"></div>
@@ -69,14 +79,14 @@ textarea{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;bord
         <li>Your image and details are stored on this site at a permanent link, which the coin points to.</li>
         <li>A new coin address is created in your browser, and the launch transaction is built.</li>
         <li>Your wallet shows the transaction. Nothing happens until you approve it. Creating a coin costs a small SOL fee, plus your first buy if you set one.</li>
-        <li>The coin trades on pump.fun's curve. When it has some trading history, open it in Morph to evolve a Meteora pool shape for it.</li>
+        <li>The coin trades on its launchpad's curve (pump.fun or LaunchLab). When it has some trading history, open it in Morph to evolve a Meteora pool shape for it.</li>
       </ol>
     </div>
     <div class="card" style="margin-top:14px">
       <h3>Good to know</h3>
       <ol class="steps">
-        <li>Launch transactions are built by PumpPortal, a third-party pump.fun API, which charges a small fee on the first buy.</li>
-        <li>Morph can't change pump.fun's own curve or its PumpSwap pool. It adds a Meteora pool next to them.</li>
+        <li>pump.fun launches are built by PumpPortal, a third-party pump.fun API, which charges a small fee on the first buy. LaunchLab launches are built with Raydium's own SDK; LaunchLab takes its usual platform and protocol fees.</li>
+        <li>Morph can't change a launchpad's own curve or the pool it graduates into. It adds a Meteora pool next to them.</li>
         <li>Coins can lose all their value. Only spend what you can afford to lose.</li>
       </ol>
     </div>

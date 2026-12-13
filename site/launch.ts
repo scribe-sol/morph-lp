@@ -1,11 +1,14 @@
 import { connectWallet } from "./wallet";
-// pump.fun launch flow: metadata + unsigned tx from our server, signatures from the mint key and the user's wallet.
+// Launch flow (pump.fun or Raydium LaunchLab): metadata + unsigned tx(s) from our server,
+// signatures from the new mint key and the user's wallet.
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)! as any;
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const log = (html: string, cls = "") => { $("log").insertAdjacentHTML("beforeend", `<div class="${cls}">${html}</div>`); };
 let wallet: any = null;
 let imageData = "";
+const venue = () => (document.querySelector('input[name="venue"]:checked') as any)?.value === "launchlab" ? "launchlab" : "pump";
+const VENUE = { pump: { label: "pump.fun", api: "/api/pump-create", page: (m: string) => `https://pump.fun/coin/${m}` }, launchlab: { label: "Raydium LaunchLab", api: "/api/launchlab-create", page: (m: string) => `https://raydium.io/launchpad/token/?mint=${m}` } } as const;
 
 async function connect() {
   const c = await connectWallet();
@@ -26,13 +29,14 @@ async function launch(e: Event) {
   if (!imageData) return log("Choose an image for the coin.", "err");
   if (!wallet && !(await connect())) return;
   const devBuy = Number($("devbuy").value) || 0;
-  const ok = confirm(`Launch ${name} ($${symbol.toUpperCase()}) on pump.fun${devBuy > 0 ? ` with a first buy of ${devBuy} SOL` : ""}? Your wallet will ask you to approve it.`);
+  const v = VENUE[venue()];
+  const ok = confirm(`Launch ${name} ($${symbol.toUpperCase()}) on ${v.label}${devBuy > 0 ? ` with a first buy of ${devBuy} SOL` : ""}? Your wallet will ask you to approve it.`);
   if (!ok) return;
   const btn = $("go"); btn.disabled = true;
   try {
     const mintKp = solanaWeb3.Keypair.generate();
     log("Saving the image and details…");
-    const r = await fetch("/api/pump-create", {
+    const r = await fetch(v.api, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({
         publicKey: wallet.publicKey.toString(), mint: mintKp.publicKey.toBase58(),
@@ -42,18 +46,27 @@ async function launch(e: Event) {
     });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || "could not build the launch");
-    const tx = solanaWeb3.VersionedTransaction.deserialize(b64ToBytes(j.tx));
-    tx.sign([mintKp]);
+    const txs = (j.txs || [j.tx]).map((t: string) => solanaWeb3.VersionedTransaction.deserialize(b64ToBytes(t)));
+    const mk = mintKp.publicKey.toBase58();
+    for (const tx of txs) {
+      const keys = tx.message.staticAccountKeys.slice(0, tx.message.header.numRequiredSignatures).map((k: any) => k.toBase58());
+      if (keys.includes(mk)) tx.sign([mintKp]);
+    }
     log("Waiting for your wallet…");
-    const signed = await wallet.signTransaction(tx);
+    const signed = txs.length > 1 && wallet.signAllTransactions ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])].concat(txs.length > 1 ? await Promise.all(txs.slice(1).map((t: any) => wallet.signTransaction(t))) : []);
     log("Sending…");
-    const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [bytesToB64(signed.serialize())] }) });
-    const sent = await s.json();
-    if (!s.ok) throw new Error(sent.error || "send failed");
-    const res = sent.results[0];
-    if (!res.ok) throw new Error(typeof res.err === "string" ? res.err : JSON.stringify(res.err));
+    let lastSig = "";
+    for (const st of signed) {
+      const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [bytesToB64(st.serialize())] }) });
+      const sent = await s.json();
+      if (!s.ok) throw new Error(sent.error || "send failed");
+      const res = sent.results[0];
+      if (!res.ok) throw new Error(typeof res.err === "string" ? res.err : JSON.stringify(res.err));
+      lastSig = res.sig;
+      if (signed.length > 1) await new Promise((ok) => setTimeout(ok, 1500));
+    }
     const mint = esc(j.mint);
-    log(`Launched. <a href="https://pump.fun/coin/${mint}" target="_blank" rel="noopener">See it on pump.fun</a> · <a href="https://solscan.io/tx/${esc(res.sig)}" target="_blank" rel="noopener">transaction</a>`, "ok");
+    log(`Launched. <a href="${v.page(mint)}" target="_blank" rel="noopener">See it on ${v.label}</a> · <a href="https://solscan.io/tx/${esc(lastSig)}" target="_blank" rel="noopener">transaction</a>`, "ok");
     log(`Coin address: <code>${mint}</code>. Once it has some trading history, <a href="/app?pool=${mint}">open it in Morph</a> to evolve a Meteora pool shape for it.`);
   } catch (err: any) {
     log(esc(err?.message ?? err), "err");
@@ -63,6 +76,10 @@ async function launch(e: Event) {
 {
   $("wallet").addEventListener("click", connect);
   $("f").addEventListener("submit", launch);
+  const sync = () => { const v = VENUE[venue()]; $("go").textContent = `Launch on ${v.label}`; $("venuenote").textContent = venue() === "launchlab" ? "Built with Raydium's own SDK. The coin trades on a SOL curve, then graduates into a Raydium pool with creator fees paid in SOL." : "Built through PumpPortal. The coin trades on pump.fun's curve, then moves to PumpSwap."; };
+  document.querySelectorAll('input[name="venue"]').forEach((el) => el.addEventListener("change", sync));
+  const q = new URLSearchParams(location.search).get("venue"); if (q === "launchlab") ($("v-ll") as any).checked = true;
+  sync();
   $("img").addEventListener("change", () => {
     const f: File | undefined = $("img").files[0];
     if (!f) return;
