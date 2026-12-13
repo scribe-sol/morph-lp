@@ -10,7 +10,7 @@ const q = new URLSearchParams(location.search);
 const COIN = (q.get("coin") || "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe").replace(/[^1-9A-HJ-NP-Za-km-z]/g, "");
 
 type Leg = { pool: string; min: number; max: number; x: number; y: number };
-type Ev = { time: number; sig: string; active: number; remorph: boolean; creatorFees: number; legs: Leg[] };
+type Ev = { time: number; sig: string; active: number; remorph: boolean; reshaped?: string[]; creatorFees: number; legs: Leg[] };
 
 let mainPool = q.get("pool") || "", bpPool = "", dev = "", sym = "coin", decX = 6, decY = 9, binStep = 100;
 let events: Ev[] = [], cur = -1, anim = 0, playing = false;
@@ -59,11 +59,12 @@ function totals(e: Ev) {
   return { sol, coin, bpSol, bpCoin, lo, hi };
 }
 
+const kind = (e: Ev) => (e.reshaped && e.reshaped.length === 1 && e.reshaped[0] === bpPool ? "Backstop moved" : e.reshaped?.includes(bpPool) && !e.remorph ? "Backstop pool opened" : e.remorph ? "Re-morph" : "Deploy");
 function renderList() {
   $("list").innerHTML = events.map((e, i) => {
     const t = totals(e), d = new Date(e.time * 1000);
     return `<button class="ev${i === cur ? " on" : ""}" data-i="${i}"><b>${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</b>
-      <span>${e.remorph ? "Re-morph" : "Deploy"} · ${fmt(t.sol)} SOL${e.creatorFees > 0.0005 ? ` · +${fmt(e.creatorFees)} SOL fees` : ""}</span></button>`;
+      <span>${kind(e)} · ${fmt(t.sol)} SOL${e.creatorFees > 0.0005 ? ` · +${fmt(e.creatorFees)} SOL fees` : ""}</span></button>`;
   }).reverse().join("");
   $("list").querySelectorAll<HTMLButtonElement>(".ev").forEach((b) => b.addEventListener("click", () => { playing = false; show(Number(b.dataset.i), true); }));
 }
