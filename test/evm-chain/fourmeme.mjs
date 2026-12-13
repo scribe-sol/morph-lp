@@ -1,0 +1,22 @@
+// Adds a "graduated Four.meme" style coin to the running test chain: it only trades in a v2 pair (full range).
+import { createRequire } from "node:module"; import { readFileSync, writeFileSync } from "node:fs";
+const require = createRequire(import.meta.url); const { ethers } = require("ethers");
+const C = JSON.parse(readFileSync("./chain.json"));
+const provider = new ethers.JsonRpcProvider(C.rpc, undefined, { staticNetwork: true });
+const hd = ethers.HDNodeWallet.fromPhrase("test test test test test test test test test test test junk", undefined, "m/44'/60'/0'/0");
+const d = new ethers.NonceManager(new ethers.Wallet(hd.deriveChild(0).privateKey, provider));
+const F = require("@uniswap/v2-core/build/UniswapV2Factory.json"), P = require("@uniswap/v2-core/build/UniswapV2Pair.json"), E = require("@uniswap/v2-periphery/build/ERC20.json");
+const dep = async (a, ...x) => { const c = await new ethers.ContractFactory(a.abi, a.bytecode, d).deploy(...x); await c.waitForDeployment(); return c; };
+const coin2 = await dep(E, ethers.parseUnits("1000000000", 18));
+const f = await dep(F, await d.getAddress());
+await (await f.createPair(await coin2.getAddress(), C.weth, { gasLimit: 6_000_000 })).wait();
+const pair = await f.getPair(await coin2.getAddress(), C.weth);
+const weth = new ethers.Contract(C.weth, ["function deposit() payable", "function transfer(address,uint256) returns (bool)"], d);
+await (await weth.deposit({ value: ethers.parseEther("50") })).wait();
+await (await weth.transfer(pair, ethers.parseEther("50"))).wait();
+await (await coin2.transfer(pair, ethers.parseUnits("50000000", 18))).wait();
+await (await new ethers.Contract(pair, P.abi, d).mint(await d.getAddress(), { gasLimit: 1_000_000 })).wait();
+await (await coin2.transfer(C.keeper, ethers.parseUnits("20000000", 18))).wait();
+const out = { ...C, coin2: await coin2.getAddress(), v2Factory: await f.getAddress(), pair2: pair };
+writeFileSync("./chain.json", JSON.stringify(out, null, 2));
+console.log("four.meme-style coin", out.coin2, "v2 pair", pair, "price 1e-6 ETH");
