@@ -42,11 +42,23 @@ export default handleCached(30, async (req) => {
   const pools = (q.get("pools") || "").split(",").filter(Boolean).slice(0, 4);
   if (!B58.test(owner) || !pools.length || !pools.every((p) => B58.test(p))) throw new HttpError(400, "bad owner or pools");
   const conn = await connection();
-  const sigs = (await conn.getSignaturesForAddress(pubkey(owner, "wallet"), { limit: 100 })).filter((s) => !s.err);
+  // all=1: the whole history (paged back up to 4000 transactions), kept in one index per owner
+  const all = q.get("all") === "1";
+  let sigs = [];
+  if (all) {
+    let before;
+    for (let page = 0; page < 4; page++) {
+      const got = await conn.getSignaturesForAddress(pubkey(owner, "wallet"), { limit: 1000, before });
+      sigs.push(...got); if (got.length < 1000) break; before = got[got.length - 1].signature;
+    }
+  } else sigs = await conn.getSignaturesForAddress(pubkey(owner, "wallet"), { limit: 100 });
+  sigs = sigs.filter((s) => !s.err);
   // transactions never change: each is decoded once and cached
   const store = getStore({ name: "replay-cache-v2" });
   const seen = new Map();
-  await Promise.all(sigs.map(async (s) => { const v = await store.get(s.signature, { type: "json" }).catch(() => null); if (v) seen.set(s.signature, v); }));
+  const idxKey = `idx-${owner}`;
+  if (all) { const idx = await store.get(idxKey, { type: "json" }).catch(() => null); for (const [k, v] of Object.entries(idx || {})) seen.set(k, v); }
+  else await Promise.all(sigs.map(async (s) => { const v = await store.get(s.signature, { type: "json" }).catch(() => null); if (v) seen.set(s.signature, v); }));
   const need = sigs.filter((s) => !seen.has(s.signature));
   const rpcOne = async (sig) => {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -59,16 +71,19 @@ export default handleCached(30, async (req) => {
     return null;
   };
   const started = Date.now();
-  for (let i = 0; i < need.length && Date.now() - started < 7000; i += 4) {
-    const chunk = need.slice(i, i + 4);
+  const per = all ? 8 : 4;
+  for (let i = 0; i < need.length && Date.now() - started < 7000; i += per) {
+    const chunk = need.slice(i, i + per);
     const got = await Promise.all(chunk.map((s) => rpcOne(s.signature)));
     await Promise.all(chunk.map(async (s, k) => {
       if (!got[k]) return;
       const v = decode(got[k], owner);
+      if (!v.opens.length && !v.removes) delete v.keys; // nothing to tell pools apart by
       seen.set(s.signature, v);
-      await store.setJSON(s.signature, v).catch(() => {});
+      if (!all) await store.setJSON(s.signature, v).catch(() => {});
     }));
   }
+  if (all && need.length) await store.setJSON(idxKey, (() => { const want = new Set(sigs.map((x) => x.signature)); return Object.fromEntries([...seen].filter(([k]) => want.has(k))); })()).catch(() => {});
   // Split into re-morphs: a new one starts after a 45-second gap.
   // Each event shows the full picture: the pools it reshaped plus the
   // latest shape of the other pools (e.g. the Backstop's pool), so every frame is the whole liquidity.
@@ -100,7 +115,7 @@ export default handleCached(30, async (req) => {
     g.push(r);
   }
   flush();
-  return { events: events.slice(-25), complete: need.every((s) => seen.has(s.signature)) };
+  return { events: all ? events : events.slice(-25), total: sigs.length, decoded: sigs.filter((x) => seen.has(x.signature)).length, complete: need.every((s) => seen.has(s.signature)) };
 });
 
 export const config = { path: "/api/replay" };
