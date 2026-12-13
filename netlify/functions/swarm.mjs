@@ -17,7 +17,7 @@ export default handle(async (req) => {
   }
   if (req.method !== "POST") throw new HttpError(405, "GET or POST");
   const b = await req.json().catch(() => null);
-  if (!b || typeof b.report !== "string" || typeof b.sig !== "string" || b.report.length > 20000) throw new HttpError(400, "report and sig required");
+  if (!b || typeof b.report !== "string" || typeof b.sig !== "string" || b.report.length > 60000) throw new HttpError(400, "report and sig required");
   let r; try { r = JSON.parse(b.report); } catch { throw new HttpError(400, "bad report"); }
   if (!B58.test(r.pool || "") || !B58.test(r.owner || "")) throw new HttpError(400, "bad pool or owner");
   const ok = (() => { try { return ed25519.verify(bs58.decode(b.sig), new TextEncoder().encode(b.report), bs58.decode(r.owner)); } catch { return false; } })();
