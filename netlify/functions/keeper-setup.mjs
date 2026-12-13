@@ -1,4 +1,5 @@
-// GET /api/keeper-setup?mint=<coin>[&pool=<pool>]
+// GET /api/keeper-setup?mint=<coin>[&pool=<pool>][&owner=<wallet>]
+// owner: set up a keeper for any wallet's own Morph liquidity in the coin's pool (community LPs), not just the dev's.
 // Everything the one-click keeper download needs for a coin: its dev wallet, and the dev's Morph (Meteora DLMM)
 // pool for it — the coin/SOL pool where the dev wallet holds positions. Read-only; no keys involved.
 import { PublicKey } from "@solana/web3.js";
@@ -13,12 +14,15 @@ export default handleCached(30, async (req) => {
   const u = new URL(req.url);
   const mint = pubkey(u.searchParams.get("mint"), "coin address");
   const conn = await connection();
-  const { creator, source } = await creatorOf(conn, mint);
-  if (!creator) throw new HttpError(404, "Couldn't find who launched this coin, so the keeper can't be set up for it.");
-  const dev = new PublicKey(creator);
+  const { creator, source } = await creatorOf(conn, mint).catch(() => ({}));
+  const ownerQ = u.searchParams.get("owner");
+  const owner = ownerQ ? pubkey(ownerQ, "wallet") : null;
+  if (!creator && !owner) throw new HttpError(404, "Couldn't find who launched this coin, so the keeper can't be set up for it.");
+  const dev = owner || new PublicKey(creator);
+  const community = !!owner && owner.toBase58() !== creator;
 
   // candidate pools: ones registered with Morph for this coin, plus any coin/SOL DLMM pool the dev holds positions in
-  const cands = new Set((await listCoins().catch(() => [])).filter((c) => c.mint === mint.toBase58() && c.owner === creator).map((c) => c.pool));
+  const cands = new Set((await listCoins().catch(() => [])).filter((c) => c.mint === mint.toBase58() && (c.owner === creator || community)).map((c) => c.pool));
   if (mint.toBase58() === "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe") cands.add("9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG");
   const all = await DLMM.getAllLbPairPositionsByUser(conn, dev).catch(() => new Map());
   for (const [pair, info] of all) if (info.tokenX.publicKey.toBase58() === mint.toBase58()) cands.add(pair);
@@ -38,11 +42,13 @@ export default handleCached(30, async (req) => {
   const want = u.searchParams.get("pool");
   const main = want ? pools.find((p) => p.pool === want) : pools[0];
   return {
-    mint: mint.toBase58(), devWallet: creator, devSource: source,
+    mint: mint.toBase58(), devWallet: creator || null, devSource: source, wallet: dev.toBase58(), community,
     pool: main?.pool || null, pools,
     ready: !!main,
-    next: main ? "Download the keeper, paste the dev wallet's key into dev-key.txt on your own PC, and start it." :
-      "This dev wallet has no Morph liquidity for this coin yet. Deploy it first in the Morph app, then come back.",
+    // community keepers send this wallet 5% of their LP fees (the Morph treasury, which adds liquidity to the main pool)
+    treasury: community ? (process.env.MORPH_TREASURY || null) : null,
+    next: main ? `Download the keeper, paste ${community ? "your wallet's" : "the dev wallet's"} key into dev-key.txt on your own PC, and start it.` :
+      `${community ? "This wallet" : "This dev wallet"} has no Morph liquidity for this coin yet. Deploy it first in the Morph app, then come back.`,
   };
 });
 

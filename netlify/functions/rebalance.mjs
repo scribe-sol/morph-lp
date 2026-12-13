@@ -1,5 +1,7 @@
 // POST /api/rebalance { pool, owner, legs:[{fromOffset,toOffset,xValueShare,yValueShare}], positions?:string[], slippagePct?, addCoin?, claimCreatorFees?,
-//   centerBinId?, holdBack?, noScale? }  centerBinId centres the shape on that bin; holdBack (0–0.5) leaves that share in the wallet;
+//   centerBinId?, holdBack?, noScale?, feeKeep? }
+//   feeKeep (0–1) leaves that share of the claimed LP fees in the wallet instead of putting it back into the shape.
+//   centerBinId centres the shape on that bin; holdBack (0–0.5) leaves that share in the wallet;
 //   noScale skips the volatility widening (used for a satellite pool that follows the main pool).
 // → every transaction for one rebalance (withdraw → swap → reopen), in send order, for the wallet to sign.
 import { connection, handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
@@ -54,14 +56,14 @@ export default handle(async (req) => {
   let r;
   const centerBinId = Number.isInteger(b.centerBinId) ? b.centerBinId : null;
   const holdBack = Math.min(0.5, Math.max(0, Number(b.holdBack) || 0));
-  try { r = await buildRebalance({ conn, dlmm, owner, legs, only, slippagePct, preTxs, centerBinId, holdBack, noScale: !!b.noScale,
+  try { r = await buildRebalance({ conn, dlmm, owner, legs, only, slippagePct, preTxs, centerBinId, holdBack, noScale: !!b.noScale, feeKeep: Math.min(1, Math.max(0, Number(b.feeKeep) || 0)),
     addX: (coinIsX ? addCoin : 0) + (coinIsX ? 0 : solAdd), addY: (coinIsX ? 0 : addCoin) + (coinIsX ? solAdd : 0) }); }
   catch (e) { throw new HttpError(400, e?.message ?? String(e)); }
   await registerCoin({ pool: dlmm.pubkey.toBase58(), owner: owner.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
   return {
     txs: r.txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),
     kinds: r.kinds, activeBinId: r.activeBinId, price: r.price, before: r.before, swap: r.swap, opened: r.opened,
-    volatility: r.volatility, heldBack: r.heldBack, compounded: r.compounded, added: r.added, creatorFees,
+    volatility: r.volatility, heldBack: r.heldBack, compounded: r.compounded, keptFees: r.keptFees, added: r.added, creatorFees,
   };
 });
 
