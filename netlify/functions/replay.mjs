@@ -96,7 +96,7 @@ export default handleCached(30, async (req) => {
   const touches = (r) => pools.filter((p) => r.keys?.includes(p));
   for (const r of asc) {
     const gap = g.length && r.time - g[g.length - 1].time > 120;
-    const again = g.length && r.removes && touches(r).some((p) => g.some((x) => (x.opens || []).some((o) => o.pool === p)));
+    const again = g.length && r.removes && !(r.opens || []).length && touches(r).some((p) => g.some((x) => (x.opens || []).some((o) => o.pool === p)));
     if (gap || again) flush();
     g.push(r);
   }
