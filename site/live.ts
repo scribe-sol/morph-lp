@@ -134,7 +134,20 @@ async function swarm() {
         <dl>${a.id === "backstop" && r.backstopPool ? `<dt>Pool</dt><dd><a href="https://app.meteora.ag/dlmm/${esc(r.backstopPool)}" target="_blank" rel="noopener">own 2% fee pool</a></dd>` : ""}<dt>Band width</dt><dd>${a.halfWidth} bins each side</dd><dt>Fees this generation</dt><dd>${fmt(a.feesThisGen)} SOL</dd>
         <dt>Fees all time</dt><dd>${fmt(a.feesTotal)} SOL</dd><dt>Last evolution</dt><dd>${last ? (d > 0 ? "+" : "") + d + " pts" : "first generation"}</dd></dl></div>`;
     }).join("");
+    memory(r.memory);
   } catch { /* keep the last report */ }
+}
+function memory(m: any) {
+  if (!m) return;
+  const t = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const pc = (x: number) => (x * 100).toFixed(2) + "%";
+  $("memsum").textContent = `· ${m.remembered} shape${m.remembered === 1 ? "" : "s"} remembered`;
+  const cur = m.current ? `<div class="stat"><small>Live shape (since ${t(m.current.at)})</small><b>${fmt(m.current.fees)} SOL</b><small>Scalper ${m.current.widths?.scalper} · price in band ${m.current.inRangePct ?? "—"}%</small></div>` : "";
+  const best = m.best ? `<div class="stat"><small>Best shape so far</small><b>${pc(m.best.score)}/hr</b><small>Scalper ${m.best.widths?.scalper}, Flank ${m.best.widths?.flank} · ${t(m.best.at)}</small></div>` : "";
+  const stats = `<div class="stats">${cur}<div class="stat"><small>Avg earned per SOL per hour</small><b>${pc(m.avgScore || 0)}</b><small>last 10: ${pc(m.recentScore || 0)}</small></div>${best}<div class="stat"><small>Price escaped within 8 min</small><b>${m.escapedFastPct}%</b><small>of shapes</small></div></div>`;
+  const lessons = (m.lessons || []).length ? `<ul class="mem-l">${m.lessons.slice().reverse().map((l: any) => `<li><span class="mute">${t(l.at)}</span> ${esc(l.text)}</li>`).join("")}</ul>` : "";
+  const rows = (m.recent || []).slice().reverse().map((x: any) => `<tr><td>${t(x.at)}</td><td>${x.minutes} min</td><td>${x.scalper} / ${x.flank}</td><td>${fmt(x.fees)} SOL</td><td>${pc(x.score)}/hr</td><td>${x.inRangePct}%</td><td>${esc(x.ended)}</td></tr>`).join("");
+  $("memory").innerHTML = stats + lessons + (rows ? `<table class="pos"><thead><tr><th>Shape</th><th>Lived</th><th>Scalper / Flank width</th><th>Fees</th><th>Per SOL/hr</th><th>In band</th><th>Ended by</th></tr></thead><tbody>${rows}</tbody></table>` : "");
 }
 setInterval(() => { $("s-upd").textContent = lastOk ? `${Math.round((Date.now() - lastOk) / 1000)}s ago` : "—"; }, 1000);
 setup().then(() => { tick(); history(); swarm(); setInterval(tick, 15000); setInterval(history, 60000); setInterval(swarm, 30000); addEventListener("resize", () => tick()); })

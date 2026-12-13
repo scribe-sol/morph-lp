@@ -31,6 +31,7 @@ table.pos th,table.pos td{text-align:left;padding:9px 8px;border-bottom:1px soli
 table.pos th{color:var(--mute);font-weight:500}
 .links{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14px;margin:14px 0 40px}
 .mono{font-family:ui-monospace,Menlo,monospace;font-size:13px;word-break:break-all}
+.mem-l{margin:8px 0 14px;padding-left:18px}.mem-l li{margin:4px 0}
 .swarm{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:10px 0}
 .agent{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
 .agent .ahead{display:flex;justify-content:space-between;align-items:baseline}
@@ -69,6 +70,9 @@ table.pos th{color:var(--mute);font-weight:500}
   <h3 style="margin-top:28px">The Swarm <span class="mute" id="swgen" style="font-weight:400;font-size:15px"></span></h3>
   <p class="mute" style="margin:-4px 0 10px">The liquidity is split between agents that compete on real fees. Each generation, capital moves to the agents that earned the most per SOL and the weakest one mutates its width. Same pool, same wallet: they never trade against each other.</p>
   <div class="swarm" id="swarm"><p class="mute">Waiting for the keeper's first swarm report…</p></div>
+  <h3 style="margin-top:28px">Memory <span class="mute" id="memsum" style="font-weight:400;font-size:15px"></span></h3>
+  <p class="mute" style="margin:-4px 0 10px">Every shape the keeper puts in the pool is remembered with how it did: fees per SOL per hour, how long price stayed in the Scalper's band, and why it ended. When the Swarm mutates, it picks the width remembered shapes earned most at. If price keeps escaping fast the Scalper widens; if it stays calm it tightens.</p>
+  <div id="memory"><p class="mute">Learning from the first shapes…</p></div>
   <h3 style="margin-top:28px">Positions</h3>
   <table class="pos"><thead><tr><th>Range (bins from price)</th><th>Holds</th><th>Fees</th><th>Position</th></tr></thead><tbody id="ptable"><tr><td colspan="4" class="mute">Loading…</td></tr></tbody></table>
   <h3 style="margin-top:28px">Re-morph log</h3>
