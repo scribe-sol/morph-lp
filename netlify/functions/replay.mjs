@@ -69,8 +69,8 @@ export default handleCached(30, async (req) => {
       await store.setJSON(s.signature, v).catch(() => {});
     }));
   }
-  // Split into re-morphs: a new one starts after a 2-minute gap, or when a pool that already got its new
-  // shape in this group is pulled again. Each event shows the full picture: the pools it reshaped plus the
+  // Split into re-morphs: a new one starts after a 45-second gap.
+  // Each event shows the full picture: the pools it reshaped plus the
   // latest shape of the other pools (e.g. the Backstop's pool), so every frame is the whole liquidity.
   const asc = sigs.map((s) => ({ sig: s.signature, ...(seen.get(s.signature) || {}) })).filter((r) => r.time).sort((a, b) => a.time - b.time);
   const events = [], latest = {}; let g = [], lastActive = null;
@@ -95,9 +95,8 @@ export default handleCached(30, async (req) => {
   };
   const touches = (r) => pools.filter((p) => r.keys?.includes(p));
   for (const r of asc) {
-    const gap = g.length && r.time - g[g.length - 1].time > 120;
-    const again = g.length && r.removes && !(r.opens || []).length && touches(r).some((p) => g.some((x) => (x.opens || []).some((o) => o.pool === p)));
-    if (gap || again) flush();
+    // one re-morph's transactions land within seconds of each other; re-morphs are minutes apart
+    if (g.length && r.time - g[g.length - 1].time > 45) flush();
     g.push(r);
   }
   flush();
