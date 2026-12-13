@@ -10,7 +10,8 @@ export const CHAINS = {
     id: 56, name: "BNB Chain", native: "BNB", explorer: "https://bscscan.com",
     rpcs: [process.env.BSC_RPC_URL, "https://bsc-dataseed.bnbchain.org", "https://bsc-dataseed1.defibit.io"].filter(Boolean),
     dexes: {
-      pancake: { name: "PancakeSwap v3", npm: "0x46A15B0b27311cedF172AB29E4f4766fbE7F4364", fees: [100, 500, 2500, 10000] },
+      // v2Factory: where Four.meme coins land after graduating (full-range PancakeSwap v2 pairs); Morph opens a v3 pool next to it
+      pancake: { name: "PancakeSwap v3", npm: "0x46A15B0b27311cedF172AB29E4f4766fbE7F4364", fees: [100, 500, 2500, 10000], v2Factory: "0xcA143Ce32Fe78f1f7019d7d551a6402fC5350c73" },
       uniswap: { name: "Uniswap v3", npm: "0x7b8A01B39D58278b5DE7e48c8449c9f4F5170613", fees: [100, 500, 3000, 10000] },
     },
   },
@@ -171,6 +172,26 @@ export function rangeOf(seg, pool, coinIs0) {
   return { tickLower: lo, tickUpper: hi, coinSide, uses0: coinSide === coinIs0 };
 }
 
+/** The coin's v2 pair price (native per coin), if the DEX has a v2 factory and the pair exists. */
+export async function v2Price(chain, dex, coin, weth) {
+  if (!dex.v2Factory) return null;
+  const pair = asAddr(words(await call(chain, dex.v2Factory, enc("getPair(address,address)", coin, weth)))[0]);
+  if (/^0x0+$/.test(pair)) return null;
+  const [r, t0] = await Promise.all([call(chain, pair, enc("getReserves()")), call(chain, pair, enc("token0()"))]);
+  const [r0, r1] = words(r), coinIs0 = asAddr(words(t0)[0]).toLowerCase() === coin.toLowerCase();
+  const [cT, nT] = await Promise.all([token(chain, coin), token(chain, weth)]);
+  const rc = Number(coinIs0 ? r0 : r1) / 10 ** cT.decimals, rn = Number(coinIs0 ? r1 : r0) / 10 ** nT.decimals;
+  return rc > 0 ? { pair, price: rn / rc, reserveCoin: rc, reserveNative: rn } : null;
+}
+
+/** sqrtPriceX96 for a pool of (coin, weth) at `price` native per coin. */
+export function sqrtX96For(price, coinIs0, decCoin, decNative) {
+  const raw = coinIs0 ? price * 10 ** (decNative - decCoin) : (1 / price) * 10 ** (decCoin - decNative); // token1 per token0, raw units
+  const s = Math.sqrt(raw) * 2 ** 96;
+  if (!isFinite(s) || s <= 0) throw new HttpError(400, "price out of range");
+  return BigInt(Math.floor(s));
+}
+
 export const deadline = () => Math.floor(Date.now() / 1000) + 20 * 60;
 const MAXU128 = (1n << 128n) - 1n;
 export const SIG = {
@@ -181,5 +202,6 @@ export const SIG = {
   refund: "refundETH()",
   unwrap: "unwrapWETH9(uint256,address)",
   sweep: "sweepToken(address,uint256,address)",
+  create: "createAndInitializePoolIfNecessary(address,address,uint24,uint160)",
 };
 export { MAXU128 };
