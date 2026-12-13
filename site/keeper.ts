@@ -18,7 +18,7 @@ if errorlevel 1 (\r
   pause\r
   exit /b\r
 )\r
-node --no-deprecation morph-keeper.mjs\r
+node --no-deprecation PROGRAM\r
 echo.\r
 echo Morph Keeper stopped.\r
 pause\r
@@ -26,8 +26,9 @@ pause\r
 const SH = `#!/bin/sh
 cd "$(dirname "$0")"
 command -v node >/dev/null 2>&1 || { echo "Morph Keeper needs Node.js 20 or newer: https://nodejs.org"; exit 1; }
-node --no-deprecation morph-keeper.mjs
+node --no-deprecation PROGRAM
 `;
+const run = (t: string, prog: string) => t.replace("PROGRAM", prog);
 const readmeLP = (sym: string, wallet: string, split: any) => `MORPH KEEPER (community LP) - re-morphs YOUR ${sym} Morph liquidity 24/7 from your own computer
 
 SETUP (one time)
@@ -58,6 +59,41 @@ SAFETY
 - Max 24 re-morphs per day (change in settings.json).
 - Anyone with dev-key.txt controls your wallet. Never share it, upload it, or send it to anyone.
 `;
+const NET: Record<string, { name: string; dex: string; dexName: string; native: string }> = {
+  robinhood: { name: "Robinhood Chain", dex: "uniswap", dexName: "Uniswap v3", native: "ETH" },
+  bsc: { name: "BNB Chain", dex: "pancake", dexName: "PancakeSwap v3", native: "BNB" },
+};
+const readmeEVM = (sym: string, net: string, wallet: string, create: boolean) => { const n = NET[net]; return `MORPH EVM KEEPER - keeps your ${sym} Morph liquidity evolving 24/7 on ${n.name} (${n.dexName}), from your own computer
+
+SETUP (one time)
+1. In your wallet app (MetaMask, Rabby...), open the wallet ${wallet.slice(0, 6)}...${wallet.slice(-4)} and export its private key.
+2. Open evm-key.txt in this folder, replace the line with the key, save, close.
+3. Keep some ${n.native} in that wallet for gas (the keeper leaves "gasReserve" untouched), plus the budget in settings.json.
+4. Windows: double-click "Start Morph Keeper". (The first time it may install Node.js; then run it again.)
+   Mac/Linux: run ./start-morph-keeper.sh in a terminal (needs Node.js 20+).
+
+WHAT IT DOES
+- First run: puts your budget ("budget" in settings.json) into the coin's ${n.dexName} pool as the Swarm's shape:
+  your ${n.native} in ranges below price, your coins in ranges above. Each agent (Scalper, Flank, Backstop) gets its share.
+- Every minute it checks the pool. When price drifts 60% of the way to the shape's edge, or the Swarm evolves,
+  it pulls the positions (collecting the fees) and rebuilds the shape around the new price.
+- Every hour the Swarm evolves from the fees each agent earned, and Jarvis retires agents and lineages that keep failing.
+${create ? `- This coin has no ${n.dexName} pool yet, only a v2 pair (like a graduated Four.meme coin). "createPool" is on, so the
+  keeper opens a 1% v3 pool at the v2 price, after checking the v2 price holds steady.
+` : ""}- It never adds liquidity while the v3 price is more than 2% off the coin's v2 price ("maxV2Deviation").
+- After a big pump the rebuilt shape may hold only ${n.native} (below price): it buys back on dips. Swapping back to coin
+  is not in this version.
+- Everything it does is written to keeper-log.txt. To stop: close the window.
+
+SAFETY
+- Your private key never leaves this computer. Morph builds the transactions; this program checks every one and signs here.
+- It only signs: approving the coin to the ${n.dexName} position manager (for at most what the shape needs), and calls to
+  that position manager that mint positions to YOUR wallet, remove YOUR positions, and pay everything back to YOU.
+  The position manager's address is built into the keeper; the site cannot change it.
+- Max 24 re-morphs per day (change in settings.json).
+- LP can lose money compared with just holding when price moves a lot. Not financial advice.
+- Anyone with evm-key.txt controls your wallet. Never share it, upload it, or send it to anyone.
+`; };
 const readme = (sym: string, dev: string) => `MORPH KEEPER - re-morphs your ${sym} Morph liquidity 24/7 from your own computer
 
 SETUP (one time)
@@ -111,9 +147,60 @@ function zip(files: { name: string; data: Uint8Array }[]): Blob {
 
 let setup: any = null;
 
+const isEVM = () => $("net").value !== "solana";
+async function lookupEVM() {
+  const net = $("net").value, n = NET[net], coin = $("mint").value.trim(), owner = $("owner").value.trim();
+  const ADDR = /^0x[0-9a-fA-F]{40}$/;
+  if (!ADDR.test(coin)) return log("Paste the coin's 0x address.", "err");
+  if (!ADDR.test(owner)) return log("Paste your wallet's 0x address (the keeper only signs for that wallet).", "err");
+  log(`Looking up the coin's ${n.dexName} pool on ${n.name}…`);
+  try {
+    const r = await fetch(`/api/evm/pool?chain=${net}&dex=${n.dex}&coin=${coin}&owner=${owner}`);
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "lookup failed");
+    $("log").innerHTML = "";
+    const sym = j.coin?.symbol || "coin";
+    if (j.pool) log(`${esc(n.dexName)} pool found: ${esc(sym)}/${esc(n.native)} at ${j.pool.feePct}% fee, price ${esc(String(Number(j.pool.price).toPrecision(4)))} ${esc(n.native)}. ${j.positions.length ? `You already have ${j.positions.length} positions there; the keeper adopts them.` : "The keeper deploys your budget there."}`, "ok");
+    else if (j.v2) log(`No ${esc(n.dexName)} pool yet, but the coin trades in a v2 pair at ${esc(String(Number(j.v2.price).toPrecision(4)))} ${esc(n.native)}. The keeper will open a 1% v3 pool at that price (createPool on).`, "ok");
+    else return log(`This coin has no ${esc(n.dexName)} pool and no v2 pair against ${esc(n.native)}.`, "err");
+    if (!j.pool && !(Number($("bn").value) > 0 || Number($("bc").value) > 0)) log("Set a budget above, so the keeper knows how much to put in.", "err");
+    setup = { evm: true, net, coin, wallet: owner, sym, create: !j.pool && !!j.v2, hasPositions: !!j.positions?.length };
+    $("dl").hidden = false;
+  } catch (err: any) { log(esc(err?.message ?? err), "err"); }
+}
+async function downloadEVM() {
+  const n = NET[setup.net], btn = $("dl"); btn.disabled = true;
+  try {
+    const budget = { native: Number($("bn").value) || 0, coin: Number($("bc").value) || 0 };
+    if (!setup.hasPositions && !(budget.native > 0 || budget.coin > 0)) throw new Error("Set a budget first (native and/or coins to put in).");
+    log("Building your EVM keeper folder…");
+    const prog = await fetch("/keeper/morph-evm-keeper.mjs");
+    if (!prog.ok) throw new Error("couldn't load the keeper program");
+    const sym = ($("sym").value.trim() || setup.sym || "coin").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10) || "COIN";
+    const settings = { site: "https://morphliquidity.fun", chain: setup.net, dex: n.dex, coin: setup.coin, wallet: setup.wallet, budget,
+      createPool: setup.create, poolFee: 10000, maxV2Deviation: 0.02, gasReserve: 0.01, checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 24,
+      slippagePct: 1, binPct: 1, swarm: { enabled: true, generationMinutes: 60 }, jarvis: { enabled: true } };
+    const enc = new TextEncoder(), dir = `MorphKeeper-${sym}-${setup.net}/`;
+    const blob = zip([
+      { name: dir + "morph-evm-keeper.mjs", data: new Uint8Array(await prog.arrayBuffer()) },
+      { name: dir + "settings.json", data: enc.encode(JSON.stringify(settings, null, 2)) },
+      { name: dir + "evm-key.txt", data: enc.encode("PASTE YOUR WALLET PRIVATE KEY HERE (replace this whole line)\n") },
+      { name: dir + "Start Morph Keeper.bat", data: enc.encode(run(BAT, "morph-evm-keeper.mjs")) },
+      { name: dir + "start-morph-keeper.sh", data: enc.encode(run(SH, "morph-evm-keeper.mjs")) },
+      { name: dir + "README.txt", data: enc.encode(readmeEVM(sym, setup.net, setup.wallet, setup.create)) },
+    ]);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = `MorphKeeper-${sym}-${setup.net}.zip`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    log(`Downloaded <b>MorphKeeper-${esc(sym)}-${esc(setup.net)}.zip</b>. Unzip it, paste your wallet's key into evm-key.txt, then start it.`, "ok");
+  } catch (err: any) { log(esc(err?.message ?? err), "err"); }
+  finally { btn.disabled = false; }
+}
+
 async function lookup(e?: Event) {
   e?.preventDefault();
   $("log").innerHTML = ""; $("dl").hidden = true; setup = null;
+  if (isEVM()) return lookupEVM();
   const mint = $("mint").value.trim(), owner = $("owner").value.trim();
   if (!mint) return log("Paste your coin's address.", "err");
   log(owner ? "Looking up the coin and your Morph liquidity in its pool…" : "Looking up the coin, its dev wallet and its Morph pool…");
@@ -134,6 +221,7 @@ async function lookup(e?: Event) {
 
 async function download() {
   if (!setup) return;
+  if (setup.evm) return downloadEVM();
   const btn = $("dl"); btn.disabled = true;
   try {
     log("Building your keeper folder…");
@@ -161,8 +249,8 @@ async function download() {
       { name: dir + "morph-keeper.mjs", data: new Uint8Array(await prog.arrayBuffer()) },
       { name: dir + "settings.json", data: enc.encode(JSON.stringify(settings, null, 2)) },
       { name: dir + "dev-key.txt", data: enc.encode(`PASTE YOUR ${lp ? "" : "DEV "}WALLET PRIVATE KEY HERE (replace this whole line)\n`) },
-      { name: dir + "Start Morph Keeper.bat", data: enc.encode(BAT) },
-      { name: dir + "start-morph-keeper.sh", data: enc.encode(SH) },
+      { name: dir + "Start Morph Keeper.bat", data: enc.encode(run(BAT, "morph-keeper.mjs")) },
+      { name: dir + "start-morph-keeper.sh", data: enc.encode(run(SH, "morph-keeper.mjs")) },
       { name: dir + "README.txt", data: enc.encode(lp ? readmeLP(sym, setup.wallet, split) : readme(sym, setup.devWallet)) },
     ]);
     const a = document.createElement("a");
@@ -176,7 +264,16 @@ async function download() {
 {
   $("f").addEventListener("submit", lookup);
   $("dl").addEventListener("click", download);
+  const netUI = () => {
+    const evm = isEVM();
+    $("evmrow").hidden = !evm;
+    $("mint").placeholder = evm ? "The coin's 0x address" : "Your coin's mint address";
+    $("owner").placeholder = evm ? "Your 0x wallet address (required on EVM)" : "Your wallet address, to run a keeper for your own liquidity";
+    $("log").innerHTML = ""; $("dl").hidden = true; setup = null;
+  };
+  $("net").addEventListener("change", netUI);
   const qs = new URLSearchParams(location.search), q = qs.get("mint");
+  if (qs.get("net") && NET[qs.get("net")!]) { $("net").value = qs.get("net"); netUI(); }
   if (qs.get("owner")) $("owner").value = qs.get("owner");
   if (q) { $("mint").value = q; lookup(); }
 }

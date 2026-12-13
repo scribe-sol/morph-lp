@@ -47,6 +47,15 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
     <h1 style="font-size:clamp(28px,4vw,42px)">One-click keeper</h1>
     <p class="mute">Paste your coin's address. Morph finds its Morph pool and builds a keeper folder with your settings already filled in. Run it on your own computer and it re-morphs your liquidity 24/7. Not the dev? Add your own wallet and run a keeper for your own liquidity.</p>
     <form class="form" id="f" autocomplete="off">
+      <div><label for="net">Network</label><select id="net">
+        <option value="solana">Solana (Meteora DLMM)</option>
+        <option value="robinhood">Robinhood Chain: Pons coins (Uniswap v3)</option>
+        <option value="bsc">BNB Chain: Four.meme coins (PancakeSwap v3)</option>
+      </select></div>
+      <div class="row2" id="evmrow" hidden>
+        <div><label for="bn">Budget: native to put in <span class="mute">(ETH or BNB)</span></label><input id="bn" type="text" inputmode="decimal" placeholder="0.5"></div>
+        <div><label for="bc">Budget: coins to put in</label><input id="bc" type="text" inputmode="decimal" placeholder="1000000"></div>
+      </div>
       <div class="row2">
         <div><label for="mint">Coin address</label><input id="mint" type="text" required placeholder="Your coin's mint address"></div>
         <div><label for="sym">Ticker (for the folder name)</label><input id="sym" type="text" maxlength="10" placeholder="MORPH"></div>
@@ -81,6 +90,7 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
         <li>Your key is only ever typed into a file on your own computer. This page never sees it, and Morph never holds it.</li>
         <li>You need Morph liquidity for the coin first. Deploy it in the <a href="/app">Morph app</a>.</li>
         <li>The market maker, the Backstop's 2% pool and Last Stand start off. Turn them on in settings.json if you want them.</li>
+        <li>EVM (Robinhood Chain, BNB Chain): the keeper puts your budget into the coin's Uniswap v3 / PancakeSwap v3 pool as the Swarm's shape and keeps it evolving. Four.meme coins trade in a PancakeSwap v2 pair; turn on "createPool" and the keeper opens a v3 pool next to it at the v2 price, and never adds liquidity while the two prices are more than 2% apart.</li>
       </ol>
     </div>
   </aside>

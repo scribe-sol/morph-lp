@@ -12,6 +12,9 @@ for (const f of readdirSync("site")) if (/\.(html|css|png|jpg|webp|svg|txt)$/.te
 mkdirSync(`${out}/keeper`, { recursive: true });
 buildSync({ entryPoints: ["keeper-src/entry.mjs"], bundle: true, platform: "node", format: "esm", target: "node20", outfile: `${out}/keeper/morph-keeper.mjs`, logLevel: "error",
   banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" } });
+// the EVM keeper (keeper-evm/): BNB Chain + Robinhood Chain, bundled into EVM keeper folders by /keeper
+buildSync({ entryPoints: ["keeper-evm/entry.mjs"], bundle: true, platform: "node", format: "esm", target: "node20", outfile: `${out}/keeper/morph-evm-keeper.mjs`, logLevel: "error",
+  banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" } });
 console.log("site:", readdirSync(out).join(" "));
 
 const fnOut = "netlify/dist-functions";
