@@ -22,6 +22,23 @@ async function info(conn, mint) {
   return { name: null, symbol: null, image: `/api/meta/${mint}/image` };
 }
 
+// Morph Score, 0-100: how healthy a coin's Morph liquidity is right now, from what's on-chain.
+//   in range 25 · centred on price 20 · depth (10 SOL = full) 25 · two-sided balance 15 · width (60 bins = full) 15
+function morphScore(c) {
+  const half = Math.max(1, c.width / 2);
+  const solV = c.solBelow, coinV = c.coinAbove * c.priceSol, tot = solV + coinV;
+  const parts = {
+    inRange: c.inRange ? 25 : 0,
+    centred: 20 * Math.max(0, 1 - Math.abs(c.offset || 0) / half),
+    depth: 25 * Math.min(1, c.liquiditySol / 10),
+    balance: tot > 0 ? 15 * (1 - Math.abs(solV - coinV) / tot) : 0,
+    width: 15 * Math.min(1, c.width / 60),
+  };
+  const score = Math.round(Object.values(parts).reduce((a, b) => a + b, 0));
+  const grade = score >= 80 ? "Strong" : score >= 60 ? "Healthy" : score >= 40 ? "Thin" : "Weak";
+  return { score, grade, scoreParts: Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, Math.round(v)])) };
+}
+
 export default handleCached(30, async () => {
   const conn = await connection();
   const seen = new Set(), list = [];
@@ -42,7 +59,8 @@ export default handleCached(30, async () => {
       const coinAmt = xIsCoin ? s.amountX : s.amountY, solAmt = xIsCoin ? s.amountY : s.amountX;
       const inRange = activeBin.binId >= s.lowerBinId && activeBin.binId <= s.upperBinId;
       return { ...c, ...(await info(conn, c.mint)), priceSol, solBelow: solAmt, coinAbove: coinAmt,
-        liquiditySol: solAmt + coinAmt * priceSol, positions: positions.length, width: s.upperBinId - s.lowerBinId + 1, inRange };
+        liquiditySol: solAmt + coinAmt * priceSol, positions: positions.length, width: s.upperBinId - s.lowerBinId + 1, inRange,
+        offset: activeBin.binId - (s.lowerBinId + s.upperBinId) / 2 };
     } catch { return null; }
   }));
   // one card per coin: a coin's extra Morph pools (e.g. the Backstop's 2% pool) fold into its main one
@@ -52,7 +70,7 @@ export default handleCached(30, async () => {
     if (!m) { byCoin.set(k, { ...r, pools: 1 }); continue; }
     m.pools += 1; m.solBelow += r.solBelow; m.coinAbove += r.coinAbove; m.liquiditySol += r.liquiditySol; m.positions += r.positions;
   }
-  const coins = [...byCoin.values()];
+  const coins = [...byCoin.values()].map((c) => ({ ...c, ...morphScore(c) }));
   return { coins, total: coins.length, liquiditySol: coins.reduce((t, c) => t + c.liquiditySol, 0), at: Date.now() };
 });
 
