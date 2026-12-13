@@ -1,5 +1,5 @@
 // Who launched a coin (its dev wallet). Shared by /api/creator, /api/build and /api/create-pool.
-import { PublicKey } from "@solana/web3.js";
+import { PublicKey, SystemProgram } from "@solana/web3.js";
 import { HttpError } from "./dlmm.mjs";
 
 const PUMP = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
@@ -29,9 +29,22 @@ async function creatorOfUncached(conn, mint) {
   // layout: 8 discriminator, 5×u64 reserves/supply, bool complete, then creator pubkey
   if (acc && acc.owner.equals(PUMP) && acc.data.length >= 81) {
     const c = new PublicKey(acc.data.subarray(49, 81));
-    if (!c.equals(PublicKey.default)) return { creator: c.toBase58(), source: "pump.fun" };
+    if (!c.equals(PublicKey.default)) {
+      // With pump.fun creator-fee sharing on, the curve's creator field points at a fee-sharing config account
+      // owned by the Pump Fees program, not at the dev's wallet. Then the dev is whoever launched the coin:
+      // the signer of its first transaction (what Solscan shows as the creator).
+      const info = await conn.getAccountInfo(c).catch(() => null);
+      const isProgramAccount = info && !info.owner.equals(SystemProgram.programId);
+      if (!isProgramAccount) return { creator: c.toBase58(), source: "pump.fun" };
+      const first = await firstSigner(conn, mint);
+      if (first.creator) return { ...first, source: "pump.fun (fee sharing on: launch transaction)", feeSharing: c.toBase58() };
+    }
   }
-  // oldest transaction touching the mint (page back at most 5×1000 signatures)
+  return firstSigner(conn, mint);
+}
+
+/** The fee payer of the oldest transaction touching the mint (page back at most 5×1000 signatures). */
+async function firstSigner(conn, mint) {
   let before, oldest = null;
   for (let i = 0; i < 5; i++) {
     const sigs = await conn.getSignaturesForAddress(mint, { limit: 1000, before });
