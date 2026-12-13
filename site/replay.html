@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>$MORPH re-morph replay · Morph liquidity</title>
+<meta name="description" content="Rewatch every Morph re-morph: the old liquidity shape, the new one, where the price was and what went in. Rebuilt from Solana transactions.">
+<link rel="icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+.rhead{margin:26px 0 6px}.rhead h1{font-size:clamp(28px,4.4vw,46px);margin:0}
+.rgrid{display:grid;grid-template-columns:260px 1fr;gap:16px;margin:18px 0}
+@media(max-width:760px){.rgrid{grid-template-columns:1fr}#list{max-height:220px}}
+#list{display:flex;flex-direction:column;gap:6px;max-height:520px;overflow:auto;padding-right:4px}
+.ev{all:unset;cursor:pointer;display:block;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 12px;font-size:13px}
+.ev b{display:block;font:500 15px Geist,sans-serif}.ev span{color:var(--mute)}
+.ev.on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+.chartbox{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+#chart{width:100%;height:360px;display:block}
+@media(max-width:560px){#chart{height:260px}}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--mute);margin-top:8px}
+.legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px;background:var(--c)}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.stat small{display:block;color:var(--mute);font-size:12px;margin-bottom:4px}
+.stat b{font:500 18px/1.2 Geist,sans-serif;font-variant-numeric:tabular-nums;word-break:break-word}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <div><a href="/live" class="hide-s">Live</a><a href="/coins" class="hide-s">Coins</a><a href="/evm" class="hide-s">EVM</a><a href="/docs" class="hide-s">Docs</a><a class="btn primary" href="/app">Use Morph</a></div>
+</nav></header>
+<main class="wrap">
+  <div class="rhead"><h1 id="title">$MORPH · Re-morph replay</h1></div>
+  <p class="mute">Pick any re-morph and watch the liquidity move from the old shape to the new one. Every shape here is rebuilt from the Solana transactions that opened it.</p>
+  <div class="rgrid">
+    <div id="list"><p class="mute">Loading re-morphs from Solana…</p></div>
+    <div>
+      <div class="chartbox">
+        <canvas id="chart"></canvas>
+        <div class="legend"><span style="--c:#6a3fd6">SOL (below price)</span><span style="--c:#141216">coin (above price)</span><span style="--c:#d68c28">Backstop, 2% pool</span><span style="--c:#b99cff">price</span></div>
+        <div class="ctl"><button class="btn primary" id="play">▶ Play every re-morph</button><button class="btn" id="prev">← Previous</button><button class="btn" id="next">Next →</button></div>
+      </div>
+      <div class="stats" id="info"></div>
+      <p class="mute" id="note"></p>
+    </div>
+  </div>
+</main>
+<footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/live">Live</a> · <a href="/docs">Docs</a></span></div></footer>
+<script src="/replay.js"></script>
+</body>
+</html>
