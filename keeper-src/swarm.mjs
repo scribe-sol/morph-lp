@@ -61,7 +61,7 @@ export function legsOf(g) {
 
 /** Which agent a live position belongs to: where its centre sits in the shape, relative to the band edges. */
 function agentOf(g, p, centre, halfWidth, backstopElsewhere) {
-  const { scalper: c, flank: m, backstop: b } = g.widths;
+  const { scalper: c, flank: m, backstop: b } = g.liveWidths || g.widths; // liveWidths: the shape actually in the pool (quiet mode)
   const k = halfWidth / ((backstopElsewhere ? c + m : c + m + b) || 1); // the site widened or tightened the shape for volatility
   const d = Math.abs((p.lowerBinId + p.upperBinId) / 2 - centre);
   return d <= c * k + 0.5 ? "scalper" : d <= (c + m) * k + 0.5 ? "flank" : "backstop";
@@ -122,8 +122,8 @@ export function evolve(g, minutes, rand = Math.random, pick = null) {
 }
 
 /** The public report the dashboard shows (signed by the keeper before it's published). */
-export function report(g, { pool, owner, minutes, backstopPool, memory, lastStand }) {
-  return { pool, owner, at: Date.now(), generation: g.generation, startedAt: g.startedAt, minutes, backstopPool: backstopPool || undefined, memory: memory || undefined, lastStand: lastStand || undefined,
+export function report(g, { pool, owner, minutes, backstopPool, memory, lastStand, quiet }) {
+  return { pool, owner, at: Date.now(), generation: g.generation, startedAt: g.startedAt, minutes, backstopPool: backstopPool || undefined, memory: memory || undefined, lastStand: lastStand || undefined, quiet: quiet || undefined,
     nextEvolutionAt: g.startedAt + minutes * 60_000,
     agents: ROLES.map((r) => ({ ...r, weight: g.weights[r.id], halfWidth: g.widths[r.id], feesThisGen: g.fees[r.id], feesTotal: g.total[r.id] })),
     history: (g.history || []).slice(-12) };

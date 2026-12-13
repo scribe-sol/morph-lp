@@ -4,12 +4,13 @@
 import { readFileSync, writeFileSync, existsSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Keypair, Transaction } from "@solana/web3.js";
+import { Keypair, Transaction, VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
 import { initialGenome, legsOf, creditFees, evolve, report } from "./swarm.mjs";
 import { lsDefaults, initLS, tickLS, judgeLS, sizeLS, recordBurn, lsReport } from "./laststand.mjs";
 import { initMemory, openShape, tickShape, pickWidth, nudge, memoryReport, widthLean, scaleLegs, lesson } from "./memory.mjs";
+import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport } from "./quiet.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const cfg = JSON.parse(readFileSync(join(DIR, "settings.json"), "utf8"));
@@ -74,6 +75,7 @@ async function main() {
   const me = key.publicKey.toBase58();
   if (cfg.devWallet && me !== cfg.devWallet) throw new Error(`dev-key.txt is the key for ${me}, but this keeper is set up for the dev wallet ${cfg.devWallet}. Paste the dev wallet's key.`);
   const trigger = Number(cfg.trigger) || 0.6, every = Math.max(30, Number(cfg.checkEverySeconds) || 60), cap = Number(cfg.maxReMorphsPerDay) || 24;
+  const qOpt = quietOpts(cfg);
   say(`Morph Keeper running for ${me}`);
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
   let legs = null; const done = [];
@@ -95,9 +97,18 @@ async function main() {
     }
     return burns === 1;
   };
+  // Only signs a LaunchLab/CPMM creator-fee claim: paid by the dev wallet, and every instruction goes to compute
+  // budget, Raydium LaunchLab, Raydium CPMM, or the token / associated-token programs.
+  const claimOnly = (vtx) => {
+    const ok = new Set(["ComputeBudget111111111111111111111111111111", "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj", "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"]);
+    const keys = vtx.message.staticAccountKeys.map((k) => k.toBase58());
+    if (keys[0] !== me) return false;
+    return vtx.message.compiledInstructions.length > 0 && vtx.message.compiledInstructions.every((ix) => ok.has(keys[ix.programIdIndex]));
+  };
   async function publish() {
     try {
-      const text = JSON.stringify(report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null }));
+      const text = JSON.stringify(report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null }));
       const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(text), key.secretKey.slice(0, 32)));
       await api("/api/swarm", { report: text, sig }); lastReport = Date.now();
     } catch (e) { if (Date.now() - lastReport > 30 * 60_000) say(`(couldn't publish the swarm report: ${e.message})`); }
@@ -220,8 +231,8 @@ async function main() {
           const earned = creditFees(state.swarm, pos, bpPos);
           // Memory: track how the live shape is doing
           if (!state.memory) state = { ...state, memory: initMemory() };
-          if (!state.memory.current && s.halfWidth) openShape(state.memory, { widths: state.swarm.widths, weights: state.swarm.weights, volFactor: state.lastVolFactor, active: pos.activeBinId, value: s.amountY + s.amountX * pos.price, halfWidth: s.halfWidth });
-          { const w = state.swarm.widths, k = s.halfWidth / ((state.bpMigrated ? w.scalper + w.flank : w.scalper + w.flank + w.backstop) || 1);
+          if (!state.memory.current && s.halfWidth) openShape(state.memory, { widths: state.swarm.liveWidths || state.swarm.widths, weights: state.swarm.weights, volFactor: state.lastVolFactor, active: pos.activeBinId, value: s.amountY + s.amountX * pos.price, halfWidth: s.halfWidth });
+          { const w = state.swarm.liveWidths || state.swarm.widths, k = s.halfWidth / ((state.bpMigrated ? w.scalper + w.flank : w.scalper + w.flank + w.backstop) || 1);
             tickShape(state.memory, { added: earned, drift: s.drift, scalperBins: w.scalper * k }); }
           // keep the Backstop's bands lined up with the main pool's price
           if (bpPos?.summary && Number.isInteger(pos.activeBinId)) {
@@ -297,7 +308,11 @@ async function main() {
         const drifted = Math.abs(s.drift) > trigger * s.halfWidth;
         // creator fees: when enough has built up, re-morph anyway so it goes into the pool
         const useFees = cfg.creatorFeesToPool !== false;
-        const waiting = useFees ? (await api(`/api/creator-fees?creator=${me}`).catch(() => ({ claimable: 0 }))).claimable : 0;
+        // creator fees live on pump.fun by default; settings.creatorFees = "launchlab" for Raydium LaunchLab / StonkFun coins
+        const llFees = useFees && cfg.creatorFees === "launchlab";
+        const waiting = !useFees ? 0 : llFees
+          ? Number((await api(`/api/creator-fees?creator=${me}&mint=${cfg.coin || COIN}`).catch(() => ({}))).launchlab?.total) || 0
+          : (await api(`/api/creator-fees?creator=${me}`).catch(() => ({ claimable: 0 }))).claimable;
         const topUp = useFees && waiting >= (Number(cfg.topUpAtSol) || 0.05);
         // Evolving market maker: keep coin above price worth `coinSideRatio` of the SOL below price.
         // Tops up from the wallet when buyers have taken it, within per-top-up, daily and total limits.
@@ -344,12 +359,28 @@ async function main() {
           if (!bpPoolAddr()) { try { await bpCreate(pos.price); } catch (e) { say(`Couldn't create the Backstop pool: ${e.message}. Will try again next round.`); } }
           if (bpPoolAddr()) migrate = true;
         }
-        const due = drifted || topUp || addCoin > 0 || restoring || sweep || swarmDue || migrate;
+        // Quiet mode: when volume dries up, pull the Scalper in tight around price; back to normal when it returns
+        let quietDue = false;
+        if (swarmOn && state.swarm && qOpt.enabled !== false) {
+          if (Date.now() - (state.quiet?.checkedAt || 0) > qOpt.checkMinutes * 60_000) {
+            try {
+              const vol = await readVolume(cfg.pool, cfg.volumeApi || undefined);
+              const was = !!state.quiet?.on, q = judgeQuiet(state.quiet, vol, qOpt);
+              if (q.on && !was) say(`Quiet mode on: $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour vs $${Math.round(vol.normal).toLocaleString()} in a normal hour. Pulling the Scalper in tight around price.`);
+              else if (!q.on && was) say(`Quiet mode off: $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour (normal $${Math.round(vol.normal).toLocaleString()}). Back to the full Swarm shape.`);
+              state = { ...state, quiet: q }; saveState(state);
+            } catch (e) { state = { ...state, quiet: { ...(state.quiet || {}), checkedAt: Date.now(), why: `couldn't read volume: ${e.message}` } }; saveState(state); }
+          }
+          // re-morph when the live shape doesn't match the mode (not while putting funds back)
+          if (!!state.quiet?.on !== !!state.quietShape && !restoring) quietDue = true;
+        }
+        const due = drifted || topUp || addCoin > 0 || restoring || sweep || swarmDue || migrate || quietDue;
         const today = done.filter((t) => Date.now() - t < 86_400_000).length;
         if (!due) say(`In shape. Price is ${Math.abs(s.drift)} bins from centre (re-morph at ${Math.ceil(trigger * s.halfWidth)}). Creator fees waiting: ${waiting.toFixed(4)} SOL.`);
         else if (today >= cap) say(`Re-morph due, but already did ${today} in 24h (limit ${cap}). Skipping.`);
         else {
-          if (swarmDue && !drifted && !restoring && !topUp && !addCoin) say("Re-morphing into the evolved swarm shape...");
+          if (quietDue && !swarmDue && !drifted && !restoring && !topUp && !addCoin && !sweep && !migrate) say(state.quiet?.on ? "Re-morphing into the quiet shape..." : "Re-morphing back into the full shape...");
+          else if (swarmDue && !drifted && !restoring && !topUp && !addCoin) say("Re-morphing into the evolved swarm shape...");
           else if (restoring) say(`Putting back what a stopped re-morph left in the wallet: ${addSol.toFixed(4)} SOL${addCoin > 0 ? ` + ${addCoin.toLocaleString()} coin` : ""}...`);
           else if (sweep && !drifted && !addCoin) say(`Moving ${addSol.toFixed(4)} idle SOL from the wallet into the pool (keeping ${cfg.walletSolReserve} SOL for gas)...`);
           else say(drifted ? `Price drifted ${s.drift} bins. Re-morphing...` : addCoin > 0 ? `Market maker top-up: adding ${addCoin.toLocaleString()} coin above price to match the SOL side...` : `${waiting.toFixed(4)} SOL of creator fees waiting. Adding them to the pool...`);
@@ -358,7 +389,15 @@ async function main() {
           let mainLegs = migrate ? legs.filter((l) => l.agent !== "backstop") : legs;
           // Memory: lean the whole shape wider or tighter, from what paid best at this time of day
           let lean = 1;
-          if (swarmOn && state.memory && !restoring) {
+          const quietOn = swarmOn && state.swarm && qOpt.enabled !== false && !!state.quiet?.on && !restoring;
+          const liveW = quietOn ? quietWidths(state.swarm.widths, qOpt) : null;
+          if (quietOn) {
+            let ql = legsOf({ ...state.swarm, widths: liveW });
+            if ((bpOn() && state.bpMigrated) || migrate) ql = ql.filter((l) => l.agent !== "backstop");
+            mainLegs = ql;
+            say(`Quiet shape: Scalper ${state.swarm.widths.scalper} → ${liveW.scalper} bins, Flank ${state.swarm.widths.flank} → ${liveW.flank} bins, same split.`);
+          }
+          if (swarmOn && state.memory && !restoring && !quietOn) {
             const wl = widthLean(state.memory);
             lean = wl.k;
             if (lean !== 1) mainLegs = scaleLegs(mainLegs, lean);
@@ -367,7 +406,25 @@ async function main() {
             if (lean !== 1 && (!prev || prev.k !== lean)) { lesson(state.memory, `Shape ${lean > 1 ? Math.round((lean - 1) * 100) + "% wider" : Math.round((1 - lean) * 100) + "% tighter"} this ${wl.block}: ${wl.why}.`); }
             if (lean !== 1) say(`Memory: making the shape ${lean > 1 ? Math.round((lean - 1) * 100) + "% wider" : Math.round((1 - lean) * 100) + "% tighter"} (${wl.why}).`);
           }
-          const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: Number(cfg.slippagePct) || 1, claimCreatorFees: useFees, addCoin: addCoin || undefined, addSol: addSol || undefined,
+          // LaunchLab creator fees: claim them to the wallet first (signed here), then add that SOL to the pool below
+          let llClaimed = 0;
+          if (llFees && waiting > 0) {
+            try {
+              const c = await api("/api/claim-creator-fees", { owner: me, mint: cfg.coin || COIN });
+              const b0 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
+              for (const t of c.txs || []) {
+                const vtx = VersionedTransaction.deserialize(Buffer.from(t, "base64"));
+                if (!claimOnly(vtx)) throw new Error("claim transaction has unexpected instructions, refusing to sign");
+                vtx.sign([key]);
+                const sig = await sendSigned(Buffer.from(vtx.serialize()).toString("base64"));
+                say(`  creator fees claimed  https://solscan.io/tx/${sig}`);
+              }
+              const b1 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
+              llClaimed = Math.max(0, Math.floor((b1.sol - b0.sol) * 1e6) / 1e6);
+              if (llClaimed > 0) addSol += llClaimed;
+            } catch (e) { say(`  LaunchLab creator-fee claim stopped: ${e.message}`); }
+          }
+          const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: Number(cfg.slippagePct) || 1, claimCreatorFees: useFees && !llFees, addCoin: addCoin || undefined, addSol: addSol || undefined,
             holdBack: migrate ? state.swarm.weights.backstop : undefined });
           const isMM = addCoin > 0 && !restoring;
           state = { ...state, sol: state.sol + (r.creatorFees || 0) + addSol, coin: (state.coin || 0) + addCoin,
@@ -386,13 +443,16 @@ async function main() {
             const pct = r.volatility ? Math.round((r.volatility.factor - 1) * 100) : 0;
             say(`Re-morphed. New shape around bin ${r.activeBinId}${pct ? ` (${pct > 0 ? pct + "% wider" : -pct + "% tighter"} for current volatility)` : ""}, LP fees put back in${r.creatorFees > 0 ? `, plus ${r.creatorFees.toFixed(4)} SOL of creator fees` : ""}.`);
             if (r.volatility?.factor) { state = { ...state, lastVolFactor: r.volatility.factor }; saveState(state); }
-            if (r.creatorFees > 0) { state = { ...state, ls: { ...initLS(state.ls), bank: initLS(state.ls).bank + r.creatorFees } }; saveState(state); }
+            if (swarmOn && state.swarm && !restoring) { state = { ...state, quietShape: quietOn, swarm: { ...state.swarm, liveWidths: liveW || undefined } }; saveState(state); }
+            const feesIn = (r.creatorFees || 0) + llClaimed;
+            if (llClaimed > 0) say(`  plus ${llClaimed.toFixed(4)} SOL of LaunchLab creator fees.`);
+            if (feesIn > 0) { state = { ...state, ls: { ...initLS(state.ls), bank: initLS(state.ls).bank + feesIn } }; saveState(state); }
             if (swarmOn && state.swarm) {
               if (!state.memory) state = { ...state, memory: initMemory() };
               const why = drifted ? "price moved" : topUp ? "creator fees" : swarmDue ? "evolved" : addCoin > 0 && !restoring ? "top-up" : migrate ? "backstop moved" : "other";
               const fresh = await api(`/api/positions?pool=${cfg.pool}&owner=${me}`).catch(() => null);
               const fs = fresh?.summary;
-              openShape(state.memory, { widths: state.swarm.widths, weights: state.swarm.weights, volFactor: state.lastVolFactor, active: r.activeBinId,
+              openShape(state.memory, { widths: state.swarm.liveWidths || state.swarm.widths, weights: state.swarm.weights, volFactor: state.lastVolFactor, active: r.activeBinId,
                 value: fs ? fs.amountY + fs.amountX * (Number(fresh.price) || pos.price) : s.amountY + s.amountX * pos.price, halfWidth: fs?.halfWidth, lean }, why);
               const last = state.memory.shapes[state.memory.shapes.length - 1];
               if (last && last.at > Date.now() - 6 * 3_600_000 && last.minutes >= 1) say(`Memory: last shape lived ${last.minutes} min, earned ${last.fees.toFixed(4)} SOL, price in the Scalper band ${last.inRangePct}% of the time. Remembering ${state.memory.shapes.length} shapes.`);
