@@ -87,7 +87,7 @@ export async function positionsOf(dlmm, owner, only) {
  * legs: the shape's segments [{ fromOffset, toOffset, xValueShare, yValueShare }] (from planSegments).
  * Returns transactions in send order; reopen transactions are partially signed by their new position keys.
  */
-export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [], centerBinId = null, holdBack = 0, noScale = false }) {
+export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [], centerBinId = null, holdBack = 0, noScale = false, feeKeep = 0 }) {
   if (!Array.isArray(legs) || !legs.length) throw new Error("no shape to rebalance into");
   await dlmm.refetchStates();
   const vol = volatilityOf(dlmm);
@@ -113,7 +113,11 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
 
   // 2) swap to the mix the shape needs at today's price
   // plus anything extra the owner is adding from their wallet (e.g. coin to fill the side above price)
-  let X = before.amountX + before.feeX + Math.max(0, addX), Y = before.amountY + before.feeY + Math.max(0, addY);
+  // feeKeep (0–1): that share of the claimed fees stays in the wallet instead of going back into the shape
+  // (community fee split: part back into the pool, part to the owner, part to the Morph treasury).
+  const fk = Math.min(1, Math.max(0, Number(feeKeep) || 0));
+  const keptFees = { x: before.feeX * fk, y: before.feeY * fk };
+  let X = before.amountX + before.feeX - keptFees.x + Math.max(0, addX), Y = before.amountY + before.feeY - keptFees.y + Math.max(0, addY);
   // coin can only sit at or above price, SOL at or below: count each side's share only where it can go
   const centre = Number.isInteger(centerBinId) ? centerBinId : activeBin.binId;
   const xs = legs.reduce((s, l) => s + (centre + l.toOffset >= activeBin.binId ? l.xValueShare : 0), 0);
@@ -185,7 +189,7 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
     t.feePayer = owner; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight;
     if (signers[i]) t.partialSign(signers[i]);
   });
-  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: noScale ? null : vol, heldBack: hb, compounded: { feeX: before.feeX, feeY: before.feeY }, added: { x: addX, y: addY } };
+  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: noScale ? null : vol, heldBack: hb, compounded: { feeX: before.feeX - keptFees.x, feeY: before.feeY - keptFees.y }, keptFees, added: { x: addX, y: addY } };
 }
 
 export const asPubkey = (s) => new PublicKey(s);
