@@ -12,10 +12,9 @@ const WSOL = "So11111111111111111111111111111111111111112";
 // Launchpads built on LaunchLab. StonkFun's standard-launch platform config (no transfer fee); its coins can be
 // quoted in tokenized stocks (xStocks) or SOL.
 const PLATFORMS = { launchlab: null, stonkfun: "4E876qZTE9FJMrBzgVtBrSrzz2TLivB5Y5QXPjB4gZL7" };
-export const STONK_QUOTES = {
-  SOL: WSOL,
-  SPYx: "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W",
-};
+// Stock-token quotes (SPYx etc.) need StonkFun's own per-asset configs, which Raydium's API doesn't list yet:
+// SOL-quoted StonkFun launches for now.
+export const STONK_QUOTES = { SOL: WSOL };
 
 export default handle(async (req) => {
   if (req.method !== "POST") throw new HttpError(405, "POST only");
@@ -56,9 +55,10 @@ export default handle(async (req) => {
         const now = Math.floor(Date.now() / 1000);
         for (const c of g.constraints) {
           const v = BigInt(c.value.toString());
-          if (c.field === 9 && !(c.op === 0 ? v === 0n : c.op === 3 ? v !== 0n : true)) ok = false; // needs Token-2022
+          if (c.field === 9 && c.op === 0) want.token2022 = v === 1n; // the coin must be a Token-2022 mint (or must not)
           if (c.field === 10 && c.op === 0 && v !== 0n) ok = false; // needs a transfer fee
           if (c.field === 18 && ((c.op === 1 && BigInt(now) < v) || (c.op === 2 && BigInt(now) > v))) ok = false;
+          if (c.field === 10 && c.op !== 0) ok = false; // we launch without a transfer fee
           if (c.op === 0 && [1, 2, 3, 4, 5, 6].includes(c.field)) want[F[c.field]] = v;
           if (c.op === 1 && [3, 4, 5].includes(c.field) && want[F[c.field]] === undefined) want[F[c.field]] = v; // at least the minimum
         }
@@ -82,6 +82,7 @@ export default handle(async (req) => {
     buyAmount: new BN(quoteMint === WSOL ? Math.round(devBuy * 1e9) : 0),
     createOnly: devBuy <= 0 || quoteMint !== WSOL,
     ...(PLATFORMS[platform] ? { platformId: pubkey(PLATFORMS[platform], "platform") } : {}),
+    ...(ruled.token2022 ? { token2022: true } : {}), // Token-2022 coin without a transfer fee (see site/build.ts)
     creatorFeeOn: ruled.creatorFeeOn === 1n ? CpmmCreatorFeeOn.BothToken : CpmmCreatorFeeOn.OnlyTokenB, // creator fees in the quote token
     txVersion: TxVersion.V0,
     feePayer: owner,
@@ -94,7 +95,7 @@ export default handle(async (req) => {
       const r = await conn.simulateTransaction(t, { sigVerify: false, replaceRecentBlockhash: true });
       sims.push({ err: r.value.err, units: r.value.unitsConsumed, logs: (r.value.logs || []).slice(-8) });
     }
-    return { simulate: sims, mint: mintA.toBase58(), pool: extInfo?.address?.poolId?.toBase58?.(), platform, quote: quoteMint, configId: configId.toBase58(), rule: ruleInfo, used: Object.fromEntries(Object.entries(ruled).map(([k, v]) => [k, v.toString()])) };
+    return { simulate: sims, mint: mintA.toBase58(), pool: extInfo?.address?.poolId?.toBase58?.(), platform, quote: quoteMint, configId: configId.toBase58(), rule: ruleInfo, used: Object.fromEntries(Object.entries(ruled).map(([k, v]) => [k, String(v)])) };
   }
   return { txs, platform, quote: quoteMint, mint: mintA.toBase58(), pool: extInfo?.address?.poolId?.toBase58?.(), metadataUri: meta.uri };
 });
