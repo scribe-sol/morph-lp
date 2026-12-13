@@ -1,4 +1,4 @@
-// POST /api/create-pool { user, mintX, mintY, binStep, feeBps, price }
+// POST /api/create-pool { user, mintX, mintY, binStep, feeBps, price, exactFee? }
 // Builds the transaction that creates a standard permissionless Meteora DLMM pool for any token pair,
 // starting at `price` (token Y per token X). Anyone can create one: unlike the "customizable" pool type,
 // the creator does not have to hold the token. Fee comes from Meteora's presets for that bin step
@@ -39,6 +39,12 @@ export default handle(async (req) => {
   if (!list.length) throw new HttpError(400, `Meteora has no preset for bin step ${binStep}`);
   list.sort((a, c) => Math.abs(a.feeBps - feeBps) - Math.abs(c.feeBps - feeBps));
 
+  // exactFee: only this fee tier counts (e.g. a second pool of the same pair at a higher fee)
+  if (b.exactFee) {
+    const want = list[0];
+    if (Math.abs(want.feeBps - feeBps) > 0.5) throw new HttpError(400, `Meteora has no ${feeBps / 100}% preset for bin step ${binStep}; closest is ${want.feeBps / 100}%`);
+    list.splice(1);
+  }
   // any existing pool of this pair with this bin step? reuse it instead of creating a twin
   for (const p of list) {
     const [pair] = deriveLbPairWithPresetParamWithIndexKey(p.key, mintX, mintY, programId);
