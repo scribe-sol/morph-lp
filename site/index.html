@@ -30,15 +30,15 @@
 <body>
 <header class="top"><nav class="wrap">
   <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
-  <div><a href="#how" class="hide-s">How it works</a><a href="/live" class="show-s">Live</a><a href="/live" class="hide-s">$MORPH live</a><a href="/coins" class="hide-s">Coins</a><a href="/evm" class="hide-s">EVM</a><a href="/launch" class="hide-s">Launch a coin</a><a href="/docs" class="hide-s">Docs</a><a class="btn primary" href="/app">Launch app</a></div>
+  <div><a href="/live">Live</a><a href="/coins" class="hide-s">Coins</a><a href="/docs" class="hide-s">Docs</a><a class="btn primary" href="/app">Start</a></div>
 </nav></header>
 
 <section class="hero">
   <div class="wrap">
     <div>
-      <h1>Liquidity that evolves its own shape.</h1>
-      <p class="lead">Meteora lets you pick Spot, Curve or Bid-Ask. Morph breeds thousands of other shapes, tests them against a pool's real trading, and hands you the survivor to deploy from your own wallet.</p>
-      <div class="ctas"><a class="btn primary" href="/app">Evolve a pool</a><a class="btn" href="/docs">Read the docs</a></div>
+      <h1>Liquidity that moves with your chart.</h1>
+      <p class="lead">Morph gives your coin a Meteora pool with liquidity shaped from its own trading, and moves it when the price moves. Your wallet signs everything.</p>
+      <div class="ctas"><a class="btn primary" href="/app">Start</a><a class="btn" href="/live">Watch it live</a></div>
     </div>
     <div class="stage">
       <svg id="morph" role="img" aria-label="A liquidity shape morphing from Meteora presets into an evolved shape"></svg>
@@ -48,89 +48,42 @@
 </section>
 
 <style>
-.band{padding:64px 0;border-bottom:1px solid var(--line)}
-.split{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:40px}
-@media(max-width:820px){.split{grid-template-columns:minmax(0,1fr)}}
-.steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:26px 30px;margin-top:6px}
-.steps div{border-top:2px solid var(--ink);padding-top:12px}
-.steps h3 span{color:var(--acc);margin-right:8px}
-.steps p{color:var(--mute);font-size:15px}
-@media(max-width:560px){.steps{grid-template-columns:minmax(0,1fr)}}
-</style>
-<section class="band" id="how">
-  <div class="wrap split">
-    <div>
-      <h2>Presets are guesses. Morph runs the experiment.</h2>
-      <p class="mute">Every pool trades differently. A memecoin that whipsaws needs a different shape from a stable pair that drifts. Morph doesn't choose from a menu. It searches the space of shapes for the one that held up best on that pool's own history.</p>
-    </div>
-    <div class="steps">
-      <div><h3><span>Generate</span></h3><p>Each candidate is a mix of three curves (spiky, bell or flat-topped) plus a width and a rebalance rule. Meteora's presets are in the first generation, so they're the scores to beat.</p></div>
-      <div><h3><span>Test</span></h3><p>A bin-by-bin simulator replays the pool's candles: fees earned against other LPs, impermanent loss as price crosses bins, and the cost of every rebalance.</p></div>
-      <div><h3><span>Select</span></h3><p>The best shapes breed and mutate; the weak ones are dropped. Scores reward return over simply holding, and penalize shapes that only work in some markets.</p></div>
-      <div><h3><span>Deploy</span></h3><p>The champion is split into standard Meteora Spot positions that stack into its shape. You review them, then sign every transaction in your own wallet.</p></div>
-    </div>
-  </div>
-</section>
-
-<style>
-.bars{margin-top:14px}
-.bar{display:grid;grid-template-columns:minmax(0,12em) minmax(0,1fr) 5em;gap:12px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
-.bar .t{position:relative;height:16px;background:var(--card);border-radius:3px}
-.bar .t i{position:absolute;left:0;top:0;bottom:0;background:var(--mute);border-radius:3px}
-.bar.me .t i{background:var(--acc)}.bar.me span:first-child{font-weight:700}
-.bar span:last-child{text-align:end;font-variant-numeric:tabular-nums}
-@media(max-width:560px){.bar{grid-template-columns:minmax(0,1fr) 4.5em}.bar .t{grid-column:1/-1;grid-row:2}}
-</style>
-<section class="band">
-  <div class="wrap split">
-    <div>
-      <h2>Same return, a third of the swings.</h2>
-      <p class="mute">On 60 simulated markets it never trained on, Morph's shape matched the best preset's average (both within a quarter point of simply holding) with a third of the volatility and less than half the worst-case loss. The preset in this comparison is the best of 15 widths, picked after seeing the results. Morph picked blind.</p>
-      <p class="mute small">Simulated markets. Real-pool numbers come from the app, pool by pool.</p>
-    </div>
-    <div>
-      <h3>Worst market, loss vs holding</h3>
-      <div class="bars">
-        <div class="bar me"><span>Morph evolved</span><span class="t"><i style="width:43%"></i></span><span>−3.3%</span></div>
-        <div class="bar"><span>Best Meteora preset</span><span class="t"><i style="width:100%"></i></span><span>−7.7%</span></div>
-      </div>
-      <h3 style="margin-top:26px">Volatility of return vs holding</h3>
-      <div class="bars">
-        <div class="bar me"><span>Morph evolved</span><span class="t"><i style="width:33%"></i></span><span>1.5%</span></div>
-        <div class="bar"><span>Best Meteora preset</span><span class="t"><i style="width:100%"></i></span><span>4.5%</span></div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<style>
-.faq{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 36px}
+.band{padding:56px 0;border-bottom:1px solid var(--line)}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:22px}
+@media(max-width:820px){.three{grid-template-columns:minmax(0,1fr)}}
+.three > div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;display:flex;flex-direction:column;gap:8px}
+.three .n{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--acc);color:var(--on-acc);font-weight:500}
+.three p{color:var(--mute);font-size:15px;flex:1}
+.three .btn{align-self:flex-start}
+.faq{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px 30px}
 .faq div{border-top:1px solid var(--ink);padding-top:12px}
 .faq p{color:var(--mute);font-size:15px}
-@media(max-width:700px){.faq{grid-template-columns:minmax(0,1fr)}}
-.cta{background:var(--paper);color:#141114;padding:56px 0;text-align:center}
-.cta .btn{background:#6a35c9;border-color:#6a35c9;color:#fff;margin-top:16px}
+@media(max-width:820px){.faq{grid-template-columns:minmax(0,1fr)}}
 </style>
+<section class="band" id="how">
+  <div class="wrap">
+    <h2>Three steps</h2>
+    <div class="three">
+      <div><span class="n">1</span><h3>Launch a coin</h3><p>Optional. Launch on pump.fun or LaunchLab from here. Already have a coin? Skip to step 2.</p><a class="btn" href="/launch">Launch a coin</a></div>
+      <div><span class="n">2</span><h3>Add liquidity</h3><p>Connect your wallet, paste the coin's address, pick how much SOL, press Deploy. Morph sets up the pool and the shape.</p><a class="btn primary" href="/app">Add liquidity</a></div>
+      <div><span class="n">3</span><h3>Run it 24/7</h3><p>Download the keeper and double-click it on your own computer. It moves your liquidity when the price moves and keeps improving the shape.</p><a class="btn" href="/keeper">Get the keeper</a></div>
+    </div>
+    <p class="mute small" style="margin-top:16px">Not the dev? Anyone can add Morph liquidity to a coin and run their own keeper. <a href="/docs">How Morph picks the shape</a></p>
+  </div>
+</section>
+
 <section class="band">
   <div class="wrap">
     <h2 style="margin-bottom:22px">Questions</h2>
     <div class="faq">
-      <div><h3>Does Morph hold my funds?</h3><p>No. Morph builds the transactions and your wallet signs them. Your liquidity lives in ordinary Meteora positions under your address, and you can manage or close them on Meteora directly.</p></div>
-      <div><h3>Which pools work?</h3><p>Any Meteora DLMM pool on Solana with trading history on GeckoTerminal. Paste the pool address into the app.</p></div>
-      <div><h3>Is the result guaranteed?</h3><p>No. A shape that did well on past trading can still lose money, including to impermanent loss. Start small. This is not financial advice.</p></div>
-      <div><h3>Why several positions?</h3><p>Meteora positions take a flat, curved or bid-ask strategy. Morph stacks a few flat ones side by side to trace the evolved curve, usually within a few percent of the exact shape.</p></div>
+      <div><h3>Does Morph hold my funds?</h3><p>No. Morph builds the transactions and your wallet signs them. Your liquidity sits in normal Meteora positions under your address.</p></div>
+      <div><h3>Which coins work?</h3><p>Solana coins, with or without a Meteora pool (Morph creates one if needed). On Robinhood Chain and BNB Chain, coins with a v3 pool work through the keeper.</p></div>
+      <div><h3>Can I lose money?</h3><p>Yes. Liquidity can lose value compared with just holding when the price moves a lot. Start small. Not financial advice.</p></div>
     </div>
   </div>
 </section>
 
-<section class="cta">
-  <div class="wrap">
-    <h2>Pick a pool and let it evolve.</h2>
-    <a class="btn" href="/app">Launch app</a>
-  </div>
-</section>
-
-<footer><div class="wrap"><span>Morph · evolutionary liquidity for Meteora DLMM on Solana</span><span><a href="/docs">Docs</a> · <a href="/app">App</a></span></div></footer>
+<footer><div class="wrap"><span>Morph · evolutionary liquidity for Meteora DLMM on Solana</span><span><a href="/live">Live</a> · <a href="/coins">Coins</a> · <a href="/docs">Docs</a></span></div></footer>
 <script src="/landing.js"></script>
 </body>
 </html>

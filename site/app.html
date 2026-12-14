@@ -36,7 +36,7 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
 <body>
 <header class="top"><nav class="wrap">
   <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
-  <div><a href="/live" class="show-s">Live</a><a href="/live" class="hide-s">$MORPH live</a><a href="/launch" class="hide-s">Launch a coin</a><a href="/docs" class="hide-s">Docs</a><button class="btn" id="wallet">Connect wallet</button></div>
+  <div><a href="/live" class="hide-s">Live</a><a href="/coins" class="hide-s">Coins</a><a href="/docs" class="hide-s">Docs</a><button class="btn" id="wallet">Connect wallet</button></div>
 </nav></header>
 
 <main class="wrap">
@@ -57,12 +57,13 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
 @keyframes spin{to{transform:translateY(4px) rotate(360deg)}}
 @media(max-width:640px){#morph1 .src .sol{width:100%;grid-column:1/-1}#morph1 #morphit{grid-column:1/-1;width:100%;min-width:0}}
 </style>
-    <h1>Give your coin liquidity that moves with the chart</h1>
-    <p class="mute lead">Connect your coin's dev wallet (the one that launched it), paste the coin's address, pick how much SOL to put in, press the button. Morph sets up the pool, picks the best liquidity shape from the coin's own trading, deploys it, and keeps moving it as the price moves. You approve each step in your wallet.</p>
+    <ol class="flow" aria-label="Steps"><li><a href="/launch"><b>1</b>Launch a coin <span class="opt">optional</span></a></li><li><a href="/app" aria-current="step"><b>2</b>Add liquidity</a></li><li><a href="/keeper"><b>3</b>Run it 24/7</a></li></ol>
+    <h1>Add Morph liquidity</h1>
+    <p class="mute lead">Connect your wallet, paste the coin's address, choose how much SOL, press Deploy. Morph creates the pool if it needs one, picks the shape and deploys it. You approve each step in your wallet.</p>
     <div class="src">
-      <div class="grow"><label for="coin">Coin or Meteora pool address</label><input id="coin" type="text" autocomplete="off" spellcheck="false" placeholder="Paste a token address"></div>
+      <div class="grow"><label for="coin">Coin address</label><input id="coin" type="text" autocomplete="off" spellcheck="false" placeholder="Paste a token address"></div>
       <div class="sol"><label for="solin">SOL to put in</label><input id="solin" type="number" min="0" step="any" value="0.5"></div>
-      <button class="btn primary" id="morphit">Deploy with Morph liquidity</button>
+      <button class="btn primary" id="morphit">Deploy</button>
     </div>
     <ol class="msteps" id="msteps"></ol>
   </section>
@@ -83,21 +84,23 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
     <div class="runrow">
       <button class="btn" id="posbtn">Check my liquidity</button>
       <button class="btn primary" id="rebbtn" disabled>Re-morph now</button>
-      <label class="auto"><input type="checkbox" id="auto"> Auto-morph (keep this page open)</label>
-      <label class="auto"><input type="checkbox" id="cfees" checked> Put creator fees in too</label>
-      <button class="btn" id="keeperbtn" disabled>24/7 mode (keeper file)</button>
+      <button class="btn" id="keeperbtn" disabled>Run it 24/7</button>
     </div>
-    <div class="runrow" style="margin-top:6px">
-      <label class="small" style="display:flex;align-items:center;gap:8px">Add coin above price
-        <input id="addcoin" inputmode="decimal" placeholder="e.g. 1000000" style="width:150px"></label>
-      <label class="small" style="display:flex;align-items:center;gap:8px">Add SOL below price
-        <input id="addsol" inputmode="decimal" placeholder="e.g. 0.3" style="width:90px"></label>
-      <button class="btn" id="addbtn" disabled>Re-morph and add these</button>
-    </div>
-    <p class="small mute" style="margin:2px 0 8px">Optional. Adds coin from your wallet above price and/or SOL below it, so the pool gets deeper. Goes in on a re-morph, in one approval.</p>
     <div id="posinfo" class="small mute">After you deploy, your liquidity shows up here.</div>
     <div id="reblog"></div>
-    <div class="note-box">Auto-morph checks every minute and asks your wallet to approve each change. To run it 24/7 without the page open, use the keeper file on your own computer or a server (<a href="/docs#keeper">how</a>).</div>
+    <details class="more"><summary>More options</summary><div>
+      <label class="auto"><input type="checkbox" id="auto"> Auto-morph while this page is open</label>
+      <label class="auto"><input type="checkbox" id="cfees" checked> Put creator fees in too</label>
+      <div class="runrow" style="margin:0">
+        <label class="small" style="display:flex;align-items:center;gap:8px">Add coin above price
+          <input id="addcoin" inputmode="decimal" placeholder="e.g. 1000000" style="width:150px"></label>
+        <label class="small" style="display:flex;align-items:center;gap:8px">Add SOL below price
+          <input id="addsol" inputmode="decimal" placeholder="e.g. 0.3" style="width:90px"></label>
+        <button class="btn" id="addbtn" disabled>Re-morph and add these</button>
+      </div>
+      <p class="small mute" style="margin:0">Adds coin from your wallet above price and/or SOL below it, so the pool gets deeper. Goes in on a re-morph, in one approval.</p>
+      <div class="note-box" style="margin:0">Auto-morph checks every minute and asks your wallet to approve each change. "Run it 24/7" downloads the keeper, which does this from your own computer without the page open (<a href="/keeper">keeper page</a>).</div>
+    </div></details>
   </section>
 
   <details class="adv" id="adv">
@@ -107,7 +110,7 @@ details.adv>summary{cursor:pointer;font:500 16px Geist,sans-serif;color:var(--mu
 details.adv>summary::before{content:"▸ ";}
 details.adv[open]>summary::before{content:"▾ ";}
 </style>
-    <summary>Advanced: see how Morph picks the shape</summary>
+    <summary>For experts: watch Morph evolve a shape step by step</summary>
   <section class="panel">
     <h2 style="font-size:clamp(22px,3vw,30px)">Advanced: evolve step by step</h2>
     <div class="src">

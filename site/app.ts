@@ -781,7 +781,7 @@ async function morphIt() {
     // 5) keep re-morphing as the chart moves
     S.step("Auto-morph on");
     ($("auto") as HTMLInputElement).checked = true; setAuto(true);
-    S.done("Morph moves your liquidity when the price moves. Keep this page open, or use 24/7 mode below.");
+    S.done("Morph moves your liquidity when the price moves. Next: press Run it 24/7 to keep it moving without this page open.");
     document.getElementById("keepsec")?.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e: any) {
     S.fail(esc(e?.message ?? e));

@@ -39,13 +39,14 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
 <body>
 <header class="top"><nav class="wrap">
   <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
-  <div><a href="/live" class="show-s">Live</a><a href="/live" class="hide-s">$MORPH live</a><a href="/app" class="hide-s">App</a><a href="/docs" class="hide-s">Docs</a><button class="btn" id="wallet">Connect wallet</button></div>
+  <div><a href="/live" class="hide-s">Live</a><a href="/coins" class="hide-s">Coins</a><a href="/docs" class="hide-s">Docs</a><button class="btn" id="wallet">Connect wallet</button></div>
 </nav></header>
 
 <main class="wrap launch">
   <section>
+    <ol class="flow" aria-label="Steps"><li><a href="/launch" aria-current="step"><b>1</b>Launch a coin <span class="opt">optional</span></a></li><li><a href="/app"><b>2</b>Add liquidity</a></li><li><a href="/keeper"><b>3</b>Run it 24/7</a></li></ol>
     <h1 style="font-size:clamp(28px,4vw,42px)">Launch a coin</h1>
-    <p class="mute">Create the coin here and sign in your wallet. Once it trades, Morph can evolve a Meteora liquidity shape for it from its real trading.</p>
+    <p class="mute">Optional. Fill in a name, ticker and image, then approve in your wallet. Already have a coin? <a href="/app">Go to step 2</a>.</p>
     <form class="form" id="f" autocomplete="off">
       <div>
         <label>Where to launch</label>
@@ -63,6 +64,7 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
         <label class="drop" for="img"><img id="preview" alt=""><span id="imgnote">Choose a square PNG, JPG, GIF or WebP, under 4 MB</span></label>
         <input id="img" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
       </div>
+      <details class="more"><summary>Links and first buy (optional)</summary><div>
       <div class="row2">
         <div><label for="twitter">X / Twitter (optional)</label><input id="twitter" type="text" placeholder="https://x.com/…"></div>
         <div><label for="telegram">Telegram (optional)</label><input id="telegram" type="text" placeholder="https://t.me/…"></div>
@@ -71,6 +73,7 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
         <div><label for="website">Website (optional)</label><input id="website" type="text" placeholder="https://…"></div>
         <div><label for="devbuy">Your first buy, in SOL (optional)</label><input id="devbuy" type="number" min="0" max="50" step="0.01" value="0"></div>
       </div>
+      </div></details>
       <div><button class="btn primary" id="go" type="submit">Launch on pump.fun</button></div>
       <div id="log"></div>
     </form>
@@ -85,14 +88,11 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
         <li>The coin trades on its launchpad's curve (pump.fun or LaunchLab). When it has some trading history, open it in Morph to evolve a Meteora pool shape for it.</li>
       </ol>
     </div>
-    <div class="card" style="margin-top:14px">
-      <h3>Good to know</h3>
-      <ol class="steps">
+    <details class="more"><summary>Good to know</summary><ol class="steps">
         <li>pump.fun launches are built by PumpPortal, a third-party pump.fun API, which charges a small fee on the first buy. LaunchLab launches are built with Raydium's own SDK; LaunchLab takes its usual platform and protocol fees.</li>
         <li>Morph can't change a launchpad's own curve or the pool it graduates into. It adds a Meteora pool next to them.</li>
         <li>Coins can lose all their value. Only spend what you can afford to lose.</li>
-      </ol>
-    </div>
+      </ol></details>
   </aside>
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice</span><span><a href="/app">App</a> · <a href="/docs">Docs</a></span></div></footer>

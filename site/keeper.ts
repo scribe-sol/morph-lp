@@ -266,7 +266,7 @@ async function download() {
   $("dl").addEventListener("click", download);
   const netUI = () => {
     const evm = isEVM();
-    $("evmrow").hidden = !evm;
+    $("evmrow").hidden = !evm; if (evm) ($("more") as HTMLDetailsElement).open = true;
     $("mint").placeholder = evm ? "The coin's 0x address" : "Your coin's mint address";
     $("owner").placeholder = evm ? "Your 0x wallet address (required on EVM)" : "Your wallet address, to run a keeper for your own liquidity";
     $("log").innerHTML = ""; $("dl").hidden = true; setup = null;
@@ -274,6 +274,6 @@ async function download() {
   $("net").addEventListener("change", netUI);
   const qs = new URLSearchParams(location.search), q = qs.get("mint");
   if (qs.get("net") && NET[qs.get("net")!]) { $("net").value = qs.get("net"); netUI(); }
-  if (qs.get("owner")) $("owner").value = qs.get("owner");
+  if (qs.get("owner")) { $("owner").value = qs.get("owner"); ($("more") as HTMLDetailsElement).open = true; }
   if (q) { $("mint").value = q; lookup(); }
 }

@@ -31,3 +31,19 @@ label{font-size:14px;color:var(--mute);display:block}
 footer{border-top:1px solid var(--line);padding:26px 0 44px;color:var(--mute);font-size:14px}
 footer .wrap{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* one path: launch -> add liquidity -> run 24/7 */
+.flow{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px;padding:0;list-style:none;font-size:14px}
+.flow a{display:flex;align-items:center;gap:8px;text-decoration:none;min-height:38px;padding:0 14px 0 8px;border:1px solid var(--line);border-radius:999px;color:var(--mute)}
+.flow a:hover{border-color:var(--ink);color:var(--ink)}
+.flow b{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--line);color:var(--ink);font-size:12px;font-weight:500}
+.flow a[aria-current]{border-color:var(--acc);color:var(--ink);font-weight:500}
+.flow a[aria-current] b{background:var(--acc);color:var(--on-acc)}
+.flow .opt{font-size:12px;opacity:.75;font-weight:400}
+details.more{margin-top:10px;border-top:1px solid var(--line)}
+details.more>summary{cursor:pointer;list-style:none;padding:12px 0;font-size:15px;color:var(--mute)}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+ ";color:var(--acc)}
+details.more[open]>summary::before{content:"− "}
+details.more>div{display:grid;gap:14px;padding-bottom:6px}
+[hidden]{display:none!important}
