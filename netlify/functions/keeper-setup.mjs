@@ -3,6 +3,7 @@
 // Everything the one-click keeper download needs for a coin: its dev wallet, and the dev's Morph (Meteora DLMM)
 // pool for it — the coin/SOL pool where the dev wallet holds positions. Read-only; no keys involved.
 import { PublicKey } from "@solana/web3.js";
+import { getStore } from "@netlify/blobs";
 import { connection, DLMM, handleCached, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
 import { positionsOf } from "../lib/rebalance.mjs";
 import { listCoins } from "../lib/registry.mjs";
@@ -27,20 +28,37 @@ export default handleCached(30, async (req) => {
   const all = await DLMM.getAllLbPairPositionsByUser(conn, dev).catch(() => new Map());
   for (const [pair, info] of all) if (info.tokenX.publicKey.toBase58() === mint.toBase58()) cands.add(pair);
   if (u.searchParams.get("pool")) cands.add(u.searchParams.get("pool"));
+  // The keeper's swarm report names its main pool and the Backstop's own 2% pool. The Backstop pool is part of that
+  // keeper, not a pool to run a second keeper on, so it is never picked as "the" Morph pool.
+  const store = (() => { try { return getStore({ name: "swarm" }); } catch { return null; } })();
+  const reported = new Set(), backstops = new Set();
+  if (store) for (const pool of cands) {
+    const r = await store.get(`${pool}:${dev.toBase58()}`, { type: "json" }).catch(() => null);
+    if (r && !r.none) { reported.add(pool); if (r.backstopPool) backstops.add(r.backstopPool); }
+  }
+  const registered = new Set((await listCoins().catch(() => [])).filter((c) => c.mint === mint.toBase58()).map((c) => c.pool));
   const pools = [];
   for (const pool of cands) {
     try {
       const { dlmm } = await loadPool(pool);
       if (dlmm.tokenX.publicKey.toBase58() !== mint.toBase58() || dlmm.tokenY.publicKey.toBase58() !== SOL) continue; // keeper runs coin/SOL pools
-      const { positions } = await positionsOf(dlmm, dev);
+      const { positions, activeBin } = await positionsOf(dlmm, dev);
       if (!positions.length) continue;
+      const decX = dlmm.tokenX.mint.decimals;
       const sol = positions.reduce((t, p) => t + Number(p.positionData.totalYAmount) / 1e9, 0);
-      pools.push({ pool, positions: positions.length, sol: Math.round(sol * 1e4) / 1e4, binStep: dlmm.lbPair.binStep });
+      const coin = positions.reduce((t, p) => t + Number(p.positionData.totalXAmount) / 10 ** decX, 0);
+      const price = Number(activeBin?.pricePerToken) || 0; // SOL per coin
+      const value = sol + coin * price;
+      const role = backstops.has(pool) ? "backstop" : reported.has(pool) ? "main" : "other";
+      pools.push({ pool, role, positions: positions.length, sol: Math.round(sol * 1e4) / 1e4, valueSol: Math.round(value * 1e4) / 1e4, binStep: dlmm.lbPair.binStep, registered: registered.has(pool) });
     } catch {}
   }
-  pools.sort((a, b) => b.sol - a.sol || b.positions - a.positions);
+  // main pool first: the one the keeper already reports for, then pools registered with Morph, then by total value
+  // (SOL plus coin at today's price). Backstop pools go last.
+  const rank = (p) => (p.role === "main" ? 0 : p.role === "backstop" ? 3 : p.registered ? 1 : 2);
+  pools.sort((a, b) => rank(a) - rank(b) || b.valueSol - a.valueSol || b.positions - a.positions);
   const want = u.searchParams.get("pool");
-  const main = want ? pools.find((p) => p.pool === want) : pools[0];
+  const main = want ? pools.find((p) => p.pool === want) : pools.find((p) => p.role !== "backstop");
   return {
     mint: mint.toBase58(), devWallet: creator || null, devSource: source, wallet: dev.toBase58(), community,
     pool: main?.pool || null, pools,
