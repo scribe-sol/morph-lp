@@ -34,6 +34,22 @@ textarea{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;bord
 .venues label:has(input:checked){border-color:var(--acc)}
 #venuenote{font-size:14px;color:var(--mute);margin-top:6px}
 select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:100%}
+#kset{display:grid;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+#kset[hidden]{display:none}
+#kset #dl{justify-self:start}
+#ksf{display:grid;gap:14px}
+#ksf h4{margin:6px 0 0;font:500 16px Geist,sans-serif}
+.ksg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px}
+@media(max-width:560px){.ksg{grid-template-columns:minmax(0,1fr)}}
+.ksf small,.kck small{display:block;font-size:13px;color:var(--mute);margin-top:4px;line-height:1.35}
+.ksf input{background:var(--bg)}
+.kck{display:flex;gap:10px;align-items:flex-start;color:var(--ink);font-size:15px;cursor:pointer}
+.kck input{width:18px;height:18px;margin-top:2px;flex:none;accent-color:var(--acc)}
+.kx{border-top:1px solid var(--line);padding-top:12px}
+.kxf{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px;margin:12px 0 0 28px}
+.kxf[hidden]{display:none}
+@media(max-width:560px){.kxf{grid-template-columns:minmax(0,1fr);margin-left:0}}
+.kxf .warn{grid-column:1/-1;color:var(--bad);margin:0}
 </style>
 </head>
 <body>
@@ -47,10 +63,16 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
     <ol class="flow" aria-label="Steps"><li><a href="/launch"><b>1</b>Launch a coin <span class="opt">optional</span></a></li><li><a href="/app"><b>2</b>Add liquidity</a></li><li><a href="/keeper" aria-current="step"><b>3</b>Run it 24/7</a></li></ol>
     <h1 style="font-size:clamp(28px,4vw,42px)">Run it 24/7</h1>
     <p class="mute">The keeper moves your Morph liquidity when the price moves, from your own computer. Paste your coin, download the folder, double-click Start.</p>
-    <form class="form" id="f" autocomplete="off">
+    <form class="form" id="f" autocomplete="off" novalidate>
       <div><label for="mint">Coin address</label><input id="mint" type="text" required placeholder="Paste your coin's address"></div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn primary" type="submit">Find my pool</button><button class="btn primary" type="button" id="dl" hidden>Download my keeper</button></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn primary" type="submit">Find my pool</button></div>
       <div id="log"></div>
+      <div id="kset" hidden>
+        <h3>Keeper settings</h3>
+        <p class="small mute" style="margin:2px 0 0">Set these here. They go into the keeper for you, no files to edit.</p>
+        <div id="ksf"></div>
+        <button class="btn primary" type="button" id="dl" hidden>Download my keeper</button>
+      </div>
       <details class="more" id="more"><summary>Not the dev, or another chain?</summary><div>
       <div><label for="owner">Your wallet <span class="mute">(only if you're not the coin's dev)</span></label><input id="owner" type="text" placeholder="Your wallet address, to run a keeper for your own liquidity"></div>
       <div><label for="net">Network</label><select id="net">
@@ -80,14 +102,14 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
     <details class="more"><summary>Anyone can LP</summary><ol class="steps">
         <li>Not just devs: any wallet can add Morph liquidity to a coin's pool in the <a href="/app">Morph app</a> and run its own keeper and Swarm.</li>
         <li>Community keepers split the LP fees they claim: <b>50%</b> back into your shape (your position grows and the pool gets deeper), <b>45%</b> to your wallet, <b>5%</b> to the Morph treasury, which adds liquidity to the main pool.</li>
-        <li>The split is in settings.json and in the open-source keeper, so you can see exactly what it does.</li>
+        <li>You choose how much goes back into your shape in Keeper settings on this page. The open-source keeper shows exactly what it does with it.</li>
         <li><b>Risk:</b> LP can lose money compared with just holding, when the price moves a lot. Fees don't always make up for it. Only add what you can afford to lose.</li>
       </ol></details>
     <details class="more"><summary>Good to know</summary><ol class="steps">
         <li>Your key is only ever typed into a file on your own computer. This page never sees it, and Morph never holds it.</li>
         <li>You need Morph liquidity for the coin first. Deploy it in the <a href="/app">Morph app</a>.</li>
-        <li>The market maker, the Backstop's 2% pool and Last Stand start off. Turn them on in settings.json if you want them.</li>
-        <li>EVM (Robinhood Chain, BNB Chain): the keeper puts your budget into the coin's Uniswap v3 / PancakeSwap v3 pool as the Swarm's shape and keeps it evolving. Four.meme coins trade in a PancakeSwap v2 pair; turn on "createPool" and the keeper opens a v3 pool next to it at the v2 price, and never adds liquidity while the two prices are more than 2% apart.</li>
+        <li>The market maker, the Backstop's 2% pool and Last Stand start off. Turn them on in Keeper settings on this page.</li>
+        <li>EVM (Robinhood Chain, BNB Chain): the keeper puts your budget into the coin's Uniswap v3 / PancakeSwap v3 pool as the Swarm's shape and keeps it evolving. Four.meme coins trade in a PancakeSwap v2 pair; the keeper can open a v3 pool next to it at the v2 price, and never adds liquidity while the two prices are more than 2% apart.</li>
       </ol></details>
   </aside>
 </main>

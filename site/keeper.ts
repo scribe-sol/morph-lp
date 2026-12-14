@@ -56,7 +56,7 @@ RISK
 SAFETY
 - Your private key never leaves this computer. Morph builds the transactions; this program signs them here.
 - It only signs transactions paid by your own wallet, and refuses any other key.
-- Max 24 re-morphs per day (change in settings.json).
+- Max 24 re-morphs per day (set on the keeper page before you download; also in settings.json).
 - Anyone with dev-key.txt controls your wallet. Never share it, upload it, or send it to anyone.
 `;
 const NET: Record<string, { name: string; dex: string; dexName: string; native: string }> = {
@@ -90,7 +90,7 @@ SAFETY
 - It only signs: approving the coin to the ${n.dexName} position manager (for at most what the shape needs), and calls to
   that position manager that mint positions to YOUR wallet, remove YOUR positions, and pay everything back to YOU.
   The position manager's address is built into the keeper; the site cannot change it.
-- Max 24 re-morphs per day (change in settings.json).
+- Max 24 re-morphs per day (set on the keeper page before you download; also in settings.json).
 - LP can lose money compared with just holding when price moves a lot. Not financial advice.
 - Anyone with evm-key.txt controls your wallet. Never share it, upload it, or send it to anyone.
 `; };
@@ -113,8 +113,8 @@ THAT IS IT
 SAFETY
 - Your private key never leaves this computer. Morph builds the transactions; this program signs them here.
 - It only signs transactions paid by your own dev wallet, and refuses any other key.
-- Max 24 re-morphs per day (change in settings.json).
-- Optional extras are off until you turn them on in settings.json: the market maker, the Backstop's
+- Max 24 re-morphs per day (set on the keeper page before you download; also in settings.json).
+- Optional extras are off unless you turned them on on the keeper page (or in settings.json): the market maker, the Backstop's
   own 2% pool, and Last Stand (burns coin from your wallet during slow declines).
 - Anyone with dev-key.txt controls your dev wallet. Never share it, upload it, or send it to anyone.
 `;
@@ -147,6 +147,75 @@ function zip(files: { name: string; data: Uint8Array }[]): Blob {
 
 let setup: any = null;
 
+
+// ---- Keeper settings: chosen on this page, written into settings.json for you ----
+type KF = { id: string; label: string; def: number | boolean; min?: number; max?: number; step?: number; unit?: string; help?: string };
+const num = (f: KF) => `<div class="ksf"><label for="${f.id}">${f.label}${f.unit ? ` <span class="mute">(${f.unit})</span>` : ""}</label><input id="${f.id}" type="number" inputmode="decimal" value="${f.def}" min="${f.min ?? ""}" max="${f.max ?? ""}" step="${f.step ?? "any"}">${f.help ? `<small>${f.help}</small>` : ""}</div>`;
+const chk = (f: KF) => `<label class="kck"><input id="${f.id}" type="checkbox"${f.def ? " checked" : ""}> <span>${f.label}${f.help ? `<small>${f.help}</small>` : ""}</span></label>`;
+const extra = (id: string, title: string, help: string, fields: KF[], warn = "") =>
+  `<div class="kx">${chk({ id, label: title, def: false, help })}<div class="kxf" data-for="${id}" hidden>${fields.map(num).join("")}${warn ? `<p class="small warn">${warn}</p>` : ""}</div></div>`;
+function renderKS() {
+  if (!setup) return;
+  const evm = !!setup.evm, lp = !evm && !!setup.community;
+  let h = `<div class="ksg">${num({ id: "ks-trigger", label: "Re-morph when price is this far to the edge", def: 60, min: 30, max: 90, step: 5, unit: "%", help: "Lower re-morphs more often. Higher waits longer." })}
+    ${num({ id: "ks-maxday", label: "Max re-morphs per day", def: 24, min: 1, max: 48, step: 1 })}
+    ${num({ id: "ks-gen", label: "Swarm evolves every", def: 60, min: 15, max: 240, step: 5, unit: "minutes" })}
+    ${num({ id: "ks-slip", label: "Slippage", def: 1, min: 0.5, max: 5, step: 0.5, unit: "%" })}</div>
+    ${chk({ id: "ks-jarvis", label: "Jarvis", def: true, help: "Retires agents that keep failing and rolls back bad changes." })}`;
+  if (evm) {
+    h += `<div class="ksg">${num({ id: "ks-gas", label: "Leave this much for gas", def: 0.01, min: 0.001, max: 1, step: 0.001, unit: NET[setup.net].native })}`;
+    if (setup.create) h += num({ id: "ks-dev", label: "Don't add liquidity if v3 and v2 prices differ by more than", def: 2, min: 0.5, max: 2, step: 0.5, unit: "%" });
+    h += `</div>`;
+    if (setup.create) h += chk({ id: "ks-create", label: "Open a v3 pool at the v2 price", def: true, help: "Only after the v2 price holds steady." });
+  } else {
+    if (lp) h += `<div class="ksg">${num({ id: "ks-back", label: "Share of your LP fees put back into your shape", def: 50, min: 0, max: 95, step: 5, unit: "%", help: "The rest goes to your wallet. 5% always goes to the Morph treasury." })}</div>`;
+    else h += `${chk({ id: "ks-cfees", label: "Put creator fees into the pool", def: true })}<div class="ksg">${num({ id: "ks-topup", label: "…once this much is waiting", def: 0.05, min: 0.01, max: 5, step: 0.01, unit: "SOL" })}</div>`;
+    h += `<h4>Extras <span class="mute">(off unless you turn them on)</span></h4>`;
+    h += extra("ks-mm", "Market maker", "Adds coin from your wallet above price, so the coin side keeps up with the SOL side.", [
+      { id: "ks-mm-share", label: "Max share of your wallet's coin per top-up", def: 25, min: 1, max: 25, step: 1, unit: "%" },
+      { id: "ks-mm-gap", label: "Min time between top-ups", def: 15, min: 15, max: 1440, step: 5, unit: "minutes" },
+      { id: "ks-mm-day", label: "Max coins per day", def: 5000000, min: 0, step: 100000 },
+      { id: "ks-mm-total", label: "Max coins in total", def: 10000000, min: 0, step: 100000 }]);
+    h += extra("ks-bp", "Backstop's own pool", "A second pool at a higher fee for the Backstop agent. Creating a pool costs a small SOL fee.", [
+      { id: "ks-bp-fee", label: "Pool fee", def: 2, min: 1, max: 5, step: 0.5, unit: "%" }]);
+    if (!lp) h += extra("ks-ls", "Last Stand", "Burns coin from your wallet during slow declines, sized by the creator fees earned.", [
+      { id: "ks-ls-drop", label: "Wakes after the price drops", def: 15, min: 5, max: 50, step: 1, unit: "%" },
+      { id: "ks-ls-hours", label: "…over", def: 2, min: 1, max: 24, step: 1, unit: "hours" },
+      { id: "ks-ls-wallet", label: "Max share of your wallet's coin per burn", def: 10, min: 1, max: 10, step: 1, unit: "%" },
+      { id: "ks-ls-gap", label: "Min time between burns", def: 15, min: 15, max: 1440, step: 5, unit: "minutes" }],
+      "Burned coin is gone for good.");
+  }
+  $("ksf").innerHTML = h;
+  $("ksf").querySelectorAll(".kx > .kck input").forEach((c: HTMLInputElement) => {
+    const box = $("ksf").querySelector(`.kxf[data-for="${c.id}"]`) as HTMLElement;
+    c.addEventListener("change", () => { box.hidden = !c.checked; });
+  });
+  // show the limit right away when a number is out of range
+  $("ksf").querySelectorAll('input[type="number"]').forEach((el: HTMLInputElement) => {
+    el.addEventListener("change", () => { if (el.value.trim() !== "") el.value = String(kv(el.id, Number(el.value))); });
+  });
+}
+const showDl = (v: boolean) => { $("dl").hidden = !v; $("kset").hidden = !v; if (v) renderKS(); };
+// a number field clamped to its own min/max; the default when empty
+const kv = (id: string, d: number) => {
+  const el = document.getElementById(id) as HTMLInputElement | null; if (!el) return d;
+  let x = Number(el.value); if (!isFinite(x) || el.value.trim() === "") return d;
+  if (el.min !== "") x = Math.max(Number(el.min), x); if (el.max !== "") x = Math.min(Number(el.max), x); return x;
+};
+const kc = (id: string, d: boolean) => { const el = document.getElementById(id) as HTMLInputElement | null; return el ? el.checked : d; };
+function kBase() {
+  return { checkEverySeconds: 60, trigger: kv("ks-trigger", 60) / 100, maxReMorphsPerDay: Math.round(kv("ks-maxday", 24)), slippagePct: kv("ks-slip", 1),
+    swarm: { enabled: true, generationMinutes: Math.round(kv("ks-gen", 60)) }, jarvis: { enabled: kc("ks-jarvis", true) } };
+}
+function kExtras() {
+  const mm = kc("ks-mm", false), bp = kc("ks-bp", false), ls = kc("ks-ls", false);
+  return {
+    marketMaker: mm ? { enabled: true, maxShareOfWalletPerTopUp: kv("ks-mm-share", 25) / 100, minMinutesBetween: kv("ks-mm-gap", 15), maxPerDay: kv("ks-mm-day", 5e6), maxTotal: kv("ks-mm-total", 1e7) } : { enabled: false },
+    backstopPool: bp ? { enabled: true, feePct: kv("ks-bp-fee", 2), binStep: 100 } : { enabled: false },
+    lastStand: ls ? { enabled: true, dropPct: kv("ks-ls-drop", 15), hours: kv("ks-ls-hours", 2), maxWalletPct: kv("ks-ls-wallet", 10), minMinutes: kv("ks-ls-gap", 15) } : { enabled: false },
+  };
+}
+
 const isEVM = () => $("net").value !== "solana";
 async function lookupEVM() {
   const net = $("net").value, n = NET[net], coin = $("mint").value.trim(), owner = $("owner").value.trim();
@@ -165,7 +234,7 @@ async function lookupEVM() {
     else return log(`This coin has no ${esc(n.dexName)} pool and no v2 pair against ${esc(n.native)}.`, "err");
     if (!j.pool && !(Number($("bn").value) > 0 || Number($("bc").value) > 0)) log("Set a budget above, so the keeper knows how much to put in.", "err");
     setup = { evm: true, net, coin, wallet: owner, sym, create: !j.pool && !!j.v2, hasPositions: !!j.positions?.length };
-    $("dl").hidden = false;
+    showDl(true);
   } catch (err: any) { log(esc(err?.message ?? err), "err"); }
 }
 async function downloadEVM() {
@@ -178,8 +247,8 @@ async function downloadEVM() {
     if (!prog.ok) throw new Error("couldn't load the keeper program");
     const sym = ($("sym").value.trim() || setup.sym || "coin").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10) || "COIN";
     const settings = { site: "https://morphliquidity.fun", chain: setup.net, dex: n.dex, coin: setup.coin, wallet: setup.wallet, budget,
-      createPool: setup.create, poolFee: 10000, maxV2Deviation: 0.02, gasReserve: 0.01, checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 24,
-      slippagePct: 1, binPct: 1, swarm: { enabled: true, generationMinutes: 60 }, jarvis: { enabled: true } };
+      createPool: setup.create && kc("ks-create", true), poolFee: 10000, maxV2Deviation: kv("ks-dev", 2) / 100, gasReserve: kv("ks-gas", 0.01),
+      binPct: 1, ...kBase() };
     const enc = new TextEncoder(), dir = `MorphKeeper-${sym}-${setup.net}/`;
     const blob = zip([
       { name: dir + "morph-evm-keeper.mjs", data: new Uint8Array(await prog.arrayBuffer()) },
@@ -199,7 +268,7 @@ async function downloadEVM() {
 
 async function lookup(e?: Event) {
   e?.preventDefault();
-  $("log").innerHTML = ""; $("dl").hidden = true; setup = null;
+  $("log").innerHTML = ""; setup = null; showDl(false);
   if (isEVM()) return lookupEVM();
   const mint = $("mint").value.trim(), owner = $("owner").value.trim();
   if (!mint) return log("Paste your coin's address.", "err");
@@ -217,7 +286,7 @@ async function lookup(e?: Event) {
     log(`Morph pool: <code>${esc(short(j.pool))}</code> · ${p.positions} positions · ${v}.`, "ok");
     if (j.pools.some((x: any) => x.role === "backstop")) log("The Backstop's 2% pool is run by this same keeper, so there's nothing extra to set up for it.");
     setup = j;
-    $("dl").hidden = false;
+    showDl(true);
   } catch (err: any) { log(esc(err?.message ?? err), "err"); }
 }
 
@@ -231,19 +300,14 @@ async function download() {
     if (!prog.ok) throw new Error("couldn't load the keeper program");
     const sym = ($("sym").value.trim() || "coin").toUpperCase();
     const lp = !!setup.community;
-    const split = { pool: 0.5, owner: 0.45, treasury: 0.05, treasuryWallet: setup.treasury || null };
+    const back = kv("ks-back", 50) / 100;
+    const split = { pool: back, owner: Math.round((0.95 - back) * 100) / 100, treasury: 0.05, treasuryWallet: setup.treasury || null };
     const settings: any = lp ? {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.wallet,
-      checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 24, slippagePct: 1,
-      creatorFeesToPool: false, topUpAtSol: 0,
-      swarm: { enabled: true, generationMinutes: 60 }, feeSplit: split,
-      marketMaker: { enabled: false }, backstopPool: { enabled: false }, lastStand: { enabled: false },
+      ...kBase(), creatorFeesToPool: false, topUpAtSol: 0, feeSplit: split, ...kExtras(),
     } : {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.devWallet,
-      checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 24, slippagePct: 1,
-      creatorFeesToPool: true, topUpAtSol: 0.05,
-      swarm: { enabled: true, generationMinutes: 60 },
-      marketMaker: { enabled: false }, backstopPool: { enabled: false }, lastStand: { enabled: false },
+      ...kBase(), creatorFeesToPool: kc("ks-cfees", true), topUpAtSol: kv("ks-topup", 0.05), ...kExtras(),
     };
     const enc = new TextEncoder();
     const dir = `MorphKeeper-${sym}/`;
@@ -271,7 +335,7 @@ async function download() {
     $("evmrow").hidden = !evm; if (evm) ($("more") as HTMLDetailsElement).open = true;
     $("mint").placeholder = evm ? "The coin's 0x address" : "Your coin's mint address";
     $("owner").placeholder = evm ? "Your 0x wallet address (required on EVM)" : "Your wallet address, to run a keeper for your own liquidity";
-    $("log").innerHTML = ""; $("dl").hidden = true; setup = null;
+    $("log").innerHTML = ""; setup = null; showDl(false);
   };
   $("net").addEventListener("change", netUI);
   const qs = new URLSearchParams(location.search), q = qs.get("mint");
