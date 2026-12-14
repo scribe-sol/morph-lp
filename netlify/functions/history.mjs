@@ -35,7 +35,9 @@ export default handleCached(30, async (req) => {
   // Transactions never change, so each one is read from the RPC once and cached (keeps us under rate limits).
   const store = getStore({ name: "tx-cache" });
   const seen = new Map();
-  await Promise.all(ok.map(async (s) => { const v = await store.get(s.signature, { type: "json" }).catch(() => null); if (v) seen.set(s.signature, v); }));
+  // v2: the cache keeps every account the transaction touched, so the same transaction can be checked against any pool.
+  // (v1 stored "touches the pool" for whichever pool asked first, so two coins from one wallet shared a history.)
+  await Promise.all(ok.map(async (s) => { const v = await store.get("v2:" + s.signature, { type: "json" }).catch(() => null); if (v) seen.set(s.signature, v); }));
   const need = ok.filter((s) => !seen.has(s.signature));
   const rpcOne = async (sig) => {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -57,19 +59,24 @@ export default handleCached(30, async (req) => {
     await Promise.all(chunk.map(async (s, k) => {
       if (!got[k]) return;
       // keep only what we use, and only the accounts that matter here
-      const v = { pool: got[k].keys.includes(pool), oi: got[k].keys.indexOf(owner), logs: got[k].logs.filter((l) => l.includes("Instruction: ")), pre: got[k].pre, post: got[k].post, time: got[k].time };
+      const v = { keys: got[k].keys, oi: got[k].keys.indexOf(owner), logs: got[k].logs.filter((l) => l.includes("Instruction: ")), pre: got[k].pre, post: got[k].post, time: got[k].time };
       v.solDelta = v.oi >= 0 ? (v.post[v.oi] - v.pre[v.oi]) / 1e9 : 0; delete v.pre; delete v.post;
       seen.set(s.signature, v);
-      await store.setJSON(s.signature, v).catch(() => {});
+      await store.setJSON("v2:" + s.signature, v).catch(() => {});
     }));
   }
-  const rows = [];
+  const rows = [], feeRows = [];
   for (const s of ok) {
     const v = seen.get(s.signature);
-    const fees = v?.logs?.some((l) => /Instruction: Collect(Coin)?CreatorFee/.test(l));
-    if (!v?.pool && !fees) continue;
-    rows.push({ sig: s.signature, time: v.time ?? s.blockTime, kind: label(v.logs), solDelta: v.solDelta });
+    if (!v) continue;
+    const row = { sig: s.signature, time: v.time ?? s.blockTime, kind: label(v.logs), solDelta: v.solDelta };
+    if (v.keys?.includes(pool)) rows.push(row);
+    else if (v.logs?.some((l) => /Instruction: Collect(Coin)?CreatorFee/.test(l))) feeRows.push(row);
   }
+  // pump.fun creator fees are claimed per dev wallet, not per coin: only show a claim on this pool's log when it was
+  // part of a move on this pool (the keeper claims right before it re-morphs)
+  for (const f of feeRows) if (rows.some((r) => Math.abs(r.time - f.time) <= 180)) rows.push(f);
+  rows.sort((a, b) => b.time - a.time);
   // Group transactions sent within 2 minutes of each other into one action.
   // A group that pulls liquidity and puts it back (after the first deploy) is one re-morph.
   const asc = [...rows].reverse();
