@@ -128,6 +128,7 @@ async function swarm() {
     const r = await j(`/api/swarm?pool=${poolAddr}&owner=${dev}`);
     if (r.none || !r.agents) return noKeeper();
     keeperPanel(r);
+    armor(r.armor);
     const mins = Math.max(0, Math.round((r.nextEvolutionAt - Date.now()) / 60000));
     $("swgen").textContent = `· generation ${r.generation} · next evolution in ${mins} min`;
     const last = r.history?.[r.history.length - 1];
@@ -149,13 +150,14 @@ function showTab(name: string) {
 }
 document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) => b.addEventListener("click", () => { showTab(b.dataset.tab!); history_replace(b.dataset.tab!); }));
 function history_replace(t: string) { try { window.history.replaceState(null, "", `${location.pathname}${location.search}#${t}`); } catch {} }
-{ const t = location.hash.slice(1); if (["liquidity", "swarm", "keeper", "activity"].includes(t)) showTab(t); }
+{ const t = location.hash.slice(1); if (["liquidity", "swarm", "armor", "keeper", "activity"].includes(t)) showTab(t); }
 
 const keeperUrl = () => `/keeper?mint=${COIN}${(q.get("owner") || "") ? `&owner=${encodeURIComponent(q.get("owner")!)}` : ""}`;
 const since = (ms: number) => { const s = Math.max(0, (Date.now() - ms) / 1000); return s < 90 ? `${Math.round(s)}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
 function noKeeper() {
   $("s-keeper").textContent = "Not set up"; $("s-keeper").className = "warn"; $("kpsum").textContent = "";
   const box = `<div class="kempty"><b>No keeper is reporting for $${esc(sym)} yet.</b><p class="mute" style="margin:6px 0 0">Without one, this coin's liquidity only moves when someone re-morphs it by hand. The keeper runs on your own computer and shows up here once it starts.</p><a class="btn primary" href="${keeperUrl()}">Set up the keeper</a></div>`;
+  $("s-inr").textContent = "—";
   $("kpanel").innerHTML = box; $("swarm").innerHTML = box; $("swgen").textContent = ""; $("memory").innerHTML = `<p class="mute">Starts once the keeper is running.</p>`; $("memsum").textContent = "";
 }
 function keeperPanel(r: any) {
@@ -170,11 +172,65 @@ function keeperPanel(r: any) {
   card("Swarm", `Generation ${r.generation}`, `Next evolution in ${mins} min (every ${r.minutes || 60} min).`);
   if (r.jarvis?.streak) { const s = r.jarvis.streak; const w = Object.entries(s).filter(([, n]: any) => n > 0).map(([k, n]: any) => `${k[0].toUpperCase() + k.slice(1)} ${n}`).join(", "); card("Jarvis", w ? "Strikes" : "No strikes", w || "Every agent earned last generation."); }
   if (r.feeSplit) card("LP fee split", `${Math.round(r.feeSplit.pool * 100)} / ${Math.round(r.feeSplit.owner * 100)} / ${Math.round(r.feeSplit.treasury * 100)}`, `Back into the shape / to the wallet / Morph treasury. Sent to the treasury so far: ${fmt(r.feeSplit.toTreasury || 0)} SOL.`);
+  if (r.armor) card("Armor", "On", `Range Rescue, auto-compound and the Truth Card. Time in range today: ${r.armor.range?.pct24h ?? "tracking"}${r.armor.range?.pct24h != null ? "%" : ""}.`);
+  else card("Armor", "Not yet", `This keeper is an older version. <a href="${keeperUrl()}">Download the new one</a> and swap the program file (keep your key and state).`);
   card("Backstop's own pool", r.backstopPool ? "On" : "Off", r.backstopPool ? `<a href="https://app.meteora.ag/dlmm/${esc(r.backstopPool)}" target="_blank" rel="noopener">View the pool</a>` : "");
   if (r.lastStand) card("Last Stand", r.lastStand.enabled ? (r.lastStand.awake ? `<span class="warn">Awake</span>` : "Watching") : "Off", r.lastStand.enabled ? `${esc(r.lastStand.why || "")}${r.lastStand.totalCoin ? ` · burned ${fmt(r.lastStand.totalCoin)} so far` : ""}` : "");
   if (r.quiet) card("Quiet mode", r.quiet.on ? "On" : "Off", esc(r.quiet.why || ""));
   if (r.quiet && "sleep" in r.quiet) card("Sleep mode", r.quiet.sleep ? `<span class="warn">Asleep</span>` : "Awake", r.quiet.sleep ? `Since ${r.quiet.sleepSince ? new Date(r.quiet.sleepSince).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "recently"}. One tight band at price, evolution paused until volume is back over 35% of normal.` : "Winds the shape down when an hour trades under 15% of normal.");
   $("kpanel").innerHTML = `<div class="kgrid">${cards.join("")}</div><p class="mute small" style="margin-top:14px">Want different settings? <a href="${keeperUrl()}">Download the keeper again</a> with new settings and swap the folder (keep your key file).</p>`;
+}
+// ---- Armor: Truth Card, time in range, alerts ----
+const sgn = (x: number, d = 4) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${fmt(Math.abs(Math.round(x * 10 ** d) / 10 ** d))}`;
+function armor(a: any) {
+  if (!a) { $("s-inr").textContent = "—"; return; }
+  const rg = a.range || {};
+  $("s-inr").textContent = rg.pct24h == null ? "Tracking…" : `${rg.pct24h}%`;
+  $("s-inr").className = rg.pct24h == null ? "" : rg.pct24h >= 95 ? "ok" : rg.pct24h < 80 ? "warn" : "";
+  const st = (t: string, v: string, p = "") => `<div class="stat"><small>${t}</small><b>${v}</b>${p ? `<small>${p}</small>` : ""}</div>`;
+  const pc = (x: any) => (x == null ? "Tracking…" : `${x}%`);
+  $("range").innerHTML = st("Last 24 hours", pc(rg.pct24h)) + st("Last 7 days", pc(rg.pct7d)) + st("Last 30 days", pc(rg.pct30d), "Phase 1 gate: 95%")
+    + st("Right now", rg.outSince ? `<span class="warn">Out of range</span>` : `<span class="ok">In range</span>`, rg.outSince ? `since ${new Date(rg.outSince).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "")
+    + st("Range Rescues", String(rg.rescues || 0), `${rg.episodes || 0} time${rg.episodes === 1 ? "" : "s"} out of range`);
+  const t = a.truth;
+  if (t) {
+    const cls = t.vsHoldSol > 0 ? "pos" : t.vsHoldSol < 0 ? "neg" : "";
+    $("trsum").textContent = `· since ${new Date(t.since).toLocaleDateString([], { month: "short", day: "numeric" })} (${t.days} days)`;
+    const it = (k: string, v: string) => `<div><small>${k}</small><span class="v">${v}</span></div>`;
+    $("truth").innerHTML = `<div class="tcard"><div class="big"><b class="${cls}">${sgn(t.vsHoldSol)} SOL</b><span class="mute">vs simply holding${t.vsHoldPct != null ? ` (${sgn(t.vsHoldPct, 2)}%)` : ""}</span></div>
+      ${it("Value now", `${fmt(t.valueSol)} SOL`)}${it("Holding instead", `${fmt(t.holdSol)} SOL`)}${it("LP fees earned", `${fmt(t.feesSol)} SOL`)}
+      ${it("Taken out", `${fmt(t.outSol)} SOL`)}${it("Put in since", `${fmt(t.putInSol)} SOL${t.putInCoin ? ` + ${fmt(t.putInCoin)} ${esc(sym)}` : ""}`)}${it("Creator fees added", `${fmt(t.creatorFeesSol)} SOL`)}
+      ${it("Fees compounded", `${fmt(t.compoundedSol)} SOL in ${t.compounds}`)}${it("Price since start", t.priceChangePct == null ? "—" : `${sgn(t.priceChangePct, 2)}%`)}${it("Time in range (24h)", pc(rg.pct24h))}</div>
+      <div class="tact"><button class="btn" id="tdl">Download card</button></div>`;
+    $("tdl").addEventListener("click", () => cardImage(t, rg));
+  }
+  const ev = (a.events || []).slice().reverse();
+  $("alerts").innerHTML = ev.length ? ev.map((e: any) => `<tr><td style="white-space:nowrap" class="mute">${since(e.at)}</td><td>${esc(e.text)}</td></tr>`).join("") : `<tr><td class="mute">Nothing yet.</td></tr>`;
+}
+// a shareable 1200×675 image of the card
+function cardImage(t: any, rg: any) {
+  const c = document.createElement("canvas"); c.width = 1200; c.height = 675;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#f2e2cd"; g.fillRect(0, 0, 1200, 675);
+  const ink = "#141216", acc = "#6a3fd6", mute = "#5f5864";
+  const done = (logo?: HTMLImageElement) => {
+    if (logo) g.drawImage(logo, 60, 48, 190, 190 * logo.height / logo.width);
+    g.fillStyle = ink; g.font = "700 46px Geist, sans-serif"; g.fillText(`$${sym} Truth Card`, 290, 100);
+    g.fillStyle = mute; g.font = "24px Geist, sans-serif"; g.fillText(`Morph liquidity vs simply holding · since ${new Date(t.since).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}`, 290, 140);
+    g.fillStyle = t.vsHoldSol >= 0 ? acc : "#b3261e"; g.font = "700 96px Geist, sans-serif";
+    g.fillText(`${sgn(t.vsHoldSol)} SOL`, 60, 320);
+    g.fillStyle = mute; g.font = "28px Geist, sans-serif"; g.fillText(`vs holding${t.vsHoldPct != null ? ` (${sgn(t.vsHoldPct, 2)}%)` : ""}`, 64, 365);
+    const cells: [string, string][] = [["Value now", `${fmt(t.valueSol)} SOL`], ["Holding instead", `${fmt(t.holdSol)} SOL`], ["LP fees earned", `${fmt(t.feesSol)} SOL`],
+      ["Time in range 24h", rg.pct24h == null ? "tracking" : `${rg.pct24h}%`], ["Fees compounded", `${fmt(t.compoundedSol)} SOL`], ["Price since start", t.priceChangePct == null ? "—" : `${sgn(t.priceChangePct, 2)}%`]];
+    cells.forEach(([k, v], i) => {
+      const x = 60 + (i % 3) * 370, y = 440 + Math.floor(i / 3) * 100;
+      g.fillStyle = mute; g.font = "22px Geist, sans-serif"; g.fillText(k, x, y);
+      g.fillStyle = ink; g.font = "500 34px Geist, sans-serif"; g.fillText(v, x, y + 42);
+    });
+    g.fillStyle = acc; g.font = "500 24px Geist, sans-serif"; g.fillText("morphliquidity.fun/live", 60, 640);
+    c.toBlob((b) => { if (!b) return; const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `${sym}-truth-card.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10_000); });
+  };
+  const img = new Image(); img.onload = () => done(img); img.onerror = () => done(); img.src = "/logo.png";
 }
 function memory(m: any) {
   if (!m) return;

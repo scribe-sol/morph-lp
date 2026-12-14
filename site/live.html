@@ -51,6 +51,12 @@ table.pos th{color:var(--mute);font-weight:500}
 .ok{color:var(--acc)}.warn{color:var(--bad)}
 .kempty{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
 .kempty .btn{margin-top:10px}
+.tcard{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px 18px}
+.tcard .big{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 14px}
+.tcard .big b{font:500 clamp(30px,5vw,44px)/1.1 Geist,sans-serif;font-variant-numeric:tabular-nums}
+.tcard small{display:block;color:var(--mute);font-size:13px}.tcard span.v{font:500 18px Geist,sans-serif;font-variant-numeric:tabular-nums}
+.tcard .pos{color:var(--acc)}.tcard .neg{color:var(--bad)}
+.tact{display:flex;gap:10px;margin-top:12px}
 </style>
 </head>
 <body>
@@ -73,11 +79,12 @@ table.pos th{color:var(--mute);font-weight:500}
     <div class="stat" title="pump.fun keeps creator fees per dev wallet, so this is shared by every coin the wallet launched."><small>Creator fees waiting (dev wallet)</small><b id="s-cf">—</b></div>
     <div class="stat"><small>Re-morphs</small><b id="s-rm">—</b></div>
     <div class="stat"><small>Positions</small><b id="s-npos">—</b></div>
+    <div class="stat"><small>Time in range (24h)</small><b id="s-inr">—</b></div>
     <div class="stat"><small>Keeper</small><b id="s-keeper">—</b></div>
     <div class="stat"><small>Last update</small><b id="s-upd">—</b></div>
   </div>
   <nav class="tabs" role="tablist" aria-label="Dashboard">
-    <button role="tab" data-tab="liquidity" aria-selected="true">Liquidity</button><button role="tab" data-tab="swarm" aria-selected="false">Swarm</button><button role="tab" data-tab="keeper" aria-selected="false">Keeper</button><button role="tab" data-tab="activity" aria-selected="false">Activity</button>
+    <button role="tab" data-tab="liquidity" aria-selected="true">Liquidity</button><button role="tab" data-tab="swarm" aria-selected="false">Swarm</button><button role="tab" data-tab="armor" aria-selected="false">Armor</button><button role="tab" data-tab="keeper" aria-selected="false">Keeper</button><button role="tab" data-tab="activity" aria-selected="false">Activity</button>
   </nav>
   <section class="tabp" data-panel="liquidity">
   <div class="chartbox">
@@ -94,6 +101,16 @@ table.pos th{color:var(--mute);font-weight:500}
   <h3 style="margin-top:28px">Memory <span class="mute" id="memsum" style="font-weight:400;font-size:15px"></span></h3>
   <p class="mute" style="margin:-4px 0 10px">Every shape the keeper puts in the pool is remembered with how it did: fees per SOL per hour, how long price stayed in the Scalper's band, and why it ended. When the Swarm mutates, it picks the width remembered shapes earned most at. If price keeps escaping fast the Scalper widens; if it stays calm it tightens. And it learns by time of day: if wider shapes keep paying better at night, the whole shape leans wider at night (up to 20%).</p>
   <div id="memory"><p class="mute">Learning from the first shapes…</p></div>
+  </section>
+  <section class="tabp" data-panel="armor" hidden>
+  <h3>Truth Card <span class="mute" id="trsum" style="font-weight:400;font-size:15px"></span></h3>
+  <p class="mute small">Value of the Morph liquidity now, plus anything taken out, against simply holding everything that went in. Losses show here too.</p>
+  <div id="truth"><p class="mute">Starts once the keeper reports with Armor.</p></div>
+  <h3 style="margin-top:28px">Time in range</h3>
+  <div class="stats" id="range"></div>
+  <h3 style="margin-top:28px">Alerts</h3>
+  <p class="mute small">Out of range, Jarvis, sleep and wake, failed re-morphs. Keepers can also send these to Telegram.</p>
+  <table class="pos"><tbody id="alerts"><tr><td class="mute">Nothing yet.</td></tr></tbody></table>
   </section>
   <section class="tabp" data-panel="keeper" hidden>
   <h3>Keeper <span class="mute" id="kpsum" style="font-weight:400;font-size:15px"></span></h3>

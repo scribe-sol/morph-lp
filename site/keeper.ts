@@ -49,6 +49,13 @@ FEE SPLIT (in settings.json, "feeSplit")
 - The treasury adds liquidity to the main Morph pool. Small treasury amounts wait until they add up to 0.002 SOL.
 - The keeper only signs a treasury transfer to that exact address and for at most what it owes.
 
+ARMOR (in settings.json, "armor")
+- Range Rescue: if price leaves the shape after the daily re-morph limit is used up, it rebuilds anyway, up to 6 times a day.
+- Auto-compound: once LP fees waiting pass "compoundAtSol" and nothing has re-morphed for "compoundEveryHours",
+  it claims them and puts them back into the shape.
+- Truth Card: your liquidity's value against simply holding what went in, on your dashboard (Armor tab).
+- Telegram alerts (optional): put a bot token and chat id in "armor.telegram". The token stays on this computer.
+
 RISK
 - LP can lose money compared with just holding when the price moves a lot. Fees don't always make up for it.
 - Only add what you can afford to lose. Not financial advice.
@@ -110,6 +117,13 @@ THAT IS IT
 - Everything it does is written to keeper-log.txt.
 - To stop: close the window.
 
+ARMOR (in settings.json, "armor")
+- Range Rescue: if price leaves the shape after the daily re-morph limit is used up, it rebuilds anyway, up to 6 times a day.
+- Auto-compound: once LP fees waiting pass "compoundAtSol" and nothing has re-morphed for "compoundEveryHours",
+  it claims them and puts them back into the shape.
+- Truth Card: the liquidity's value against simply holding what went in, on the coin's dashboard (Armor tab).
+- Telegram alerts (optional): put a bot token and chat id in "armor.telegram". The token stays on this computer.
+
 SAFETY
 - Your private key never leaves this computer. Morph builds the transactions; this program signs them here.
 - It only signs transactions paid by your own dev wallet, and refuses any other key.
@@ -170,6 +184,12 @@ function renderKS() {
   } else {
     if (lp) h += `<div class="ksg">${num({ id: "ks-back", label: "Share of your LP fees put back into your shape", def: 50, min: 0, max: 95, step: 5, unit: "%", help: "The rest goes to your wallet. 5% always goes to the Morph treasury." })}</div>`;
     else h += `${chk({ id: "ks-cfees", label: "Put creator fees into the pool", def: true })}<div class="ksg">${num({ id: "ks-topup", label: "…once this much is waiting", def: 0.05, min: 0.01, max: 5, step: 0.01, unit: "SOL" })}</div>`;
+    h += `<h4>Armor</h4>`;
+    h += chk({ id: "ks-rescue", label: "Range Rescue", def: true, help: "If price leaves the shape after the daily re-morph limit is used up, rebuild anyway (up to 6 times a day)." });
+    h += chk({ id: "ks-comp", label: "Auto-compound LP fees", def: true, help: "Claims LP fees and puts them back into the shape once they're worth it." });
+    h += `<div class="ksg">${num({ id: "ks-comp-at", label: "…once fees waiting reach", def: 0.03, min: 0.005, max: 5, step: 0.005, unit: "SOL" })}${num({ id: "ks-comp-h", label: "…and nothing re-morphed for", def: 3, min: 0.5, max: 48, step: 0.5, unit: "hours" })}</div>`;
+    h += `<div class="ksg"><div class="ksf"><label for="ks-tg-token">Telegram alerts: bot token <span class="mute">(optional)</span></label><input id="ks-tg-token" type="text" autocomplete="off" spellcheck="false" placeholder="123456:ABC…"><small>Make a bot with @BotFather. The token only goes into settings.json on your computer.</small></div>
+      <div class="ksf"><label for="ks-tg-chat">Telegram chat id</label><input id="ks-tg-chat" type="text" autocomplete="off" spellcheck="false" placeholder="your chat id"><small>Message your bot once, then get the id from @userinfobot.</small></div></div>`;
     h += `<h4>Extras <span class="mute">(off unless you turn them on)</span></h4>`;
     h += extra("ks-mm", "Market maker", "Adds coin from your wallet above price, so the coin side keeps up with the SOL side.", [
       { id: "ks-mm-share", label: "Max share of your wallet's coin per top-up", def: 25, min: 1, max: 25, step: 1, unit: "%" },
@@ -206,6 +226,12 @@ const kc = (id: string, d: boolean) => { const el = document.getElementById(id) 
 function kBase() {
   return { checkEverySeconds: 60, trigger: kv("ks-trigger", 60) / 100, maxReMorphsPerDay: Math.round(kv("ks-maxday", 24)), slippagePct: kv("ks-slip", 1),
     swarm: { enabled: true, generationMinutes: Math.round(kv("ks-gen", 60)) }, jarvis: { enabled: kc("ks-jarvis", true) } };
+}
+function kArmor() {
+  const tok = ((document.getElementById("ks-tg-token") as HTMLInputElement | null)?.value || "").trim();
+  const chat = ((document.getElementById("ks-tg-chat") as HTMLInputElement | null)?.value || "").trim();
+  return { armor: { enabled: true, rangeRescue: kc("ks-rescue", true), rescuePerDay: 6, autoCompound: kc("ks-comp", true), compoundAtSol: kv("ks-comp-at", 0.03), compoundEveryHours: kv("ks-comp-h", 3),
+    telegram: tok && chat ? { botToken: tok, chatId: chat } : undefined } };
 }
 function kExtras() {
   const mm = kc("ks-mm", false), bp = kc("ks-bp", false), ls = kc("ks-ls", false);
@@ -304,10 +330,10 @@ async function download() {
     const split = { pool: back, owner: Math.round((0.95 - back) * 100) / 100, treasury: 0.05, treasuryWallet: setup.treasury || null };
     const settings: any = lp ? {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.wallet,
-      ...kBase(), creatorFeesToPool: false, topUpAtSol: 0, feeSplit: split, ...kExtras(),
+      ...kBase(), creatorFeesToPool: false, topUpAtSol: 0, feeSplit: split, ...kExtras(), ...kArmor(),
     } : {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.devWallet,
-      ...kBase(), creatorFeesToPool: kc("ks-cfees", true), topUpAtSol: kv("ks-topup", 0.05), ...kExtras(),
+      ...kBase(), creatorFeesToPool: kc("ks-cfees", true), topUpAtSol: kv("ks-topup", 0.05), ...kExtras(), ...kArmor(),
     };
     const enc = new TextEncoder();
     const dir = `MorphKeeper-${sym}/`;
