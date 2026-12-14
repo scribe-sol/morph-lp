@@ -13,6 +13,7 @@ import { initMemory, openShape, closeShape, tickShape, pickWidth, nudge, memoryR
 import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport, sleepGenome } from "./quiet.mjs";
 import { treasuryTxOk } from "./feesplit.mjs";
 import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJarvis } from "./jarvis.mjs";
+import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport } from "./armor.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const cfg = JSON.parse(readFileSync(join(DIR, "settings.json"), "utf8"));
@@ -91,7 +92,14 @@ async function main() {
   const trigger = Number(cfg.trigger) || 0.6, every = Math.max(30, Number(cfg.checkEverySeconds) || 60), cap = Number(cfg.maxReMorphsPerDay) || 24;
   const qOpt = quietOpts(cfg);
   const jOpt = jarvisOpts(cfg);
+  const aOpt = armorOpts(cfg);
+  // Armor alerts: a line in the log, an entry in the public feed on /live, and a Telegram message if one is set up
+  const alert = (kind, text) => {
+    say(text);
+    if (aOpt.enabled) { state = { ...state, armorEvents: pushEvent(state.armorEvents, kind, text) }; saveState(state); telegram(aOpt, `Morph keeper (${(cfg.coin || COIN).slice(0, 4)}…): ${text}`); }
+  };
   say(`Morph Keeper running for ${me}`);
+  if (aOpt.enabled) say(`Armor: Range Rescue ${aOpt.rescue ? "on" : "off"}, auto-compound ${aOpt.compound ? `at ${aOpt.compoundAtSol} SOL of fees` : "off"}, Truth Card on${aOpt.telegram ? ", Telegram alerts on" : ""}.`);
   if (split) say(`Fee split: ${pctS(split.pool)} of LP fees back into your shape, ${pctS(split.owner)} to your wallet${split.treasury ? `, ${pctS(split.treasury)} to the Morph treasury ${split.treasuryWallet}` : ""}.`);
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
   let legs = null; const done = [];
@@ -146,7 +154,8 @@ async function main() {
     toPool: state.split?.toPool || 0, toOwner: state.split?.toOwner || 0, toTreasury: (state.split?.paidSol || 0), treasuryCoin: state.split?.paidCoin || 0, owedSol: state.split?.owedSol || 0 } : null;
   async function publish() {
     try {
-      const text = JSON.stringify(report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport() }));
+      const text = JSON.stringify({ ...report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport() }),
+        armor: aOpt.enabled ? armorReport(state, state.truthCard || null) : undefined });
       const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(text), key.secretKey.slice(0, 32)));
       await api("/api/swarm", { report: text, sig }); lastReport = Date.now();
     } catch (e) { if (Date.now() - lastReport > 30 * 60_000) say(`(couldn't publish the swarm report: ${e.message})`); }
@@ -263,9 +272,11 @@ async function main() {
         }
         // Swarm: credit fees to the agents that earned them, evolve once a generation, publish a signed report
         let swarmDue = false;
+        let bpNow = null;
         if (swarmOn && state.swarm) {
           let bpPos = null;
           if (bpOn() && state.bpMigrated && bpPoolAddr()) bpPos = await api(`/api/positions?pool=${bpPoolAddr()}&owner=${me}`).catch(() => null);
+          bpNow = bpPos;
           const earned = creditFees(state.swarm, pos, bpPos);
           // Memory: track how the live shape is doing
           if (!state.memory) state = { ...state, memory: initMemory() };
@@ -307,7 +318,7 @@ async function main() {
               const bw0 = state.swarm.widths.backstop;
               const jr = jarvisReview(state.swarm, state.jarvis, jOpt);
               state = { ...state, jarvis: jr.j };
-              for (const a of jr.acts) say(describeJarvis(a));
+              for (const a of jr.acts) alert("jarvis", describeJarvis(a));
               if (jr.acts.length) {
                 legs = legsOf(state.swarm);
                 if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop");
@@ -353,11 +364,32 @@ async function main() {
                 tx.partialSign(key);
                 const sig = await sendSigned(tx.serialize().toString("base64"));
                 state.ls = recordBurn(state.ls, { coin: z.coin, sol: z.sol, sig, now, drop: j.drop });
-                say(`Last Stand burned ${z.coin.toLocaleString()} coin (worth ${z.sol.toFixed(4)} SOL, matching creator fees earned)  https://solscan.io/tx/${sig}`);
+                alert("laststand", `Last Stand burned ${z.coin.toLocaleString()} coin (worth ${z.sol.toFixed(4)} SOL, matching creator fees earned)  https://solscan.io/tx/${sig}`);
                 saveState(state); await publish();
               } catch (e) { say(`  Last Stand burn stopped: ${e.message}`); }
             }
           }
+          saveState(state);
+        }
+        // Armor: time in range, the Truth Card, and whether fees are due to be compounded
+        const inRange = Math.abs(s.drift) <= s.halfWidth;
+        let outOfRange = false, compound = false, unclaimed = 0;
+        if (aOpt.enabled) {
+          const now = Date.now();
+          const tr = tickRange(state.range, inRange, now);
+          state = { ...state, range: tr.r };
+          if (tr.event === "out") alert("range", `Out of range: price is ${Math.abs(s.drift)} bins from centre, past the shape's edge (${s.halfWidth} bins). ${aOpt.rescue ? "Range Rescue is rebuilding around the new price." : "Waiting for the next re-morph."}`);
+          else if (tr.event?.back) alert("range", `Back in range after ${tr.event.minutes} min.`);
+          outOfRange = !inRange;
+          const bs = bpNow?.summary;
+          const sol = s.amountY + s.feeY + (bs ? bs.amountY + bs.feeY : 0) + (state.restore?.sol || 0);
+          const coin = s.amountX + s.feeX + (bs ? bs.amountX + bs.feeX : 0) + (state.restore?.coin || 0);
+          const feesTotal = state.swarm?.total ? Object.values(state.swarm.total).reduce((a, b) => a + (Number(b) || 0), 0) : 0;
+          if (!state.truth && pos.price > 0) { state = { ...state, truth: initTruth(null, { sol, coin, price: pos.price, feesTotal, now }) }; say(`Truth Card: tracking from now. ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin in the pool${bs ? "s" : ""}.`); }
+          state = { ...state, truthCard: truthCard(state.truth, { sol, coin, price: pos.price, feesTotal, now }) };
+          if (!state.lastRemorphAt) state = { ...state, lastRemorphAt: now };
+          unclaimed = s.feeY + s.feeX * pos.price;
+          compound = compoundDue(unclaimed, state.lastRemorphAt, aOpt, now);
           saveState(state);
         }
         // remember what should be in the pool, in case a re-morph stops halfway
@@ -425,9 +457,9 @@ async function main() {
               const was = !!state.quiet?.on, q = judgeQuiet(state.quiet, vol, qOpt);
               if (q.on && !was) say(`Quiet mode on: $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour vs $${Math.round(vol.normal).toLocaleString()} in a normal hour. Pulling the Scalper in tight around price.`);
               else if (!q.on && was) say(`Quiet mode off: $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour (normal $${Math.round(vol.normal).toLocaleString()}). Back to the full Swarm shape.`);
-              if (q.sleep && !state.quiet?.sleep) say(`Sleep mode on: only $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour (normal $${Math.round(vol.normal).toLocaleString()}). Winding the shape down to one tight band at price, pausing evolution, checking every ${Math.round(qOpt.sleepCheckEverySeconds / 60)} min.`);
+              if (q.sleep && !state.quiet?.sleep) alert("sleep", `Sleep mode on: only $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour (normal $${Math.round(vol.normal).toLocaleString()}). Winding the shape down to one tight band at price, pausing evolution, checking every ${Math.round(qOpt.sleepCheckEverySeconds / 60)} min.`);
               else if (!q.sleep && state.quiet?.sleep) {
-                say(`Awake: $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour (normal $${Math.round(vol.normal).toLocaleString()}). Back to the Swarm shape; generation ${state.swarm.generation} starts fresh now.`);
+                alert("sleep", `Awake: $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour (normal $${Math.round(vol.normal).toLocaleString()}). Back to the Swarm shape; generation ${state.swarm.generation} starts fresh now.`);
                 state.swarm.startedAt = Date.now(); state.swarm.fees = { scalper: 0, flank: 0, backstop: 0 };
               }
               state = { ...state, quiet: q }; saveState(state);
@@ -437,16 +469,21 @@ async function main() {
           const wantSleep = qOpt.sleep !== false && !!state.quiet?.sleep;
           if (!restoring && (wantSleep !== !!state.sleepShape || (!wantSleep && !!state.quiet?.on !== !!state.quietShape))) quietDue = true;
         }
-        const due = drifted || topUp || addCoin > 0 || restoring || sweep || swarmDue || migrate || quietDue;
+        const due = drifted || topUp || addCoin > 0 || restoring || sweep || swarmDue || migrate || quietDue || compound || outOfRange;
         const today = done.filter((t) => Date.now() - t < 86_400_000).length;
+        // Range Rescue: past the daily cap, still allowed a few re-morphs a day, only to get back in range
+        const rescue = today >= cap && outOfRange && rescueAllowed(state.range, aOpt);
         if (!due) say(`${state.sleepShape ? "Asleep, in shape" : "In shape"}. Price is ${Math.abs(s.drift)} bins from centre (re-morph at ${Math.ceil(trigger * s.halfWidth)}). Creator fees waiting: ${waiting.toFixed(4)} SOL.`);
-        else if (today >= cap) say(`Re-morph due, but already did ${today} in 24h (limit ${cap}). Skipping.`);
+        else if (today >= cap && !rescue) say(`Re-morph due, but already did ${today} in 24h (limit ${cap}). Skipping.`);
         else {
+          if (rescue) { state = { ...state, range: recordRescue(state.range) }; saveState(state); say(`Range Rescue: price is outside the shape and the daily limit is used up. Rebuilding anyway (rescue ${state.range.rescueTimes.length} of ${aOpt.rescuePerDay} today).`); }
+          if (compound && !drifted && !swarmDue && !restoring && !topUp && !addCoin && !sweep && !migrate && !quietDue) say(`Auto-compound: ${unclaimed.toFixed(4)} SOL of LP fees waiting. Claiming them and putting them back into the shape...`);
+          else if (outOfRange) say(`Range Rescue: price left the shape. Rebuilding around bin ${pos.activeBinId}...`);
           if (quietDue && !swarmDue && !drifted && !restoring && !topUp && !addCoin && !sweep && !migrate) say(state.quiet?.sleep ? "Re-morphing into the sleep shape..." : state.quiet?.on ? "Re-morphing into the quiet shape..." : "Re-morphing back into the full shape...");
           else if (swarmDue && !drifted && !restoring && !topUp && !addCoin) say("Re-morphing into the evolved swarm shape...");
           else if (restoring) say(`Putting back what a stopped re-morph left in the wallet: ${addSol.toFixed(4)} SOL${addCoin > 0 ? ` + ${addCoin.toLocaleString()} coin` : ""}...`);
           else if (sweep && !drifted && !addCoin) say(`Moving ${addSol.toFixed(4)} idle SOL from the wallet into the pool (keeping ${cfg.walletSolReserve} SOL for gas)...`);
-          else say(drifted ? `Price drifted ${s.drift} bins. Re-morphing...` : addCoin > 0 ? `Market maker top-up: adding ${addCoin.toLocaleString()} coin above price to match the SOL side...` : `${waiting.toFixed(4)} SOL of creator fees waiting. Adding them to the pool...`);
+          else if (drifted || topUp || addCoin > 0) say(drifted ? `Price drifted ${s.drift} bins. Re-morphing...` : addCoin > 0 ? `Market maker top-up: adding ${addCoin.toLocaleString()} coin above price to match the SOL side...` : `${waiting.toFixed(4)} SOL of creator fees waiting. Adding them to the pool...`);
           const before = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
           if (migrate) say(`Moving the Backstop (${Math.round(state.swarm.weights.backstop * 100)}% of the shape) to its own pool: re-morphing the main pool without it...`);
           let mainLegs = migrate ? legs.filter((l) => l.agent !== "backstop") : legs;
@@ -511,6 +548,17 @@ async function main() {
           }
           done.push(Date.now());
           if (ok) {
+            // Truth Card: what came in from the wallet, what went out, and the fees that went back in
+            if (aOpt.enabled && state.truth) {
+              const px = Number(r.price) || pos.price;
+              const fv = (Number(r.before?.feeY) || 0) + (Number(r.before?.feeX) || 0) * px;
+              const back = split ? split.pool : 1;
+              state.truth = truthAdd(state.truth, { sol: sweep ? Math.max(0, addSol - llClaimed) : 0, coin: isMM ? addCoin : 0, creatorFees: (r.creatorFees || 0) + llClaimed });
+              if (split) state.truth = truthOut(state.truth, fv * (1 - back));
+              if (fv > 0) state.truth = truthCompound(state.truth, fv * back);
+              if (compound && fv > 0) say(`  auto-compound: ${(fv * back).toFixed(4)} SOL of LP fees back in the shape.`);
+            }
+            state = { ...state, lastRemorphAt: Date.now() }; saveState(state);
             const pct = r.volatility ? Math.round((r.volatility.factor - 1) * 100) : 0;
             say(`Re-morphed. New shape around bin ${r.activeBinId}${pct ? ` (${pct > 0 ? pct + "% wider" : -pct + "% tighter"} for current volatility)` : ""}, ${split ? pctS(split.pool) + " of" : ""} LP fees put back in${r.creatorFees > 0 ? `, plus ${r.creatorFees.toFixed(4)} SOL of creator fees` : ""}.`);
             if (split && r.before) {
@@ -558,7 +606,7 @@ async function main() {
               const rcn = Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) + (restoring ? addCoin : 0);
               if (rs > 0.01 || rcn >= 10_000) { state = { ...state, restore: { sol: rs, coin: rcn } }; saveState(state); }
             }
-            say("Stopped at the failed step. Anything withdrawn is back in your wallet. Will put it back next round.");
+            alert("error", "A re-morph stopped at a failed step. Anything withdrawn is back in the wallet; the keeper puts it back next round.");
           }
         }
       }
