@@ -212,8 +212,10 @@ async function lookup(e?: Event) {
     if (j.community) log(`Community LP keeper for your wallet <code>${esc(short(j.wallet))}</code>. Fee split: 50% back into your shape, 45% to you, 5% to the Morph treasury.`);
     else log(`Dev wallet: <code>${esc(short(j.devWallet))}</code> (the wallet that launched the coin).`);
     if (!j.ready) { log(esc(j.next), "err"); log(`<a href="/app?pool=${esc(j.mint)}">Open it in the Morph app</a> to deploy Morph liquidity first.`); return; }
-    const p = j.pools[0];
-    log(`Morph pool: <code>${esc(short(j.pool))}</code> · ${p.positions} positions · ${p.sol} SOL.`, "ok");
+    const p = j.pools.find((x: any) => x.pool === j.pool) || j.pools[0];
+    const v = p.valueSol != null ? `worth about ${p.valueSol} SOL` : `${p.sol} SOL`;
+    log(`Morph pool: <code>${esc(short(j.pool))}</code> · ${p.positions} positions · ${v}.`, "ok");
+    if (j.pools.some((x: any) => x.role === "backstop")) log("The Backstop's 2% pool is run by this same keeper, so there's nothing extra to set up for it.");
     setup = j;
     $("dl").hidden = false;
   } catch (err: any) { log(esc(err?.message ?? err), "err"); }
