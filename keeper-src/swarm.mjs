@@ -121,6 +121,14 @@ export function evolve(g, minutes, rand = Math.random, pick = null) {
   return { entry, moved };
 }
 
+/** Sleep mode: a generation that ran asleep is not judged. Its clock restarts and its fees are dropped from the
+ *  generation (they stay in the all-time totals). Returns true if a generation was due. */
+export function restGeneration(g, minutes) {
+  if (Date.now() - g.startedAt < minutes * 60_000) return false;
+  g.startedAt = Date.now(); g.fees = { scalper: 0, flank: 0, backstop: 0 };
+  return true;
+}
+
 /** The public report the dashboard shows (signed by the keeper before it's published). */
 export function report(g, { pool, owner, minutes, backstopPool, memory, lastStand, quiet, jarvis, feeSplit }) {
   return { pool, owner, at: Date.now(), generation: g.generation, startedAt: g.startedAt, minutes, backstopPool: backstopPool || undefined, memory: memory || undefined, lastStand: lastStand || undefined, quiet: quiet || undefined, jarvis: jarvis || undefined, feeSplit: feeSplit || undefined,

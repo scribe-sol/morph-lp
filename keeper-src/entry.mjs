@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
 import { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
-import { initialGenome, legsOf, creditFees, evolve, report } from "./swarm.mjs";
+import { initialGenome, legsOf, creditFees, evolve, report, restGeneration } from "./swarm.mjs";
 import { lsDefaults, initLS, tickLS, judgeLS, sizeLS, recordBurn, lsReport } from "./laststand.mjs";
-import { initMemory, openShape, tickShape, pickWidth, nudge, memoryReport, widthLean, scaleLegs, lesson } from "./memory.mjs";
-import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport } from "./quiet.mjs";
+import { initMemory, openShape, closeShape, tickShape, pickWidth, nudge, memoryReport, widthLean, scaleLegs, lesson } from "./memory.mjs";
+import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport, sleepGenome } from "./quiet.mjs";
 import { treasuryTxOk } from "./feesplit.mjs";
 import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJarvis } from "./jarvis.mjs";
 
@@ -269,8 +269,9 @@ async function main() {
           const earned = creditFees(state.swarm, pos, bpPos);
           // Memory: track how the live shape is doing
           if (!state.memory) state = { ...state, memory: initMemory() };
-          if (!state.memory.current && s.halfWidth) openShape(state.memory, { widths: state.swarm.liveWidths || state.swarm.widths, weights: state.swarm.weights, volFactor: state.lastVolFactor, active: pos.activeBinId, value: s.amountY + s.amountX * pos.price, halfWidth: s.halfWidth });
-          { const w = state.swarm.liveWidths || state.swarm.widths, k = s.halfWidth / ((state.bpMigrated ? w.scalper + w.flank : w.scalper + w.flank + w.backstop) || 1);
+          const sleeping = !!state.sleepShape;
+          if (!sleeping && !state.memory.current && s.halfWidth) openShape(state.memory, { widths: state.swarm.liveWidths || state.swarm.widths, weights: state.swarm.weights, volFactor: state.lastVolFactor, active: pos.activeBinId, value: s.amountY + s.amountX * pos.price, halfWidth: s.halfWidth });
+          if (!sleeping) { const w = state.swarm.liveWidths || state.swarm.widths, k = s.halfWidth / ((state.bpMigrated ? w.scalper + w.flank : w.scalper + w.flank + w.backstop) || 1);
             tickShape(state.memory, { added: earned, drift: s.drift, scalperBins: w.scalper * k }); }
           // keep the Backstop's bands lined up with the main pool's price
           if (bpPos?.summary && Number.isInteger(pos.activeBinId)) {
@@ -286,12 +287,15 @@ async function main() {
               } catch (e) { say(`  Backstop re-centre stopped: ${e.message}. Will try again next round.`); }
             }
           }
-          const ev = evolve(state.swarm, swarmMinutes, Math.random, (agent, w) => {
+          // Sleep mode: an hour that ran asleep isn't judged, so nothing evolves and Jarvis gives no strikes
+          const asleepNow = qOpt.enabled !== false && qOpt.sleep !== false && !!state.quiet?.sleep;
+          if (asleepNow && restGeneration(state.swarm, swarmMinutes)) say(`Asleep: generation ${state.swarm.generation} restarts its clock. A dead hour isn't counted, so no evolution and no strikes from Jarvis.`);
+          const ev = asleepNow ? null : evolve(state.swarm, swarmMinutes, Math.random, (agent, w) => {
             const p = pickWidth(state.memory, agent, w);
             if (p.why === "memory") say(`Memory: ${agent} width ${w} → ${p.width}, the width remembered shapes earned most at.`);
             return p.width;
           });
-          if (!ev) { const n = nudge(state.memory, state.swarm); if (n) { say(`Memory: ${n}`); swarmDue = true; state = { ...state, swarmPending: true }; legs = legsOf(state.swarm); if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop"); } }
+          if (!ev && !asleepNow) { const n = nudge(state.memory, state.swarm); if (n) { say(`Memory: ${n}`); swarmDue = true; state = { ...state, swarmPending: true }; legs = legsOf(state.swarm); if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop"); } }
           if (ev) {
             const a = ev.entry.weightsAfter, f = ev.entry.fees;
             say(`Swarm evolved to generation ${state.swarm.generation}. Fees last generation: Scalper ${f.scalper.toFixed(4)}, Flank ${f.flank.toFixed(4)}, Backstop ${f.backstop.toFixed(4)} SOL. New split: Scalper ${Math.round(a.scalper * 100)}%, Flank ${Math.round(a.flank * 100)}%, Backstop ${Math.round(a.backstop * 100)}%.`);
@@ -366,12 +370,12 @@ async function main() {
         const waiting = !useFees ? 0 : llFees
           ? Number((await api(`/api/creator-fees?creator=${me}&mint=${cfg.coin || COIN}`).catch(() => ({}))).launchlab?.total) || 0
           : (await api(`/api/creator-fees?creator=${me}`).catch(() => ({ claimable: 0 }))).claimable;
-        const topUp = useFees && waiting >= (Number(cfg.topUpAtSol) || 0.05);
+        const topUp = useFees && waiting >= Math.max(Number(cfg.topUpAtSol) || 0.05, state.sleepShape ? qOpt.sleepTopUpSol : 0);
         // Evolving market maker: keep coin above price worth `coinSideRatio` of the SOL below price.
         // Tops up from the wallet when buyers have taken it, within per-top-up, daily and total limits.
         const mm = cfg.marketMaker || {};
         let addCoin = 0;
-        if (mm.enabled !== false && pos.price > 0) {
+        if (mm.enabled !== false && pos.price > 0 && !state.sleepShape) {
           const ratio = Number(mm.coinSideRatio) || 0.5, perTopUp = Number(mm.maxPerTopUp) || 2_500_000;
           const perDay = Number(mm.maxPerDay) || 5_000_000, total = Number(mm.maxTotal) || 10_000_000;
           const gapMin = Number(mm.minMinutesBetween) || 15;
@@ -415,24 +419,30 @@ async function main() {
         // Quiet mode: when volume dries up, pull the Scalper in tight around price; back to normal when it returns
         let quietDue = false;
         if (swarmOn && state.swarm && qOpt.enabled !== false) {
-          if (Date.now() - (state.quiet?.checkedAt || 0) > qOpt.checkMinutes * 60_000) {
+          if (Date.now() - (state.quiet?.checkedAt || 0) > (state.quiet?.sleep ? qOpt.sleepCheckMinutes : qOpt.checkMinutes) * 60_000) {
             try {
               const vol = await readVolume(cfg.pool, cfg.volumeApi || undefined);
               const was = !!state.quiet?.on, q = judgeQuiet(state.quiet, vol, qOpt);
               if (q.on && !was) say(`Quiet mode on: $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour vs $${Math.round(vol.normal).toLocaleString()} in a normal hour. Pulling the Scalper in tight around price.`);
               else if (!q.on && was) say(`Quiet mode off: $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour (normal $${Math.round(vol.normal).toLocaleString()}). Back to the full Swarm shape.`);
+              if (q.sleep && !state.quiet?.sleep) say(`Sleep mode on: only $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour (normal $${Math.round(vol.normal).toLocaleString()}). Winding the shape down to one tight band at price, pausing evolution, checking every ${Math.round(qOpt.sleepCheckEverySeconds / 60)} min.`);
+              else if (!q.sleep && state.quiet?.sleep) {
+                say(`Awake: $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour (normal $${Math.round(vol.normal).toLocaleString()}). Back to the Swarm shape; generation ${state.swarm.generation} starts fresh now.`);
+                state.swarm.startedAt = Date.now(); state.swarm.fees = { scalper: 0, flank: 0, backstop: 0 };
+              }
               state = { ...state, quiet: q }; saveState(state);
             } catch (e) { state = { ...state, quiet: { ...(state.quiet || {}), checkedAt: Date.now(), why: `couldn't read volume: ${e.message}` } }; saveState(state); }
           }
           // re-morph when the live shape doesn't match the mode (not while putting funds back)
-          if (!!state.quiet?.on !== !!state.quietShape && !restoring) quietDue = true;
+          const wantSleep = qOpt.sleep !== false && !!state.quiet?.sleep;
+          if (!restoring && (wantSleep !== !!state.sleepShape || (!wantSleep && !!state.quiet?.on !== !!state.quietShape))) quietDue = true;
         }
         const due = drifted || topUp || addCoin > 0 || restoring || sweep || swarmDue || migrate || quietDue;
         const today = done.filter((t) => Date.now() - t < 86_400_000).length;
-        if (!due) say(`In shape. Price is ${Math.abs(s.drift)} bins from centre (re-morph at ${Math.ceil(trigger * s.halfWidth)}). Creator fees waiting: ${waiting.toFixed(4)} SOL.`);
+        if (!due) say(`${state.sleepShape ? "Asleep, in shape" : "In shape"}. Price is ${Math.abs(s.drift)} bins from centre (re-morph at ${Math.ceil(trigger * s.halfWidth)}). Creator fees waiting: ${waiting.toFixed(4)} SOL.`);
         else if (today >= cap) say(`Re-morph due, but already did ${today} in 24h (limit ${cap}). Skipping.`);
         else {
-          if (quietDue && !swarmDue && !drifted && !restoring && !topUp && !addCoin && !sweep && !migrate) say(state.quiet?.on ? "Re-morphing into the quiet shape..." : "Re-morphing back into the full shape...");
+          if (quietDue && !swarmDue && !drifted && !restoring && !topUp && !addCoin && !sweep && !migrate) say(state.quiet?.sleep ? "Re-morphing into the sleep shape..." : state.quiet?.on ? "Re-morphing into the quiet shape..." : "Re-morphing back into the full shape...");
           else if (swarmDue && !drifted && !restoring && !topUp && !addCoin) say("Re-morphing into the evolved swarm shape...");
           else if (restoring) say(`Putting back what a stopped re-morph left in the wallet: ${addSol.toFixed(4)} SOL${addCoin > 0 ? ` + ${addCoin.toLocaleString()} coin` : ""}...`);
           else if (sweep && !drifted && !addCoin) say(`Moving ${addSol.toFixed(4)} idle SOL from the wallet into the pool (keeping ${cfg.walletSolReserve} SOL for gas)...`);
@@ -442,15 +452,23 @@ async function main() {
           let mainLegs = migrate ? legs.filter((l) => l.agent !== "backstop") : legs;
           // Memory: lean the whole shape wider or tighter, from what paid best at this time of day
           let lean = 1;
-          const quietOn = swarmOn && state.swarm && qOpt.enabled !== false && !!state.quiet?.on && !restoring;
-          const liveW = quietOn ? quietWidths(state.swarm.widths, qOpt) : null;
+          const sleepOn = swarmOn && state.swarm && qOpt.enabled !== false && qOpt.sleep !== false && !!state.quiet?.sleep && !restoring;
+          const quietOn = swarmOn && state.swarm && qOpt.enabled !== false && !!state.quiet?.on && !restoring && !sleepOn;
+          const sg = sleepOn ? sleepGenome(state.swarm, qOpt, (bpOn() && state.bpMigrated) || migrate) : null;
+          const liveW = sleepOn ? sg.widths : quietOn ? quietWidths(state.swarm.widths, qOpt) : null;
+          if (sleepOn) {
+            let sl = legsOf({ ...state.swarm, widths: sg.widths, weights: sg.weights }).filter((l) => l.toOffset >= l.fromOffset);
+            if ((bpOn() && state.bpMigrated) || migrate) sl = sl.filter((l) => l.agent !== "backstop");
+            mainLegs = sl;
+            say(`Sleep shape: one band of ${sg.widths.scalper} bins either side of price holding the Scalper's and Flank's liquidity${(bpOn() && state.bpMigrated) || migrate ? "; the Backstop pool stays as it is" : `, Backstop narrowed to ${sg.widths.backstop} bins`}.`);
+          }
           if (quietOn) {
             let ql = legsOf({ ...state.swarm, widths: liveW });
             if ((bpOn() && state.bpMigrated) || migrate) ql = ql.filter((l) => l.agent !== "backstop");
             mainLegs = ql;
             say(`Quiet shape: Scalper ${state.swarm.widths.scalper} → ${liveW.scalper} bins, Flank ${state.swarm.widths.flank} → ${liveW.flank} bins, same split.`);
           }
-          if (swarmOn && state.memory && !restoring && !quietOn) {
+          if (swarmOn && state.memory && !restoring && !quietOn && !sleepOn) {
             const wl = widthLean(state.memory);
             lean = wl.k;
             if (lean !== 1) mainLegs = scaleLegs(mainLegs, lean);
@@ -505,11 +523,12 @@ async function main() {
               await payTreasury(px);
             }
             if (r.volatility?.factor) { state = { ...state, lastVolFactor: r.volatility.factor }; saveState(state); }
-            if (swarmOn && state.swarm && !restoring) { state = { ...state, quietShape: quietOn, swarm: { ...state.swarm, liveWidths: liveW || undefined } }; saveState(state); }
+            if (swarmOn && state.swarm && !restoring) { state = { ...state, quietShape: quietOn, sleepShape: sleepOn, swarm: { ...state.swarm, liveWidths: liveW || undefined } }; saveState(state); }
             const feesIn = (r.creatorFees || 0) + llClaimed;
             if (llClaimed > 0) say(`  plus ${llClaimed.toFixed(4)} SOL of LaunchLab creator fees.`);
             if (feesIn > 0) { state = { ...state, ls: { ...initLS(state.ls), bank: initLS(state.ls).bank + feesIn } }; saveState(state); }
-            if (swarmOn && state.swarm) {
+            if (swarmOn && state.swarm && sleepOn) { if (state.memory) { closeShape(state.memory, "sleep"); saveState(state); } }
+            else if (swarmOn && state.swarm) {
               if (!state.memory) state = { ...state, memory: initMemory() };
               const why = drifted ? "price moved" : topUp ? "creator fees" : swarmDue ? "evolved" : addCoin > 0 && !restoring ? "top-up" : migrate ? "backstop moved" : "other";
               const fresh = await api(`/api/positions?pool=${cfg.pool}&owner=${me}`).catch(() => null);
@@ -544,7 +563,7 @@ async function main() {
         }
       }
     } catch (e) { say(`Problem: ${e.message}. Trying again next round.`); }
-    await sleep(every * 1000);
+    await sleep((state.sleepShape ? Math.max(every, Number(qOpt.sleepCheckEverySeconds) || 180) : every) * 1000);
   }
 }
 
