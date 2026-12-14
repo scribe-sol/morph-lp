@@ -668,6 +668,45 @@ async function signAndSend(txs: any[], label: (i: number) => string, log: (h: st
   return sigs;
 }
 
+// Coin read: before picking a shape, read the coin the way an LP would. Holders, authorities, trading
+// against liquidity and how hard the price swings set how cautious the shape search is, and the reasons
+// are shown in plain words. Nothing here blocks a deploy except a confirm on real red flags.
+type CoinRead = { lines: string[]; risk: number; flags: string[] };
+async function readCoin(token: string, solIn: number): Promise<CoinRead> {
+  const [info, tok] = await Promise.all([gt(`networks/solana/tokens/${token}/info`).catch(soft(null)), gt(`networks/solana/tokens/${token}`).catch(soft(null))]);
+  const a = info?.data?.attributes || {}, t = tok?.data?.attributes || {};
+  const lines: string[] = [], flags: string[] = [];
+  let risk = 0.5;
+  const top10 = Number(a.holders?.distribution_percentage?.top_10);
+  const count = Number(a.holders?.count);
+  if (count > 0) lines.push(`${count.toLocaleString()} holders${top10 > 0 ? `, top 10 hold ${Math.round(top10)}%` : ""}`);
+  if (top10 > 60) risk += 0.3; else if (top10 > 40) risk += 0.15;
+  if (a.mint_authority === "yes") { flags.push("the dev can still mint more of this coin"); risk += 0.4; }
+  if (a.freeze_authority === "yes") { flags.push("the dev can still freeze holders' coins"); risk += 0.4; }
+  if (a.is_honeypot === "yes") flags.push("price sites flag it as a honeypot (you may not be able to sell)");
+  if (a.mint_authority === "no" && a.freeze_authority === "no") lines.push("mint and freeze revoked");
+  const vol = Number(t.volume_usd?.h24) || 0, liq = Number(t.total_reserve_in_usd) || 0;
+  if (vol > 0 || liq > 0) lines.push(`$${Math.round(vol).toLocaleString()} traded in 24h on $${Math.round(liq).toLocaleString()} of liquidity`);
+  const turnover = liq > 0 ? vol / liq : 0;
+  if (turnover > 3) risk -= 0.2; else if (turnover < 0.3) risk += 0.2; // busy pools pay for tighter shapes; quiet ones don't
+  // swings: how far price moves in a typical hour, from the candles the shape search will use
+  const c = candles?.close || [];
+  if (c.length > 30) {
+    const w = c.slice(-289), r = w.slice(1).map((v, i) => Math.log(v / w[i])).filter(Number.isFinite);
+    const m = r.reduce((x, y) => x + y, 0) / r.length;
+    const sd = Math.sqrt(r.reduce((x, y) => x + (y - m) ** 2, 0) / r.length);
+    const hourly = sd * Math.sqrt(12) * 100;
+    if (Number.isFinite(hourly)) { lines.push(`price swings about ${hourly.toFixed(1)}% in a typical hour`); if (hourly > 8) risk += 0.2; }
+  }
+  const ageH = a.launchpad_details?.completed_at ? (Date.now() - Date.parse(a.launchpad_details.completed_at)) / 3_600_000 : NaN;
+  if (Number.isFinite(ageH) && ageH < 24) { lines.push(`graduated ${ageH < 1 ? "under an hour" : Math.round(ageH) + "h"} ago`); risk += 0.2; }
+  const pSol = pool && pool.price > 0 ? (pool.mintY === SOL ? pool.price : 1 / pool.price) : 0; // SOL per coin
+  const solUsd = Number(t.price_usd) > 0 && pSol > 0 ? Number(t.price_usd) / pSol : 0;
+  if (solUsd > 0 && liq > 0 && solIn * solUsd > liq * 0.5) lines.push(`your ${solIn} SOL would be a big share of this pool, so expect price to move through your bins often`);
+  risk = Math.round(Math.max(0, Math.min(1.5, risk)) * 10) / 10;
+  return { lines, risk, flags };
+}
+
 async function morphIt() {
   if (morphing) return;
   const addr = ($("coin") as HTMLInputElement).value.replace(/[^1-9A-HJ-NP-Za-km-z]/g, ""); // drop stray dots, spaces, quotes from pasting
@@ -691,7 +730,8 @@ async function morphIt() {
     }
     // Morph liquidity for a coin is the dev's: only the wallet that launched it can deploy
     const cr = await (await fetch(`/api/coin?mint=${token}`)).json().catch(() => ({}));
-    if (cr.creator && cr.creator !== owner) throw new Error(`Only this coin's dev wallet (${cr.creator.slice(0, 4)}…${cr.creator.slice(-4)}, the wallet that launched it) can deploy Morph liquidity for it. Connect that wallet and try again.`);
+    // anyone can LP: a wallet that isn't the dev gets its own positions and runs a community keeper
+    const notDev = !!cr.creator && cr.creator !== owner;
     let markets: any[] = [];
     if (!info) {
       const tp = await gt(`networks/solana/tokens/${token}/pools?page=1`).catch(soft(null));
@@ -733,6 +773,15 @@ async function morphIt() {
     const hist = await openPool(info!, token, true);
     shortCap = 0;
     S.done(hist.startsWith("simulated") ? "very new coin: using typical memecoin markets for now" : "done");
+
+    // 2b) read the coin like an LP would: it sets how careful the shape search is
+    S.step("Reading the coin");
+    const rd = await readCoin(token, solIn).catch(() => null);
+    if (rd) {
+      ($("risk") as HTMLInputElement).value = String(rd.risk); $("riskv").textContent = rd.risk.toFixed(1);
+      S.done(`${esc(rd.lines.join(" · ") || "not much data yet")}. Caution set to ${rd.risk.toFixed(1)} of 1.5${rd.risk >= 1 ? ": the search favours shapes that hold up when price runs" : rd.risk <= 0.4 ? ": a busy, steady coin, so tighter shapes are allowed" : ""}.`);
+      if (rd.flags.length && !(await confirmBox(`Heads up: ${rd.flags.map(esc).join("; ")}. Liquidity in this pool holds the coin, so these risks are yours too. Continue anyway?`))) throw new Error("Stopped after reading the coin.");
+    } else S.done("couldn't read holder data; using the default caution");
 
     // 3) evolve, then deploy whichever shape scored best on the most recent trading
     S.step("Finding the best liquidity shape");
@@ -781,7 +830,9 @@ async function morphIt() {
     // 5) keep re-morphing as the chart moves
     S.step("Auto-morph on");
     ($("auto") as HTMLInputElement).checked = true; setAuto(true);
-    S.done(`Morph moves your liquidity when the price moves. Next: press Run it 24/7 to keep it moving without this page open. <a href="/live?coin=${esc(token)}">Your coin's dashboard</a>`);
+    S.done(notDev
+      ? `Morph moves your liquidity while this page is open. To keep it evolving 24/7, <a href="/keeper?mint=${esc(token)}">set up your keeper</a> (open "Not the dev"). <a href="/live?coin=${esc(token)}&owner=${esc(owner)}">Your positions</a>`
+      : `Morph moves your liquidity when the price moves. Next: press Run it 24/7 to keep it moving without this page open. <a href="/live?coin=${esc(token)}">Your coin's dashboard</a>`);
     document.getElementById("keepsec")?.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e: any) {
     S.fail(esc(e?.message ?? e));

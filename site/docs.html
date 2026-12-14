@@ -58,6 +58,7 @@
     <ol>
       <li><b>Finds the coin's pool</b>, its coin/SOL Meteora DLMM pool, or builds one for you to create if there isn't one.</li>
       <li><b>Reads the coin's trading</b>: its own price history. Very new coins use typical memecoin markets until they have some.</li>
+      <li><b>Reads the coin</b> the way an LP would: holder count and how much the top 10 hold, whether mint and freeze authority are revoked, 24h volume against liquidity, and how far the price swings in a typical hour. That sets how cautious the shape search is (shown on screen with the reasons), and real red flags such as an active freeze authority ask you to confirm before anything is deposited.</li>
       <li><b>Finds the best liquidity shape</b>: Morph's evolved shapes against Meteora's standard ones, scored on that trading.</li>
       <li><b>Deploys your liquidity</b> as standard Meteora positions owned by your wallet. Your wallet approves each transaction.</li>
       <li><b>Turns on auto-morph</b> while the page is open.</li>
@@ -127,7 +128,7 @@
     <p>When the price bleeds slowly (down 15% over 2 hours by default, with no bounce), it burns coin from the dev wallet. Each burn is sized by the creator fees earned since the last one, capped at 10% of the wallet's coin and spaced at least 15 minutes apart. It never buys, sells or trades. Burned coin is gone for good.</p>
 
     <h2 id="lp">Anyone can LP</h2>
-    <p>Not just devs: any wallet can add Morph liquidity to a coin's pool in the <a href="/app">app</a> and run its own keeper and Swarm. On the keeper page, open <b>Not the dev, or another chain?</b> and add your wallet.</p>
+    <p>Not just devs: any wallet can paste any coin's address in the <a href="/app">app</a>, choose an amount of SOL and deploy Morph liquidity in one go, then run its own keeper and Swarm. On the keeper page, open <b>Not the dev, or another chain?</b> and add your wallet.</p>
     <p>Community keepers split the LP fees they claim. You choose the share that goes back into your shape (50% by default). The rest goes to your wallet, except a fixed 5% to the Morph treasury, which adds liquidity to the main Morph pool. Small treasury amounts wait until they add up to 0.002 SOL. The keeper checks every treasury transaction before signing it.</p>
 
     <h2 id="dashboard">Your coin's dashboard</h2>
