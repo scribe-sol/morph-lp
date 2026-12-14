@@ -23,15 +23,17 @@ export default handle(async (req) => {
       Number.isFinite(l.amountX) && Number.isFinite(l.amountY) && l.amountX >= 0 && l.amountY >= 0;
     if (!ok) throw new HttpError(400, "invalid leg");
   }
-  const slippage = Math.min(5, Math.max(2.5, Number(body.slippagePct) || 2.5));
+  // How far price may move (in %, turned into bins by Meteora) between building and landing the deposit.
+  // New coins move fast while the wallet is open, so up to 10% is allowed; the app retries with a fresh build if it's exceeded.
+  const slippage = Math.min(10, Math.max(2.5, Number(body.slippagePct) || 2.5));
 
   const { dlmm } = await loadPool(body.pool);
   await requireDev(await connection(), dlmm.tokenX.publicKey, dlmm.tokenY.publicKey, user);
   const active = await dlmm.getActiveBin();
   const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
 
-  const txs = [], positions = [];
-  for (const l of legs) {
+  const txs = [], positions = [], legIndex = [];
+  for (const [i, l] of legs.entries()) {
     // a leg entirely above price holds only X; entirely below holds only Y
     const amountX = l.toOffset < 0 ? 0 : l.amountX;
     const amountY = l.fromOffset > 0 ? 0 : l.amountY;
@@ -54,9 +56,10 @@ export default handle(async (req) => {
     tx.partialSign(position);
     txs.push(tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"));
     positions.push(position.publicKey.toBase58());
+    legIndex.push(i);
   }
   await registerCoin({ pool: dlmm.pubkey.toBase58(), owner: user.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
-  return { activeBinId: active.binId, txs, positions };
+  return { activeBinId: active.binId, txs, positions, legIndex };
 });
 
 export const config = { path: "/api/build" };
