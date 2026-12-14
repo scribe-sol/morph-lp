@@ -39,6 +39,18 @@ table.pos th{color:var(--mute);font-weight:500}
 .agent .bar{height:8px;border-radius:4px;background:var(--line);margin:8px 0 10px;overflow:hidden}.agent .bar i{display:block;height:100%;background:var(--acc)}
 .agent small{color:var(--mute);font-size:13px;display:block}
 .agent dl{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;margin:10px 0 0;font-size:13px}.agent dt{color:var(--mute)}.agent dd{margin:0;font-variant-numeric:tabular-nums}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:26px 0 18px}
+.tabs button{font:500 15px Geist,sans-serif;background:none;border:0;border-bottom:2px solid transparent;color:var(--mute);padding:10px 14px;margin-bottom:-1px;cursor:pointer;min-height:44px}
+.tabs button[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--acc)}
+.tabp[hidden]{display:none}
+.kgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.kcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.kcard small{display:block;color:var(--mute);font-size:13px}
+.kcard b{display:block;font-weight:500;font-size:18px;margin-top:2px}
+.kcard p{margin:6px 0 0;font-size:14px;color:var(--mute)}
+.ok{color:var(--acc)}.warn{color:var(--bad)}
+.kempty{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+.kempty .btn{margin-top:10px}
 </style>
 </head>
 <body>
@@ -58,26 +70,41 @@ table.pos th{color:var(--mute);font-weight:500}
     <div class="stat"><small>Status</small><b id="s-status">—</b></div>
     <div class="stat"><small>Fees earned (unclaimed)</small><b id="s-fees">—</b></div>
     <div class="stat"><small>Next shape width</small><b id="s-vol">—</b></div>
-    <div class="stat"><small>Creator fees, next to go in</small><b id="s-cf">—</b></div>
+    <div class="stat" title="pump.fun keeps creator fees per dev wallet, so this is shared by every coin the wallet launched."><small>Creator fees waiting (dev wallet)</small><b id="s-cf">—</b></div>
     <div class="stat"><small>Re-morphs</small><b id="s-rm">—</b></div>
     <div class="stat"><small>Positions</small><b id="s-npos">—</b></div>
+    <div class="stat"><small>Keeper</small><b id="s-keeper">—</b></div>
     <div class="stat"><small>Last update</small><b id="s-upd">—</b></div>
   </div>
+  <nav class="tabs" role="tablist" aria-label="Dashboard">
+    <button role="tab" data-tab="liquidity" aria-selected="true">Liquidity</button><button role="tab" data-tab="swarm" aria-selected="false">Swarm</button><button role="tab" data-tab="keeper" aria-selected="false">Keeper</button><button role="tab" data-tab="activity" aria-selected="false">Activity</button>
+  </nav>
+  <section class="tabp" data-panel="liquidity">
   <div class="chartbox">
     <canvas id="lchart"></canvas>
     <div class="legend"><span style="--c:#6a3fd6">SOL (below price)</span><span style="--c:#141216">coin (above price)</span><span style="--c:#b99cff">price now</span></div>
   </div>
-  <h3 style="margin-top:28px">The Swarm <span class="mute" id="swgen" style="font-weight:400;font-size:15px"></span></h3>
+  <h3 style="margin-top:22px">Positions</h3>
+  <table class="pos"><thead><tr><th>Range (bins from price)</th><th>Holds</th><th>Fees</th><th>Position</th></tr></thead><tbody id="ptable"><tr><td colspan="4" class="mute">Loading…</td></tr></tbody></table>
+  </section>
+  <section class="tabp" data-panel="swarm" hidden>
+  <h3>The Swarm <span class="mute" id="swgen" style="font-weight:400;font-size:15px"></span></h3>
   <p class="mute" style="margin:-4px 0 10px">The liquidity is split between agents that compete on real fees. Each generation, capital moves to the agents that earned the most per SOL and the weakest one mutates its width. Same pool, same wallet: they never trade against each other.</p>
   <div class="swarm" id="swarm"><p class="mute">Waiting for the keeper's first swarm report…</p></div>
   <h3 style="margin-top:28px">Memory <span class="mute" id="memsum" style="font-weight:400;font-size:15px"></span></h3>
   <p class="mute" style="margin:-4px 0 10px">Every shape the keeper puts in the pool is remembered with how it did: fees per SOL per hour, how long price stayed in the Scalper's band, and why it ended. When the Swarm mutates, it picks the width remembered shapes earned most at. If price keeps escaping fast the Scalper widens; if it stays calm it tightens. And it learns by time of day: if wider shapes keep paying better at night, the whole shape leans wider at night (up to 20%).</p>
   <div id="memory"><p class="mute">Learning from the first shapes…</p></div>
-  <h3 style="margin-top:28px">Positions</h3>
-  <table class="pos"><thead><tr><th>Range (bins from price)</th><th>Holds</th><th>Fees</th><th>Position</th></tr></thead><tbody id="ptable"><tr><td colspan="4" class="mute">Loading…</td></tr></tbody></table>
-  <h3 style="margin-top:28px">Re-morph log</h3>
-  <p class="mute" style="margin:-4px 0 10px">Every move the dev wallet made on this pool, straight from Solana. <a href="/replay">Watch them replayed →</a></p>
+  </section>
+  <section class="tabp" data-panel="keeper" hidden>
+  <h3>Keeper <span class="mute" id="kpsum" style="font-weight:400;font-size:15px"></span></h3>
+  <p class="mute" style="margin:-4px 0 10px">The keeper runs on the dev's own computer and checks in here at least every 5 minutes with a signed report.</p>
+  <div id="kpanel"><p class="mute">Looking for this coin's keeper…</p></div>
+  </section>
+  <section class="tabp" data-panel="activity" hidden>
+  <h3>Re-morph log</h3>
+  <p class="mute" style="margin:-4px 0 10px">Every move the dev wallet made on this coin's pool, straight from Solana. <a href="/replay">Watch them replayed →</a></p>
   <table class="pos"><thead><tr><th>When</th><th>What happened</th><th>Transaction</th></tr></thead><tbody id="htable"><tr><td colspan="3" class="mute">Loading…</td></tr></tbody></table>
+  </section>
   <div class="links" id="links"></div>
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs">Docs</a></span></div></footer>

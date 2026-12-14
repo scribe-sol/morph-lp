@@ -323,6 +323,7 @@ async function download() {
     a.href = URL.createObjectURL(blob); a.download = `MorphKeeper-${sym}.zip`; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
     log(`Downloaded <b>MorphKeeper-${esc(sym)}.zip</b>. Unzip it, paste your ${lp ? "" : "dev "}wallet's key into dev-key.txt, then start it.`, "ok");
+    log(`Once it's running, watch it on <a href="/live?coin=${esc(setup.mint)}${lp ? `&owner=${esc(setup.wallet)}` : ""}#keeper">your coin's dashboard</a>.`);
   } catch (err: any) { log(esc(err?.message ?? err), "err"); }
   finally { btn.disabled = false; }
 }

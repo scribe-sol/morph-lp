@@ -30,8 +30,9 @@ async function setup() {
   $("links").innerHTML = [
     `<a href="https://app.meteora.ag/dlmm/${poolAddr}" target="_blank" rel="noopener">Pool on Meteora</a>`,
     `<a href="https://solscan.io/account/${poolAddr}" target="_blank" rel="noopener">Pool on Solscan</a>`,
-    `<a href="https://pump.fun/coin/${COIN}" target="_blank" rel="noopener">$${esc(sym)} on pump.fun</a>`,
+    COIN.endsWith("pump") ? `<a href="https://pump.fun/coin/${COIN}" target="_blank" rel="noopener">$${esc(sym)} on pump.fun</a>` : `<a href="https://dexscreener.com/solana/${COIN}" target="_blank" rel="noopener">$${esc(sym)} on DexScreener</a>`,
     `<span class="mute">CA <span class="mono">${COIN}</span></span>`,
+    `<span class="mute">This page is $${esc(sym)}'s own dashboard: bookmark it.</span>`,
   ].join("");
 }
 
@@ -125,7 +126,8 @@ async function history() {
 async function swarm() {
   try {
     const r = await j(`/api/swarm?pool=${poolAddr}&owner=${dev}`);
-    if (r.none || !r.agents) return;
+    if (r.none || !r.agents) return noKeeper();
+    keeperPanel(r);
     const mins = Math.max(0, Math.round((r.nextEvolutionAt - Date.now()) / 60000));
     $("swgen").textContent = `· generation ${r.generation} · next evolution in ${mins} min`;
     const last = r.history?.[r.history.length - 1];
@@ -138,6 +140,40 @@ async function swarm() {
     }).join("");
     memory(r.memory);
   } catch { /* keep the last report */ }
+}
+// ---- tabs (also from the address: /live?coin=MINT#keeper) ----
+function showTab(name: string) {
+  document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === name)));
+  document.querySelectorAll<HTMLElement>(".tabp").forEach((p) => { p.hidden = p.dataset.panel !== name; });
+  if (name === "liquidity") tick();
+}
+document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) => b.addEventListener("click", () => { showTab(b.dataset.tab!); history_replace(b.dataset.tab!); }));
+function history_replace(t: string) { try { window.history.replaceState(null, "", `${location.pathname}${location.search}#${t}`); } catch {} }
+{ const t = location.hash.slice(1); if (["liquidity", "swarm", "keeper", "activity"].includes(t)) showTab(t); }
+
+const keeperUrl = () => `/keeper?mint=${COIN}${(q.get("owner") || "") ? `&owner=${encodeURIComponent(q.get("owner")!)}` : ""}`;
+const since = (ms: number) => { const s = Math.max(0, (Date.now() - ms) / 1000); return s < 90 ? `${Math.round(s)}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
+function noKeeper() {
+  $("s-keeper").textContent = "Not set up"; $("s-keeper").className = "warn"; $("kpsum").textContent = "";
+  const box = `<div class="kempty"><b>No keeper is reporting for $${esc(sym)} yet.</b><p class="mute" style="margin:6px 0 0">Without one, this coin's liquidity only moves when someone re-morphs it by hand. The keeper runs on your own computer and shows up here once it starts.</p><a class="btn primary" href="${keeperUrl()}">Set up the keeper</a></div>`;
+  $("kpanel").innerHTML = box; $("swarm").innerHTML = box; $("swgen").textContent = ""; $("memory").innerHTML = `<p class="mute">Starts once the keeper is running.</p>`; $("memsum").textContent = "";
+}
+function keeperPanel(r: any) {
+  const fresh = Date.now() - Number(r.at) < 12 * 60_000;
+  $("s-keeper").textContent = fresh ? "Online" : "Offline"; $("s-keeper").className = fresh ? "ok" : "warn";
+  $("kpsum").textContent = `· ${fresh ? "online" : "offline"}, last check-in ${since(Number(r.at))}`;
+  const cards: string[] = [];
+  const card = (t: string, v: string, p = "") => cards.push(`<div class="kcard"><small>${t}</small><b>${v}</b>${p ? `<p>${p}</p>` : ""}</div>`);
+  card("Status", fresh ? `<span class="ok">Online</span>` : `<span class="warn">Offline</span>`, fresh ? `Checked in ${since(Number(r.at))}.` : `Last seen ${since(Number(r.at))}. Is the keeper window still open on your computer?`);
+  if (r.startedAt) card("Running since", new Date(r.startedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }));
+  const mins = Math.max(0, Math.round((r.nextEvolutionAt - Date.now()) / 60000));
+  card("Swarm", `Generation ${r.generation}`, `Next evolution in ${mins} min (every ${r.minutes || 60} min).`);
+  if (r.jarvis?.streak) { const s = r.jarvis.streak; const w = Object.entries(s).filter(([, n]: any) => n > 0).map(([k, n]: any) => `${k[0].toUpperCase() + k.slice(1)} ${n}`).join(", "); card("Jarvis", w ? "Strikes" : "No strikes", w || "Every agent earned last generation."); }
+  if (r.feeSplit) card("LP fee split", `${Math.round(r.feeSplit.pool * 100)} / ${Math.round(r.feeSplit.owner * 100)} / ${Math.round(r.feeSplit.treasury * 100)}`, `Back into the shape / to the wallet / Morph treasury. Sent to the treasury so far: ${fmt(r.feeSplit.toTreasury || 0)} SOL.`);
+  card("Backstop's own pool", r.backstopPool ? "On" : "Off", r.backstopPool ? `<a href="https://app.meteora.ag/dlmm/${esc(r.backstopPool)}" target="_blank" rel="noopener">View the pool</a>` : "");
+  if (r.lastStand) card("Last Stand", r.lastStand.enabled ? (r.lastStand.awake ? `<span class="warn">Awake</span>` : "Watching") : "Off", r.lastStand.enabled ? `${esc(r.lastStand.why || "")}${r.lastStand.totalCoin ? ` · burned ${fmt(r.lastStand.totalCoin)} so far` : ""}` : "");
+  if (r.quiet) card("Quiet mode", r.quiet.on ? "On" : "Off", esc(r.quiet.why || ""));
+  $("kpanel").innerHTML = `<div class="kgrid">${cards.join("")}</div><p class="mute small" style="margin-top:14px">Want different settings? <a href="${keeperUrl()}">Download the keeper again</a> with new settings and swap the folder (keep your key file).</p>`;
 }
 function memory(m: any) {
   if (!m) return;
