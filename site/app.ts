@@ -433,24 +433,10 @@ async function deploy() {
   try {
     log.innerHTML = "<div>Building transactions…</div>";
     const user = wallet.publicKey.toString();
-    const r = await fetch("/api/build", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pool: pool.address, user, slippagePct: 1, legs: legs.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset, amountX: l.amountX, amountY: l.amountY })) }),
-    });
-    const built = await r.json();
-    if (!r.ok) throw new Error(built.error || "could not build transactions");
-    const txs = built.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b)));
     log.innerHTML += "<div>Waiting for your wallet…</div>";
-    const signed = wallet.signAllTransactions ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])];
-    log.innerHTML = "";
-    const opened: string[] = [];
-    for (let i = 0; i < signed.length; i++) {
-      const x = await sendOne(signed[i]);
-      if (x.ok) {
-        opened.push(built.positions[i]);
-        log.innerHTML += `<div>Position ${i + 1} opened · <a href="https://solscan.io/tx/${esc(x.sig)}" target="_blank" rel="noopener">view on Solscan</a></div>`;
-      } else { log.innerHTML += `<div class="status err">Position ${i + 1} failed: ${esc(x.err)}</div>`; break; }
-    }
+    let opened: string[] = [];
+    try { opened = await openLegs(user, legs.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset, amountX: l.amountX, amountY: l.amountY })), (h) => { log.innerHTML += `<div>${h}</div>`; }); }
+    catch (e: any) { log.innerHTML += `<div class="status err">${esc(e?.message ?? e)}</div>`; }
     if (opened.length) saveStrategy(user, opened);
     log.innerHTML += `<div class="mute">Manage your positions on <a href="https://app.meteora.ag/dlmm/${esc(pool.address)}" target="_blank" rel="noopener">Meteora</a>, or keep them in shape below.</div>`;
   } catch (e: any) {
@@ -657,6 +643,35 @@ async function priceInSol(token: string, pools: any[]) {
   return t > 0 && u > 0 ? t / u : 0;
 }
 
+// Open positions for these legs. If price moves past the slippage limit while the wallet is open
+// (Meteora's ExceededBinSlippageTolerance, common on fast new coins), rebuild what's left around the
+// new price and ask the wallet again, up to twice.
+async function openLegs(owner: string, legs: any[], log: (h: string) => void): Promise<string[]> {
+  const opened: string[] = [];
+  let left = legs, tries = 0;
+  for (;;) {
+    const r = await fetch("/api/build", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, slippagePct: tries ? 8 : 5, legs: left }) });
+    const built = await r.json(); if (!r.ok) throw new Error(built.error || "could not build the deposit");
+    if (!built.txs.length) return opened;
+    const txs = built.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b)));
+    const signed = wallet.signAllTransactions && txs.length > 1 ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])];
+    let failed = -1, err = "", sig = "";
+    for (let i = 0; i < signed.length; i++) {
+      const x = await sendOne(signed[i]);
+      if (!x.ok) { failed = i; err = x.err || "failed"; sig = x.sig || ""; break; }
+      opened.push(built.positions[i]);
+      log(`Position ${opened.length} opened · <a href="https://solscan.io/tx/${esc(x.sig)}" target="_blank" rel="noopener">Solscan</a>`);
+    }
+    if (failed < 0) return opened;
+    const moved = /ExceededBinSlippage|slippage/i.test(err);
+    if (!moved || tries >= 2) throw new Error(`Position ${opened.length + 1} failed: ${err}${sig ? ` (transaction ${sig.slice(0, 10)}…)` : ""}`);
+    tries++;
+    const from = Array.isArray(built.legIndex) ? built.legIndex[failed] : failed;
+    left = left.slice(from);
+    log(`Price moved while the wallet was open. Rebuilding the last ${left.length} position${left.length === 1 ? "" : "s"} around the new price (try ${tries + 1} of 3)…`);
+  }
+}
+
 async function signAndSend(txs: any[], label: (i: number) => string, log: (h: string) => void) {
   const signed = wallet.signAllTransactions && txs.length > 1 ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])];
   const sigs: string[] = [];
@@ -820,10 +835,7 @@ async function morphIt() {
     const coinAmt = solIsY ? X : Y;
     const ok = await confirmBox(`Open ${legs.length} Meteora positions in the shape Morph picked, with <b>${fmt(solIsY ? Y : X)} SOL</b>${coinAmt > 0 ? ` and <b>${fmt(coinAmt)} ${symC}</b>` : ` (SOL only: you hold none of the coin, so liquidity goes below the price)`}? Meteora also holds about ${(legs.length * RENT_POSITION).toFixed(2)} SOL as a refundable deposit${newArrays ? `, plus about ${(newArrays * RENT_BINARRAY).toFixed(2)} SOL one-time price storage for the new pool` : ""}. Your wallet will show every transaction.`);
     if (!ok) throw new Error("Stopped before depositing.");
-    const r = await fetch("/api/build", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, slippagePct: 2, legs }) });
-    const built = await r.json(); if (!r.ok) throw new Error(built.error || "could not build the deposit");
-    const opened: string[] = [];
-    await signAndSend(built.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b))), (i) => { opened.push(built.positions[i]); return `Position ${i + 1} opened`; }, (h) => S.note(h));
+    const opened = await openLegs(owner, legs, (h) => S.note(h));
     const st = strategyFromGenes(owner, opened, win.genes, 3); if (st) storeStrategy(st);
     S.done();
 
