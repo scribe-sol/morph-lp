@@ -32,7 +32,7 @@
 </nav></header>
 <main class="wrap doc">
   <nav aria-label="Docs sections">
-    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#keeper">3. Run it 24/7</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory and quiet mode</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
+    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#keeper">3. Run it 24/7</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
   </nav>
   <article>
     <h2 id="start">Quick start</h2>
@@ -113,9 +113,10 @@
     </ul>
     <p>Jarvis only changes the shape's settings. It never moves funds itself.</p>
 
-    <h2 id="memory">Memory and quiet mode</h2>
+    <h2 id="memory">Memory, quiet mode and sleep mode</h2>
     <p><b>Memory.</b> Every shape the keeper puts in the pool is remembered with how it did: fees per SOL per hour, how long the price stayed in the Scalper's band, and why it ended. When the Swarm mutates, it tries several widths and picks the one remembered shapes say earns most, with some exploring. If the price keeps escaping the Scalper's band within minutes, the Scalper widens a little. If shapes sit calm in range for a long time, it tightens a little.</p>
     <p><b>Quiet mode</b> (on by default). When the last hour's volume falls under 40% of a normal hour, the keeper pulls the Scalper and some of the Flank in tighter around the price, so the few trades that happen meet deeper liquidity. It switches back once volume is over 70% of normal, at most once every 30 minutes.</p>
+    <p><b>Sleep mode</b> (on by default). When the pool is close to dead, under 15% of a normal hour's volume, the keeper winds down instead of spreading liquidity over bins nobody trades in. It folds the Flank into the Scalper so everything sits in one tight band at price (a Backstop in its own pool is left alone), stops evolving (a dead hour says nothing about which agent is better, so Jarvis gives no strikes and the generation clock restarts), skips market-maker top-ups, waits for 0.15 SOL of creator fees before re-morphing for them, and checks every 3 minutes instead of every minute. It reads volume every 5 minutes while asleep and wakes as soon as the last hour is back over 35% of normal, starting a fresh generation. Turn it off with <code>"quiet": { "sleep": false }</code> in settings.json.</p>
 
     <h2 id="extras">Extras (off unless you turn them on)</h2>
     <h3>Market maker</h3>

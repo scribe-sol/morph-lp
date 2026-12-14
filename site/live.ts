@@ -173,6 +173,7 @@ function keeperPanel(r: any) {
   card("Backstop's own pool", r.backstopPool ? "On" : "Off", r.backstopPool ? `<a href="https://app.meteora.ag/dlmm/${esc(r.backstopPool)}" target="_blank" rel="noopener">View the pool</a>` : "");
   if (r.lastStand) card("Last Stand", r.lastStand.enabled ? (r.lastStand.awake ? `<span class="warn">Awake</span>` : "Watching") : "Off", r.lastStand.enabled ? `${esc(r.lastStand.why || "")}${r.lastStand.totalCoin ? ` · burned ${fmt(r.lastStand.totalCoin)} so far` : ""}` : "");
   if (r.quiet) card("Quiet mode", r.quiet.on ? "On" : "Off", esc(r.quiet.why || ""));
+  if (r.quiet && "sleep" in r.quiet) card("Sleep mode", r.quiet.sleep ? `<span class="warn">Asleep</span>` : "Awake", r.quiet.sleep ? `Since ${r.quiet.sleepSince ? new Date(r.quiet.sleepSince).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "recently"}. One tight band at price, evolution paused until volume is back over 35% of normal.` : "Winds the shape down when an hour trades under 15% of normal.");
   $("kpanel").innerHTML = `<div class="kgrid">${cards.join("")}</div><p class="mute small" style="margin-top:14px">Want different settings? <a href="${keeperUrl()}">Download the keeper again</a> with new settings and swap the folder (keep your key file).</p>`;
 }
 function memory(m: any) {
