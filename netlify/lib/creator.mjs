@@ -54,9 +54,13 @@ async function firstSigner(conn, mint) {
     if (i === 4) return { creator: null, source: "too old to trace" };
   }
   if (!oldest) return { creator: null, source: "no history" };
-  const tx = await conn.getTransaction(oldest, { maxSupportedTransactionVersion: 0 });
-  const key = tx?.transaction.message.staticAccountKeys?.[0] ?? tx?.transaction.message.accountKeys?.[0];
-  return { creator: key ? key.toBase58() : null, source: "first transaction" };
+  // asked straight from the RPC (jsonParsed), so every transaction version works, including v1 that the SDK can't read yet
+  const r = await fetch(conn.rpcEndpoint, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: [oldest, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "confirmed" }] }) });
+  const j = await r.json().catch(() => null);
+  const keys = j?.result?.transaction?.message?.accountKeys || [];
+  const payer = keys.find((k) => k?.signer)?.pubkey ?? keys[0]?.pubkey ?? (typeof keys[0] === "string" ? keys[0] : null);
+  return { creator: payer || null, source: "first transaction" };
 }
 
 
