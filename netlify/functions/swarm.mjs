@@ -44,7 +44,8 @@ export default handle(async (req) => {
     const t = r.armor?.truth || null;
     const day = new Date(Number(r.at)).toISOString().slice(0, 10);
     await getStore({ name: "swarm-daily" }).setJSON(`day:${day}:${key}`, { at: Number(r.at), pool: r.pool, owner: r.owner, fees,
-      lost: Number(r.instinct?.lossTotal) || 0, value: t ? Number(t.valueSol) || 0 : null, hold: t ? Number(t.holdSol) || 0 : null, creatorFees: t ? Number(t.creatorFeesSol) || 0 : null });
+      lost: Number(r.instinct?.lossTotal) || 0, value: t ? Number(t.valueSol) || 0 : null, hold: t ? Number(t.holdSol) || 0 : null, creatorFees: t ? Number(t.creatorFeesSol) || 0 : null,
+      hold5050: t && t.hold5050Sol != null ? Number(t.hold5050Sol) || 0 : null, out: t ? Number(t.outSol) || 0 : null });
   } catch { /* stats are best-effort */ }
   return { ok: true };
 });
