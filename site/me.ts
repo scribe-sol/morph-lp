@@ -1,5 +1,7 @@
 // /me: every DLMM position a wallet holds, with one-click claim / close and links to rebalance or run a keeper.
 import { connectWallet, findProvider, toast } from "./wallet";
+import { openPnl, pnlCss } from "./pnl-card";
+document.head.insertAdjacentHTML("beforeend", `<style>${pnlCss}</style>`);
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id) as any;
 const esc = (s: any) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" } as any)[c]);
@@ -51,6 +53,7 @@ function card(p: any, i: number) {
       <a class="btn${p.inRange ? "" : " primary"}" href="/app?pool=${esc(p.pool)}#positions">Rebalance</a>
       <a class="btn" href="/keeper?mint=${esc(p.coin)}&owner=${esc(shown)}">Run it 24/7</a>
       <button class="btn" data-act="close" ${mine ? "" : "disabled"}>Close</button>
+      <button class="btn" data-act="pnl">PNL card</button>
     </div>
     ${mine ? "" : `<div class="note mute">Connect this wallet to claim or close.</div>`}
     ${p.morph ? `<div class="note"><a href="/live?coin=${esc(p.coin)}&owner=${esc(shown)}">${esc(coinSym)} live dashboard</a></div>` : ""}
@@ -140,6 +143,7 @@ $("conn").addEventListener("click", connect);
 $("out").addEventListener("click", (e: Event) => {
   const b = (e.target as HTMLElement).closest("button[data-act]") as HTMLButtonElement | null; if (!b) return;
   const i = Number((b.closest("[data-i]") as HTMLElement).dataset.i);
+  if (b.dataset.act === "pnl") { const p = data?.pools?.[i]; if (p) openPnl(p, shown); return; }
   act(i, b.dataset.act as any, b);
 });
 
