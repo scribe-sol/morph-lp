@@ -8,25 +8,31 @@ on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: 'Type MAINNET to deploy'
+        description: 'Type MAINNET to deploy for real, or DEVNET for a rehearsal of the exact same run on devnet'
         required: true
       refund_to:
         description: 'Where leftover SOL goes back to'
         required: true
         default: 'DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX'
+      simulate_failure:
+        description: 'DEVNET only: yes = kill the upload halfway, to prove the refund step gets everything back'
+        required: false
+        default: 'no'
 permissions:
   contents: write
 jobs:
   deploy:
-    if: ${{ github.event.inputs.confirm == 'MAINNET' }}
+    if: ${{ github.event.inputs.confirm == 'MAINNET' || github.event.inputs.confirm == 'DEVNET' }}
     runs-on: ubuntu-latest
     timeout-minutes: 200
     defaults:
       run:
         working-directory: bond
     env:
-      RPC: https://solana-rpc.publicnode.com
-      RPCS: https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com
+      NET: ${{ github.event.inputs.confirm == 'MAINNET' && 'mainnet' || 'devnet' }}
+      RPC: ${{ github.event.inputs.confirm == 'MAINNET' && 'https://solana-rpc.publicnode.com' || 'https://api.devnet.solana.com' }}
+      RPCS: ${{ github.event.inputs.confirm == 'MAINNET' && 'https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com' || 'https://api.devnet.solana.com' }}
+      FAIL: ${{ github.event.inputs.confirm == 'DEVNET' && github.event.inputs.simulate_failure == 'yes' && 'yes' || 'no' }}
       REFUND: ${{ github.event.inputs.refund_to }}
     steps:
       - uses: actions/checkout@v4
@@ -55,19 +61,21 @@ jobs:
           grep -n declare_id programs/morph-bond/src/lib.rs
           cargo build-sbf --manifest-path programs/morph-bond/Cargo.toml
           ls -la target/deploy/morph_bond.so
-      - name: Wait for funding (send mainnet SOL to the address printed here)
+      - name: Wait for funding (send SOL to the address printed here)
         run: |
           SIZE=$(stat -c %s target/deploy/morph_bond.so)
           NEED=$(solana rent $((SIZE * 2)) --lamports | grep -o '[0-9][0-9_]*' | tr -d _ | tail -1)
           NEED=${NEED:-$((SIZE * 2 * 7000))}
           NEED=$((NEED + 50000000))
           echo "so size $SIZE bytes"
-          echo "::notice title=Send mainnet SOL here::$DEPLOYER needs $(echo "scale=3; $NEED/1000000000" | bc) SOL (leftover goes back to $REFUND)"
-          echo "MAINNET DEPLOY ADDRESS: $DEPLOYER   NEEDS: $NEED lamports"
+          echo "::notice title=Send $NET SOL here::$DEPLOYER needs $(echo "scale=3; $NEED/1000000000" | bc) SOL (leftover goes back to $REFUND)"
+          echo "${NET^^} DEPLOY ADDRESS: $DEPLOYER   NEEDS: $NEED lamports"
           for i in $(seq 1 160); do
             BAL=$(solana balance $DEPLOYER --lamports 2>/dev/null | awk '{print $1}'); BAL=${BAL:-0}
             echo "balance $BAL / $NEED"
             if [ "$BAL" -ge "$NEED" ]; then exit 0; fi
+            # devnet rehearsal: free test SOL from the faucet
+            if [ "$NET" = devnet ]; then solana airdrop 1 $DEPLOYER >/dev/null 2>&1 && echo "airdropped 1 devnet SOL" || echo "faucet busy"; fi
             sleep 30
           done
           echo "not funded in time"; exit 1
@@ -76,6 +84,11 @@ jobs:
         # If it can't finish in 25 minutes it stops, and the next step sends everything back.
         timeout-minutes: 25
         run: |
+          if [ "$FAIL" = yes ]; then
+            # rehearsal of a stuck upload: stop it partway through, then fail, so the refund step has a half-written buffer to recover
+            timeout 25 solana program deploy target/deploy/morph_bond.so --program-id /tmp/program.json --keypair /tmp/deployer.json --final --with-compute-unit-price 200000 || true
+            echo "simulated failure: upload stopped on purpose"; exit 1
+          fi
           solana program deploy target/deploy/morph_bond.so --program-id /tmp/program.json --keypair /tmp/deployer.json \
             --final --max-sign-attempts 50 --with-compute-unit-price 200000
           solana program show $PROGRAM --keypair /tmp/deployer.json || true
@@ -107,6 +120,7 @@ jobs:
           done
           echo "::error::could not confirm the refund; the deployer was $DEPLOYER"; exit 1
       - name: Record it
+        if: ${{ github.event.inputs.confirm == 'MAINNET' }}
         run: |
           SHA=$(sha256sum target/deploy/morph_bond.so | cut -d' ' -f1)
           printf '{\n  "cluster": "mainnet-beta",\n  "programId": "%s",\n  "deployedAt": "%s",\n  "commit": "%s",\n  "sha256": "%s",\n  "upgradeable": false,\n  "review": "AI-reviewed (see bond/README.md). Not reviewed by a human audit firm."\n}\n' "$PROGRAM" "$(date -u +%FT%TZ)" "$GITHUB_SHA" "$SHA" > mainnet.json
