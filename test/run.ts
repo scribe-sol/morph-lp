@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { decode, encode, render } from "../src/core/genome.js";
-import { curve, spot, bidAsk } from "../src/core/presets.js";
+import { curve, spot, bidAsk, bidAskSol } from "../src/core/presets.js";
 import { simulate, DEFAULT_SIM } from "../src/core/sim.js";
 import { planSegments } from "../src/deploy/plan.js";
 import { runToEnd } from "../src/core/evolve.js";
@@ -68,6 +68,29 @@ t("evolution improves fitness and is reproducible", () => {
   const b = runToEnd(train, { generations: 8, population: 20, seed: 3 });
   assert.ok(a.history.at(-1)!.best >= a.history[0].best);
   assert.deepEqual(a.final.best.genes, b.final.best.genes);
+});
+
+t("SOL-only Bid-Ask: SOL only, below price, judged against holding SOL", () => {
+  const s = bidAskSol(25, 0.01);
+  assert.equal(s.halfWidth, 29);
+  const p = planSegments(s, 3);
+  assert.ok(p.segments.every((g) => g.toOffset < 0 && g.xValueShare === 0), "nothing at or above price");
+  assert.ok(Math.abs(p.segments.reduce((a, x) => a + x.valueShare, 0) - 1) < 1e-9);
+  const n = 400, logp = new Float64Array(n), vol = new Float64Array(n);
+  for (let i = 0; i < n; i++) logp[i] = i < 200 ? 0.2 * i / 200 : 0.2; // price only rises: nothing fills, it stays SOL
+  const r = simulate(s, { logp, vol, label: "up" }, noFee);
+  assert.equal(r.holdX, 0);
+  assert.ok(Math.abs(r.finalValue - 1) < 1e-9 && Math.abs(r.excess) < 1e-9, `${r.finalValue} ${r.excess}`);
+  assert.equal(r.rebalances, 0);
+});
+
+t("deposit yardstick: a two-sided shape starts from its own mix, so no swap is charged", () => {
+  const n = 50, logp = new Float64Array(n).fill(0.0001), vol = new Float64Array(n);
+  const costly = { ...noFee, slippage: 0.01 };
+  const asDeposited = simulate(spot(20), { logp, vol, label: "flat" }, costly);
+  const fifty = simulate({ ...bidAsk(20), kernels: [{ mu: 0.8, sigma: 0.2, p: 2, amp: 1 }, ...bidAsk(20).kernels.slice(1, 2).map((k) => ({ ...k, amp: 0 })), bidAsk(20).kernels[2]] }, { logp, vol, label: "flat" }, { ...costly, benchmark: "fifty" });
+  assert.ok(Math.abs(asDeposited.finalValue - 1) < 1e-9);
+  assert.ok(fifty.finalValue < 1, "against 50/50, a coin-heavy shape pays to swap in");
 });
 
 console.log(`\n${passed} passed`);
