@@ -32,7 +32,7 @@
 </nav></header>
 <main class="wrap doc">
   <nav aria-label="Docs sections">
-    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#keeper">3. Run it 24/7</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
+    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
   </nav>
   <article>
     <h2 id="start">Quick start</h2>
@@ -161,6 +161,18 @@
       <li><b>PNL card</b>: a picture of how the pool has done for you, to download, copy or post. <b>All time</b> counts every position you ever had in the pool, including the ones a keeper closed and reopened. <b>Open now</b> counts only the positions open right now. Each deposit, withdrawal and fee is valued in SOL when it happened, using Meteora's own numbers. Switch to USD, or show only the %. Your wallet is never on the card.</li>
     </ul>
     <p>Every button builds the transactions and your wallet signs them. Nothing is signed on the server. If one step of a claim or close doesn't go through (for example the approval took too long), the page rebuilds only what's left and asks you to approve once more.</p>
+
+    <h2 id="guardian">Guardian (beta)</h2>
+    <p>Guardian watches your positions 24/7 from Morph's server, so nothing runs on your PC. If a coin dumps fast, it pulls your liquidity back to <b>your own wallet</b> before more of your SOL is turned into a falling coin. Turn it on from <a href="/me">My positions</a>: one approval, about 0.0001 SOL in fees.</p>
+    <ul>
+      <li><b>What it can do</b>: when you turn it on, your wallet makes the guardian the <i>operator</i> of your positions. That is a permission built into Meteora's program. An operator can withdraw a position's liquidity, but only into the owner's own token accounts. We tested it on mainnet by simulation against a real Morph position: withdrawing to the owner works; withdrawing into the guardian's own wallet fails with "Withdraw to wrong token account"; a wallet with no permission is refused.</li>
+      <li><b>What it can't do</b>: send your funds anywhere but your wallet, add liquidity, swap, or touch anything else in your wallet. Its key is made on the guardian server and never leaves it.</li>
+      <li><b>The rule</b>: by default it pulls if the price falls 20% within 15 minutes. Change it with <b>Change rule</b> (from 10% to 40%, within 5 to 60 minutes). Saving asks your wallet to sign a message, which costs nothing and moves nothing. The fall has to show on two checks in a row (a few seconds apart), so one wick doesn't trigger it, and the position must still hold some SOL: once it's all coin, pulling changes nothing.</li>
+      <li><b>After a pull</b>: your positions stay open and empty, and the coin and SOL are in your wallet. The SOL arrives as wrapped SOL; press <b>Unwrap to SOL</b> on My positions. When you're ready, put liquidity back with <b>Rebalance</b>. My positions lists what the guardian did, with links to each transaction.</li>
+      <li><b>Turn it off</b> any time from My positions. Your wallet takes the permission back in one approval. Positions you open later aren't covered until you turn it on for them too.</li>
+      <li><b>With a keeper</b>: a pool your keeper runs is left to the keeper, which has its own protection (Armor and Last Stand) and would put liquidity straight back.</li>
+    </ul>
+    <p>Guardian is in beta. It reacts in seconds, not instantly, and it can't stop a price from falling: it only stops your position from buying more of the fall.</p>
 
     <h2 id="referrals">Referrals</h2>
     <p>Anyone can earn from bringing people to Morph. Get your link at <a href="/refer">/refer</a>: any Morph page with <code>?ref=</code> and your wallet. The first link a visitor opens is remembered in their browser for 60 days.</p>

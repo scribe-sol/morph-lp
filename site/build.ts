@@ -15,6 +15,11 @@ buildSync({ entryPoints: ["keeper-src/entry.mjs"], bundle: true, platform: "node
 // the EVM keeper (keeper-evm/): BNB Chain + Robinhood Chain, bundled into EVM keeper folders by /keeper
 buildSync({ entryPoints: ["keeper-evm/entry.mjs"], bundle: true, platform: "node", format: "esm", target: "node20", outfile: `${out}/keeper/morph-evm-keeper.mjs`, logLevel: "error",
   banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" } });
+// Morph Guardian (guardian-src/): the hosted program that runs on a server, plus its one-line installer
+mkdirSync(`${out}/guardian`, { recursive: true });
+buildSync({ entryPoints: ["guardian-src/guardian.mjs"], bundle: true, platform: "node", format: "esm", target: "node20", outfile: `${out}/guardian/morph-guardian.mjs`, logLevel: "error",
+  banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" } });
+copyFileSync("guardian-src/install.sh", `${out}/guardian/install.sh`);
 console.log("site:", readdirSync(out).join(" "));
 
 const fnOut = "netlify/dist-functions";

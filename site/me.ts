@@ -1,6 +1,8 @@
 // /me: every DLMM position a wallet holds, with one-click claim / close and links to rebalance or run a keeper.
 import { connectWallet, findProvider, toast } from "./wallet";
 import { openPnl, pnlCss } from "./pnl-card";
+import bs58 from "bs58";
+import { settingsMessage, DROPS, WINDOWS } from "../netlify/lib/guardian.mjs";
 document.head.insertAdjacentHTML("beforeend", `<style>${pnlCss}</style>`);
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id) as any;
@@ -83,6 +85,128 @@ async function sendOne(tx: any) {
   return r.sig as string;
 }
 
+// ---------- Guardian ----------
+// A hosted guardian that can pull a position's liquidity back to its owner's wallet when the coin dumps fast.
+// Meteora only lets it withdraw into the owner's own accounts, so it can't take anything.
+let guard: any = null;
+const pairOf = (pool: string) => { const p = data?.pools?.find((x: any) => x.pool === pool); return p ? `${p.symX} / ${p.symY}` : short(pool); };
+const allPositions = () => (data?.pools || []).flatMap((p: any) => p.positions.map((x: any) => x.address));
+// a running keeper already manages its pool and would put liquidity straight back after a pull, so those are left to it
+const keeperRuns = (p: any) => !!(p.keeper?.at && Date.now() - p.keeper.at < 15 * 60000);
+const keeperPositions = () => (data?.pools || []).filter(keeperRuns).flatMap((p: any) => p.positions.map((x: any) => x.address));
+
+async function loadGuardian() {
+  const el = $("guard"); if (!el) return;
+  const list = allPositions();
+  try {
+    const r = await fetch(`/api/guardian?owner=${shown}&positions=${list.join(",")}`); const j = await r.json();
+    if (!r.ok || !j.configured) { guard = null; el.innerHTML = ""; return; }
+    guard = j;
+    let wsol = 0;
+    if (j.events.some((e: any) => e.ok && e.kind === "pull")) {
+      const b = await fetch(`/api/balance?owner=${shown}&mint=${SOL_MINT}`).then((x) => x.json()).catch(() => null);
+      wsol = Number(b?.token) || 0;
+    }
+    renderGuard(list, wsol);
+  } catch { el.innerHTML = ""; }
+}
+
+function renderGuard(list: string[], wsol: number) {
+  const g = guard, el = $("guard"), mine = wallet?.address === shown;
+  const kp = keeperPositions();
+  const on = list.filter((x) => g.guarded.includes(x)), off = list.filter((x) => !g.guarded.includes(x) && !kp.includes(x));
+  const status = g.guardian.online ? `<span class="tag ok">Online</span>` : `<span class="tag warn">Offline</span>`;
+  const ev = g.events.slice(0, 5).map((e: any) => `<li>${new Date(e.at).toLocaleString()}: ${e.ok ? "pulled" : "tried to pull"} <b>${esc(pairOf(e.pool))}</b> back to your wallet. Price fell ${Number(e.dropPct).toFixed(1)}% in ${e.minutes} min.${e.ok ? "" : ` It didn't go through: ${esc(e.note)}`} ${(e.sigs || []).map((s: string, i: number) => `<a href="https://solscan.io/tx/${esc(s)}" target="_blank" rel="noopener">tx${e.sigs.length > 1 ? " " + (i + 1) : ""}</a>`).join(" ")}</li>`).join("");
+  el.innerHTML = `<div class="guard">
+    <div class="gh"><b>Guardian</b> <small class="mute">beta</small>${status}</div>
+    <p class="small" style="margin:6px 0 10px">Watches your positions 24/7, nothing to download. If a coin dumps fast, it pulls your liquidity back to <b>your wallet</b> before more of your SOL turns into a falling coin. It can't send your funds anywhere else, add liquidity, or touch the rest of your wallet: Meteora's program blocks that.</p>
+    <div class="small">Watching <b>${on.length} of ${list.length}</b> position${list.length === 1 ? "" : "s"} · Rule: pull if price falls <b>${g.rule.drop}%</b> within <b>${g.rule.window} min</b>${g.ruleSet ? "" : " (default)"}</div>
+    ${kp.length ? `<div class="small mute" style="margin-top:4px">${kp.length} position${kp.length === 1 ? " is" : "s are"} run by your keeper, so ${kp.length === 1 ? "it's" : "they're"} left to the keeper.</div>` : ""}
+    ${g.guardian.online ? "" : `<p class="small warn" style="margin:8px 0 0">The guardian hasn't checked in for a few minutes. Your positions are as they were; it isn't watching right now.</p>`}
+    ${g.guardian.lowBalance ? `<p class="small warn" style="margin:8px 0 0">The guardian is low on SOL for transaction fees.</p>` : ""}
+    ${ev ? `<ul class="gev small">${ev}</ul>` : ""}
+    ${wsol > 0 ? `<p class="small" style="margin:8px 0 0">${fmt(wsol)} SOL from a pull is in your wallet as wrapped SOL. <button class="btn" data-g="unwrap" ${mine ? "" : "disabled"}>Unwrap to SOL</button></p>` : ""}
+    <div class="acts">
+      ${off.length ? `<button class="btn primary" data-g="on" ${mine ? "" : "disabled"}>Turn on${on.length ? ` for ${off.length} more` : ""}</button>` : ""}
+      ${on.length ? `<button class="btn" data-g="off" ${mine ? "" : "disabled"}>Turn off</button>` : ""}
+      <button class="btn" data-g="rule" ${mine ? "" : "disabled"}>Change rule</button>
+      <a class="btn" href="/docs#guardian">How it works</a>
+    </div>
+    ${mine ? "" : `<div class="note mute small">Connect this wallet to change the guardian.</div>`}
+  </div>`;
+  document.querySelectorAll(".coin[data-i]").forEach((c: any) => {
+    const p = data.pools[Number(c.dataset.i)]; const n = p.positions.filter((x: any) => g.guarded.includes(x.address)).length;
+    c.querySelector(".gline")?.remove();
+    c.querySelector(".ks")?.insertAdjacentHTML("afterend", `<div class="ks gline">${!n && keeperRuns(p) ? "Guardian off: your keeper runs this pool" : !n ? "Guardian off" : n < p.positions.length ? `Guardian watching ${n} of ${p.positions.length} positions` : p.positions.length === 1 ? "Guardian watching this position" : n === 2 ? "Guardian watching both positions" : `Guardian watching all ${n} positions`}</div>`);
+  });
+}
+
+async function signAndSend(txB64: string[]) {
+  const txs = txB64.map((b) => solanaWeb3.Transaction.from(b64ToBytes(b)));
+  const w = wallet!.provider;
+  const signed = w.signAllTransactions && txs.length > 1 ? await w.signAllTransactions(txs) : await (async () => { const o = []; for (const t of txs) o.push(await w.signTransaction(t)); return o; })();
+  const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: signed.map((t: any) => bytesToB64(t.serialize())) }) });
+  const j = await s.json(); const res: any[] = j.results || [];
+  const bad = res.find((x) => !x.ok);
+  if (!s.ok || bad || res.length < signed.length) throw new Error(j.error || (bad ? String(bad.err?.toString?.() ?? JSON.stringify(bad.err)) : "not every transaction was sent"));
+  return res.map((x) => x.sig as string);
+}
+
+function ruleBox(cur: any): Promise<{ drop: number; window: number } | null> {
+  return new Promise((res) => {
+    const d = document.createElement("dialog");
+    d.style.cssText = "border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);max-width:440px;padding:22px";
+    d.innerHTML = `<p style="margin-top:0"><b>Guardian rule</b><br><span class="small mute">Pull my liquidity back to my wallet if the price falls by</span></p>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><select id="gdrop">${DROPS.map((v) => `<option ${v === cur.drop ? "selected" : ""}>${v}</option>`).join("")}</select> % within <select id="gwin">${WINDOWS.map((v) => `<option ${v === cur.window ? "selected" : ""}>${v}</option>`).join("")}</select> minutes</div>
+      <p class="small mute">Lower numbers pull sooner, but normal swings can trigger them too. Saving asks your wallet to sign a message: it costs nothing and moves nothing.</p>
+      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px"><button class="btn" value="no">Cancel</button><button class="btn primary" value="yes">Save</button></div>`;
+    document.body.append(d);
+    d.addEventListener("click", (e) => { const v = (e.target as HTMLButtonElement).value; if (v === "yes" || v === "no") { const out = v === "yes" ? { drop: Number((d.querySelector("#gdrop") as any).value), window: Number((d.querySelector("#gwin") as any).value) } : null; d.close(); d.remove(); res(out); } });
+    d.addEventListener("cancel", () => { d.remove(); res(null); });
+    d.showModal();
+  });
+}
+
+async function guardAct(kind: string, btn: HTMLButtonElement) {
+  if (!guard) return;
+  if (!wallet || wallet.address !== shown) { toast("Connect the wallet that holds these positions first."); return; }
+  const label = btn.textContent; btn.disabled = true;
+  try {
+    if (kind === "rule") {
+      const r = await ruleBox(guard.rule); if (!r) return;
+      const at = Date.now(); btn.textContent = "Sign in wallet…";
+      const signed = await wallet.provider.signMessage(new TextEncoder().encode(settingsMessage(wallet.address, r, at)), "utf8");
+      const sig = bs58.encode(signed.signature ?? signed);
+      const s = await fetch("/api/guardian", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "rule", owner: wallet.address, ...r, at, sig }) });
+      const j = await s.json(); if (!s.ok) throw new Error(j.error || "couldn't save the rule");
+      toast(`Rule saved: pull if price falls ${r.drop}% within ${r.window} min.`);
+    } else if (kind === "on" || kind === "off") {
+      const kp = keeperPositions();
+      const list = allPositions().filter((x: string) => kind === "on" ? !guard.guarded.includes(x) && !kp.includes(x) : guard.guarded.includes(x));
+      if (!list.length) return;
+      const ok = await confirmBox(kind === "on"
+        ? `Turn on Guardian for ${list.length} position${list.length === 1 ? "" : "s"}? It gets permission to pull their liquidity back to your wallet if the price falls ${guard.rule.drop}% within ${guard.rule.window} min. It can't send your funds anywhere else, add liquidity, or touch the rest of your wallet. One approval, about 0.0001 SOL in fees. Positions you open later aren't covered until you turn it on for them too.`
+        : `Turn off Guardian? It loses permission over these positions right away. One approval, about 0.0001 SOL in fees.`);
+      if (!ok) return;
+      btn.textContent = "Building…";
+      const r = await fetch("/api/guardian", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "op", owner: wallet.address, positions: list, on: kind === "on" }) });
+      const j = await r.json(); if (!r.ok) throw new Error(j.error || "couldn't build the transaction");
+      if (j.txs.length) { btn.textContent = "Approve in wallet…"; await signAndSend(j.txs); }
+      toast(kind === "on" ? "Guardian is on. It starts watching within a minute." : "Guardian is off for these positions.");
+    } else if (kind === "unwrap") {
+      btn.textContent = "Building…";
+      const r = await fetch("/api/guardian", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "unwrap", owner: wallet.address }) });
+      const j = await r.json(); if (!r.ok) throw new Error(j.error || "couldn't build the transaction");
+      btn.textContent = "Approve in wallet…"; await signAndSend(j.txs);
+      toast(`Unwrapped ${fmt(j.sol)} SOL.`);
+    }
+    setTimeout(loadGuardian, 2500);
+  } catch (e: any) {
+    const m = String(e?.message ?? e);
+    toast(/reject|denied|cancel/i.test(m) ? "Cancelled in your wallet. Nothing changed." : `Couldn't do that: ${esc(m)}`, /reject|denied|cancel/i.test(m) ? "info" : "err");
+  } finally { btn.disabled = false; btn.textContent = label; }
+}
+
 function confirmBox(html: string): Promise<boolean> {
   return new Promise((res) => {
     const d = document.createElement("dialog");
@@ -148,7 +272,9 @@ async function show(addr: string, quiet = false) {
         <div class="stat"><small>Pools</small><b>${j.pools.length}</b></div>
         <div class="stat"><small>Out of range</small><b>${j.pools.filter((p: any) => !p.inRange).length}</b></div>
       </div>
+      <div id="guard"></div>
       <div class="grid">${j.pools.map(card).join("")}</div>`;
+    loadGuardian();
   } catch (e: any) { $("out").innerHTML = `<p class="status err">${esc(e.message || e)}</p>`; }
 }
 
@@ -239,6 +365,8 @@ $("go").addEventListener("click", () => show($("w").value));
 $("w").addEventListener("keydown", (e: KeyboardEvent) => { if (e.key === "Enter") show($("w").value); });
 $("conn").addEventListener("click", connect);
 $("out").addEventListener("click", (e: Event) => {
+  const g = (e.target as HTMLElement).closest("button[data-g]") as HTMLButtonElement | null;
+  if (g) { guardAct(g.dataset.g!, g); return; }
   const b = (e.target as HTMLElement).closest("button[data-act]") as HTMLButtonElement | null; if (!b) return;
   const i = Number((b.closest("[data-i]") as HTMLElement).dataset.i);
   if (b.dataset.act === "pnl") { const p = data?.pools?.[i]; if (p) openPnl(p, shown); return; }
