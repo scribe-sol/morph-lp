@@ -62,7 +62,7 @@ table.pos th{color:var(--mute);font-weight:500}
 <body>
 <header class="top"><nav class="wrap">
   <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
-  <div><a href="/live">Live</a><a href="/coins" class="hide-s">Coins</a><a href="/docs" class="hide-s">Docs</a><a class="btn primary" href="/app">Start</a></div>
+  <div><a href="/live">Live</a><a href="/coins" class="hide-s">Coins</a><a href="/stats" class="hide-s">Stats</a><a href="/docs" class="hide-s">Docs</a><a class="btn primary" href="/app">Start</a></div>
 </nav></header>
 <main class="wrap">
   <div class="livehead">
@@ -98,6 +98,7 @@ table.pos th{color:var(--mute);font-weight:500}
   <h3>The Swarm <span class="mute" id="swgen" style="font-weight:400;font-size:15px"></span></h3>
   <p class="mute" style="margin:-4px 0 10px">The liquidity is split between agents that compete on real fees. Each generation, capital moves to the agents that earned the most per SOL and the weakest one mutates its width. Same pool, same wallet: they never trade against each other.</p>
   <div class="stats" id="instinct"></div>
+  <div class="stats" id="p2"></div>
   <div class="swarm" id="swarm"><p class="mute">Waiting for the keeper's first swarm report…</p></div>
   <h3 style="margin-top:28px">Memory <span class="mute" id="memsum" style="font-weight:400;font-size:15px"></span></h3>
   <p class="mute" style="margin:-4px 0 10px">Every shape the keeper puts in the pool is remembered with how it did: fees per SOL per hour, how long price stayed in the Scalper's band, and why it ended. When the Swarm mutates, it picks the width remembered shapes earned most at. If price keeps escaping fast the Scalper widens; if it stays calm it tightens. And it learns by time of day: if wider shapes keep paying better at night, the whole shape leans wider at night (up to 20%).</p>
@@ -117,6 +118,10 @@ table.pos th{color:var(--mute);font-weight:500}
   <h3>Keeper <span class="mute" id="kpsum" style="font-weight:400;font-size:15px"></span></h3>
   <p class="mute" style="margin:-4px 0 10px">The keeper runs on the dev's own computer and checks in here at least every 5 minutes with a signed report.</p>
   <div id="kpanel"><p class="mute">Looking for this coin's keeper…</p></div>
+  <h3 style="margin-top:28px">Badge</h3>
+  <p class="mute" style="margin:-4px 0 10px">Show your community this coin's Morph liquidity, live. Paste it into your site, docs or a README; it links back to this page.</p>
+  <p><img id="badge" alt="Morph liquidity badge" height="22"></p>
+  <textarea id="badgecode" readonly rows="2" style="width:100%;font:13px ui-monospace,monospace;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--card)"></textarea>
   </section>
   <section class="tabp" data-panel="activity" hidden>
   <h3>Re-morph log</h3>

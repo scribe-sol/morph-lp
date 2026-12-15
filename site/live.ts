@@ -141,6 +141,7 @@ async function swarm() {
     }).join("");
     memory(r.memory);
     instinct(r.instinct);
+    phase2(r);
   } catch { /* keep the last report */ }
 }
 // ---- tabs (also from the address: /live?coin=MINT#keeper) ----
@@ -191,6 +192,27 @@ function instinct(x: any) {
     + st("Fees vs lost to price moves", `${fmt(x.feesTotal)} / ${fmt(x.lossTotal)} SOL`, x.since ? `since ${new Date(x.since).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "")
     + st("Net", `<span class="${net >= 0 ? "ok" : "warn"}">${sgn(net)} SOL</span>`, x.feesTotal > 0 ? `price moves took ${Math.round((x.lossTotal / x.feesTotal) * 100)}% of fees` : "")
     + st("Pool vs market price", x.gapPct == null ? "—" : `${x.gapPct > 0 ? "+" : ""}${x.gapPct}%`, "Jupiter's price for the coin; a big gap invites arbitrage");
+}
+
+// Fee Ladder, Launch Armor, JIT Watch (phase 2)
+function phase2(r: any) {
+  const el = $("p2");
+  const st = (t: string, v: string, p = "", tip = "") => `<div class="stat"${tip ? ` title="${esc(tip)}"` : ""}><small>${t}</small><b>${v}</b>${p ? `<small>${p}</small>` : ""}</div>`;
+  const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60_000); return m < 60 ? `${m} min ago` : `${Math.round(m / 60)}h ago`; };
+  let h = "";
+  const l = r.ladder;
+  if (l && l.target != null) {
+    const mv = (l.moves || [])[l.moves.length - 1];
+    h += st("Fee Ladder", `${l.share != null ? Math.round(l.share * 100) : "—"}% in 2% pool`, `market ${esc(l.rung || "normal")}, target ${Math.round(l.target * 100)}%${mv ? ` · last move ${mv.dir} ${ago(mv.at)}` : ""}`,
+      "How much of the liquidity sits in the Backstop's 2% fee pool. Calm market: less (most trades happen in the main pool). Wild market: more (each trade that reaches it pays more).");
+  }
+  const la = r.launch;
+  if (la) h += st("Launch Armor", la.on ? `<span class="ok">On</span>` : "Off", la.on ? `${Math.round((la.k - 1) * 100)}% wider shape, ${la.hoursLeft}h left` : `for a pool's first ${la.hours}h`,
+    "During a pool's first hours: a wider shape easing back to normal, a few minutes between price re-morphs, more slippage room, no market-maker top-ups.");
+  const j = r.jit;
+  if (j && j.checked != null) h += st("JIT Watch", `${j.lastHour} in the last hour`, `${j.last24h} in 24h${j.last24h ? ` from ${j.wallets24h} wallet${j.wallets24h === 1 ? "" : "s"}` : ""} · ${j.checked} pool txs read`,
+    "Just-in-time liquidity: a wallet adds liquidity right at price, lets a swap trade through it and pulls it out seconds later, taking that swap's fees from the LPs who were there all along.");
+  el.innerHTML = h;
 }
 
 // ---- Armor: Truth Card, time in range, alerts ----
@@ -260,3 +282,14 @@ function memory(m: any) {
 setInterval(() => { $("s-upd").textContent = lastOk ? `${Math.round((Date.now() - lastOk) / 1000)}s ago` : "—"; }, 1000);
 setup().then(() => { tick(); history(); swarm(); setInterval(tick, 15000); setInterval(history, 60000); setInterval(swarm, 30000); addEventListener("resize", () => tick()); })
   .catch((e) => { $("sub").textContent = String(e?.message ?? e); $("live").className = "dot off"; });
+
+// ---- badge for the coin's community ----
+{
+  const img = document.getElementById("badge") as HTMLImageElement | null, code = document.getElementById("badgecode") as HTMLTextAreaElement | null;
+  if (img && code) {
+    const src = `${location.origin}/api/badge?coin=${COIN}`, link = `${location.origin}/live?coin=${COIN}`;
+    img.src = src;
+    code.value = `<a href="${link}"><img src="${src}" alt="Morph liquidity" height="22"></a>`;
+    code.addEventListener("focus", () => code.select());
+  }
+}
