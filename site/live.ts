@@ -153,6 +153,7 @@ function showTab(name: string) {
 document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) => b.addEventListener("click", () => { showTab(b.dataset.tab!); history_replace(b.dataset.tab!); }));
 function history_replace(t: string) { try { window.history.replaceState(null, "", `${location.pathname}${location.search}#${t}`); } catch {} }
 { const t = location.hash.slice(1); if (["liquidity", "swarm", "armor", "keeper", "activity"].includes(t)) showTab(t); }
+window.addEventListener("hashchange", () => { const t = location.hash.slice(1); if (["liquidity", "swarm", "armor", "keeper", "activity"].includes(t)) showTab(t); });
 
 const keeperUrl = () => `/keeper?mint=${COIN}${(q.get("owner") || "") ? `&owner=${encodeURIComponent(q.get("owner")!)}` : ""}`;
 const since = (ms: number) => { const s = Math.max(0, (Date.now() - ms) / 1000); return s < 90 ? `${Math.round(s)}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };

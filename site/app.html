@@ -36,7 +36,7 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
 <body>
 <header class="top"><nav class="wrap">
   <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
-  <div><a href="/me">My positions</a><a href="/live" class="hide-s">Live</a><a href="/coins" class="hide-s">Coins</a><a href="/stats" class="hide-s">Stats</a><a href="/docs" class="hide-s">Docs</a><button class="btn" id="wallet">Connect wallet</button></div>
+  <div><button class="btn" id="wallet">Connect wallet</button><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
 </nav></header>
 
 <main class="wrap">
@@ -198,5 +198,6 @@ details.adv[open]>summary::before{content:"▾ ";}
 <footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span>Market data: GeckoTerminal</span></div></footer>
 <script src="https://unpkg.com/@solana/web3.js@1.99.0/lib/index.iife.min.js"></script>
 <script src="/app.js"></script>
+<script src="/menu.js" defer></script>
 </body>
 </html>

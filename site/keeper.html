@@ -55,7 +55,7 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
 <body>
 <header class="top"><nav class="wrap">
   <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
-  <div><a href="/me">My positions</a><a href="/live" class="hide-s">Live</a><a href="/coins" class="hide-s">Coins</a><a href="/stats" class="hide-s">Stats</a><a href="/docs" class="hide-s">Docs</a><button class="btn" id="wallet">Connect wallet</button></div>
+  <div><button class="btn" id="wallet">Connect wallet</button><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
 </nav></header>
 
 <main class="wrap launch">
@@ -115,5 +115,6 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice</span><span><a href="/app">App</a> · <a href="/docs">Docs</a></span></div></footer>
 <script src="/keeper.js"></script>
+<script src="/menu.js" defer></script>
 </body>
 </html>

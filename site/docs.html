@@ -28,7 +28,7 @@
 <body>
 <header class="top"><nav class="wrap">
   <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
-  <div><a href="/me">My positions</a><a href="/live" class="hide-s">Live</a><a href="/coins" class="hide-s">Coins</a><a href="/stats" class="hide-s">Stats</a><a href="/docs" class="hide-s">Docs</a><a class="btn primary" href="/app">Start</a></div>
+  <div><a class="btn primary" href="/app">Start</a><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
 </nav></header>
 <main class="wrap doc">
   <nav aria-label="Docs sections">
@@ -223,5 +223,6 @@ npm run morph -- deploy --pool &lt;POOL&gt; --budget 2 --rpc &lt;RPC_URL&gt;   #
   </article>
 </main>
 <footer><div class="wrap"><span>Morph · evolutionary liquidity for Meteora DLMM on Solana</span><span><a href="/">Home</a> · <a href="/app">App</a> · <a href="/keeper">Keeper</a></span></div></footer>
+<script src="/menu.js" defer></script>
 </body>
 </html>
