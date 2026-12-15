@@ -95,6 +95,9 @@ async function main() {
   // Fee split (community keepers): the LP fees claimed on each re-morph go part back into the shape, part stays with
   // the owner, part goes to the Morph treasury. Not set = 100% back into the shape, as before.
   const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+  // Wallet budget (settings "walletBudgetSol"): extra SOL the keeper may add from the wallet, ever. Counted in state.budgetUsed.
+  const budgetSol = cfg.walletBudgetSol == null ? null : Math.max(0, Number(cfg.walletBudgetSol) || 0);
+  const budgetLeft = () => budgetSol == null ? null : Math.max(0, budgetSol - (Number(state.budgetUsed) || 0));
   const split = (() => {
     const f = cfg.feeSplit; if (!f || f.enabled === false) return null;
     let p = Math.max(0, Number(f.pool) || 0), o = Math.max(0, Number(f.owner) || 0), t = Math.max(0, Number(f.treasury) || 0);
@@ -193,7 +196,7 @@ async function main() {
   }
   async function publish() {
     try {
-      const text = JSON.stringify({ ...report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport(), instinct: instinctReport() }),
+      const text = JSON.stringify({ ...report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport(), instinct: instinctReport(), budget: budgetSol == null ? null : { limitSol: budgetSol, usedSol: Number(state.budgetUsed) || 0 } }),
         armor: aOpt.enabled ? armorReport(state, state.truthCard || null) : undefined,
         ladder: bpOn() && state.bpMigrated ? ladderReport(state.ladder, state.ladderNow?.plan, state.ladderNow?.t) : undefined,
         launch: state.launchPhase ? launchReport(state.launchPhase, laOpt) : undefined,
@@ -565,7 +568,13 @@ async function main() {
         if (!restoring && cfg.walletSolReserve != null && Date.now() - (state.lastSweep || 0) > 60 * 60_000) {
           const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
           const extra = bal ? Math.floor((bal.sol - Number(cfg.walletSolReserve)) * 1e4) / 1e4 : 0;
-          if (extra >= (Number(cfg.sweepMinSol) || 0.2)) { addSol = extra; sweep = true; state = { ...state, lastSweep: Date.now() }; saveState(state); }
+          // Wallet budget: the most SOL the keeper may ever add from the wallet on top of what's already in
+          // the position. Re-morphs only put back what they took out, plus fees; this sweep is the one way new
+          // wallet SOL goes in, so it's capped here. null = no cap (older settings files).
+          const cap = budgetLeft();
+          const take = cap == null ? extra : Math.floor(Math.min(extra, cap) * 1e4) / 1e4;
+          if (cap != null && extra >= (Number(cfg.sweepMinSol) || 0.2) && take < (Number(cfg.sweepMinSol) || 0.2) && !state.budgetFullSaid) { say(`Wallet budget used up (${budgetSol} SOL): not adding any more SOL from the wallet.`); state = { ...state, budgetFullSaid: true }; saveState(state); }
+          if (take >= (Number(cfg.sweepMinSol) || 0.2)) { addSol = take; sweep = true; state = { ...state, lastSweep: Date.now() }; saveState(state); }
         }
         // Backstop pool: create it once, then move the Backstop's share there on the next re-morph
         let migrate = false;
@@ -681,6 +690,7 @@ async function main() {
           done.push(Date.now());
           if (ok) {
             // Truth Card: what came in from the wallet, what went out, and the fees that went back in
+            if (sweep && budgetSol != null) state = { ...state, budgetUsed: Math.round(((Number(state.budgetUsed) || 0) + Math.max(0, addSol - llClaimed)) * 1e6) / 1e6 };
             if (aOpt.enabled && state.truth) {
               const px = Number(r.price) || pos.price;
               const fv = (Number(r.before?.feeY) || 0) + (Number(r.before?.feeX) || 0) * px;
