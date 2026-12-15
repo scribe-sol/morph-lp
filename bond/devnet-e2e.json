@@ -1,0 +1,10 @@
+{
+  "at": "2026-12-15T17:59:07.017Z",
+  "results": [
+    {
+      "name": "run",
+      "ok": false,
+      "detail": "not funded in time"
+    }
+  ]
+}
