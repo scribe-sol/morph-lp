@@ -22,7 +22,7 @@ import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
 import { OP_OFFSET, DEFAULTS, cleanSettings } from "../netlify/lib/guardian.mjs";
 import { sides, addSample, dropPct, decide } from "./rules.mjs";
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const DLMM = dlmmPkg.default ?? dlmmPkg;
 const { createProgram, decodeAccount, wrapPosition, IDL } = dlmmPkg;
 const LB = new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
@@ -106,6 +106,20 @@ async function activeIds(conn, keys) {
     infos.forEach((a, j) => { if (a) try { out.set(chunk[j], decodeAccount(program, "lbPair", a.data).activeId); } catch {} });
   }
   return out;
+}
+
+// Jarvis's rule for a coin (the default for every wallet that hasn't set its own), re-read once an hour per pool
+const autoRules = new Map(); // pool -> { at, rule }
+async function autoRule(site, pool) {
+  const c = autoRules.get(pool);
+  if (c && Date.now() - c.at < 3_600_000) return c.rule;
+  try {
+    const j = await (await fetch(`${site}/api/autotune?pool=${pool}`)).json();
+    const g = j?.guardian && cleanSettings(j.guardian);
+    if (g && !g.auto) { autoRules.set(pool, { at: Date.now(), rule: g }); return g; }
+  } catch { /* fall back below */ }
+  autoRules.set(pool, { at: Date.now() - 3_000_000, rule: c?.rule || DEFAULTS }); // retry in ~10 min
+  return c?.rule || DEFAULTS;
 }
 
 async function rulesFor(site, owners) {
@@ -195,9 +209,10 @@ async function run(dry = false) {
       for (const w of watched) {
         const info = await poolInfo(conn, w.pool);
         if (!info) continue;
-        const rule = rules[w.owner] || DEFAULTS;
+        const own = rules[w.owner];
+        const rule = own && !own.auto ? own : await autoRule(cfg.site, w.pool);
         const { drop, minutes } = dropPct(st.samples[w.pool], now, rule.window, info.binStep, info.coinIsX, st.armed[w.position] || 0);
-        if (dry) { say(`${short(w.position)} owner ${short(w.owner)} pool ${short(w.pool)}: down ${drop}% in ${rule.window} min (rule ${rule.drop}%)`); continue; }
+        if (dry) { say(`${short(w.position)} owner ${short(w.owner)} pool ${short(w.pool)}: down ${drop}% in ${rule.window} min (rule ${rule.drop}%${own && !own.auto ? "" : ", Jarvis"})`); continue; }
         if (!(drop >= rule.drop)) { st.streak[w.position] = 0; continue; }
         // passed the threshold: on the second check in a row, look at what the position still holds
         let quoteAmount = Infinity;
@@ -209,7 +224,7 @@ async function run(dry = false) {
         st.streak[w.position] = dcs.streak;
         if (dcs.reason) { st.armed[w.position] = now; st.streak[w.position] = 0; continue; } // nothing to protect: start fresh
         if (!dcs.pull) continue;
-        say(`PULL ${short(w.position)} (owner ${short(w.owner)}): price down ${drop}% in ${minutes} min, rule ${rule.drop}% / ${rule.window} min`);
+        say(`PULL ${short(w.position)} (owner ${short(w.owner)}): price down ${drop}% in ${minutes} min, rule ${rule.drop}% / ${rule.window} min${own && !own.auto ? "" : " (Jarvis)"}`);
         const ev = { id: `${w.position}:${now}`, at: now, kind: "pull", owner: w.owner, position: w.position, pool: w.pool, dropPct: drop, minutes, ok: false, sigs: [], note: "" };
         try { ev.sigs = await pull(conn, me, cfg, w, info); ev.ok = true; say(`  done: ${ev.sigs.join(", ")}`); }
         catch (e) { ev.note = String(e.message || e).slice(0, 200); say(`  failed: ${ev.note}`); }
