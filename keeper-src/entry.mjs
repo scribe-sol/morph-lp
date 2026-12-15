@@ -362,8 +362,8 @@ async function main() {
             }
           }
           // Fee Ladder: keep the share in the 2% pool matched to volatility
-          if (bpPos?.summary && !sleeping && !state.restore && ldOpt.enabled) {
-            const b = bpPos.summary, px = pos.price;
+          if (bpPos && Array.isArray(bpPos.positions) && !sleeping && !state.restore && ldOpt.enabled) {
+            const b = bpPos.summary || { amountX: 0, amountY: 0, feeX: 0, feeY: 0 }, px = pos.price;
             const mainV = s.amountY + s.feeY + (s.amountX + s.feeX) * px, bpV = b.amountY + b.feeY + (b.amountX + b.feeX) * px;
             const t = ladderTarget(state.swarm.weights.backstop, state.lastVolFactor, ldOpt);
             const plan = ladderPlan(mainV, bpV, t, ldOpt, state.ladder?.lastAt);

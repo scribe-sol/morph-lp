@@ -6,6 +6,7 @@ export function ladderOpts(cfg) {
   const l = cfg?.feeLadder || {};
   return {
     enabled: l.enabled !== false,
+    seed: l.seed !== false, // fill an empty 2% pool up to the target
     minShare: num(l.minShare, 0.05, 0, 0.5),
     maxShare: num(l.maxShare, 0.5, 0.05, 0.5),
     band: num(l.bandPct, 5, 1, 25) / 100, // only move when the share is this many points off target
@@ -43,7 +44,9 @@ export function ladderPlan(mainValue, bpValue, t, o, lastAt, now = Date.now()) {
   const m = Math.max(0, Number(mainValue) || 0), b = Math.max(0, Number(bpValue) || 0), total = m + b;
   const share = total > 0 ? b / total : 0;
   const out = { dir: null, share, target: t.target, hold: 0 };
-  if (!o.enabled || total <= 0 || b <= 0) return out; // the 2% pool must already be in use
+  if (!o.enabled || total <= 0 || m <= 0) return out;
+  // an empty 2% pool (the Backstop's share came back to the main pool) is seeded up to the target, unless seed is off
+  if (b <= 0 && o.seed === false) return out;
   if (lastAt && now - lastAt < o.everyMin * 60_000) return out;
   const gap = t.target - share;
   if (Math.abs(gap) < o.band) return out;
