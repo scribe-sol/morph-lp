@@ -8,31 +8,32 @@ on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: 'Type MAINNET to deploy for real, or DEVNET for a rehearsal of the exact same run on devnet'
+        description: 'MAINNET to deploy for real; DEVNET or LOCAL (a private validator on this runner, unlimited test SOL) to rehearse the exact same run'
         required: true
       refund_to:
         description: 'Where leftover SOL goes back to'
         required: true
         default: 'DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX'
       simulate_failure:
-        description: 'DEVNET only: yes = kill the upload halfway, to prove the refund step gets everything back'
+        description: 'Rehearsals only: yes = kill the upload halfway, to prove the refund step gets everything back'
         required: false
         default: 'no'
 permissions:
   contents: write
 jobs:
   deploy:
-    if: ${{ github.event.inputs.confirm == 'MAINNET' || github.event.inputs.confirm == 'DEVNET' }}
+    if: ${{ github.event.inputs.confirm == 'MAINNET' || github.event.inputs.confirm == 'DEVNET' || github.event.inputs.confirm == 'LOCAL' }}
     runs-on: ubuntu-latest
     timeout-minutes: 200
     defaults:
       run:
         working-directory: bond
     env:
-      NET: ${{ github.event.inputs.confirm == 'MAINNET' && 'mainnet' || 'devnet' }}
-      RPC: ${{ github.event.inputs.confirm == 'MAINNET' && 'https://solana-rpc.publicnode.com' || 'https://api.devnet.solana.com' }}
-      RPCS: ${{ github.event.inputs.confirm == 'MAINNET' && 'https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com' || 'https://api.devnet.solana.com' }}
-      FAIL: ${{ github.event.inputs.confirm == 'DEVNET' && github.event.inputs.simulate_failure == 'yes' && 'yes' || 'no' }}
+      NET: ${{ github.event.inputs.confirm == 'MAINNET' && 'mainnet' || (github.event.inputs.confirm == 'LOCAL' && 'local' || 'devnet') }}
+      RPC: ${{ github.event.inputs.confirm == 'MAINNET' && 'https://solana-rpc.publicnode.com' || (github.event.inputs.confirm == 'LOCAL' && 'http://127.0.0.1:8899' || 'https://api.devnet.solana.com') }}
+      # LOCAL lists a dead server first, so the refund step has to get past RPC errors like the ones on mainnet
+      RPCS: ${{ github.event.inputs.confirm == 'MAINNET' && 'https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com' || (github.event.inputs.confirm == 'LOCAL' && 'http://127.0.0.1:1 http://127.0.0.1:8899' || 'https://api.devnet.solana.com') }}
+      FAIL: ${{ github.event.inputs.confirm != 'MAINNET' && github.event.inputs.simulate_failure == 'yes' && 'yes' || 'no' }}
       REFUND: ${{ github.event.inputs.refund_to }}
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +49,12 @@ jobs:
         run: |
           bash fetch-deps.sh
           cargo test -p morph-bond -- --test-threads=1
+      - name: Private validator (LOCAL rehearsal only)
+        if: ${{ github.event.inputs.confirm == 'LOCAL' }}
+        run: |
+          (cd /tmp && nohup solana-test-validator --reset --quiet > /tmp/validator.log 2>&1 &)
+          for i in $(seq 1 60); do solana cluster-version --url http://127.0.0.1:8899 >/dev/null 2>&1 && break; sleep 2; done
+          solana cluster-version --url http://127.0.0.1:8899
       - name: Throwaway mainnet keys
         run: |
           solana config set --url $RPC
@@ -76,6 +83,7 @@ jobs:
             if [ "$BAL" -ge "$NEED" ]; then exit 0; fi
             # devnet rehearsal: free test SOL from the faucet
             if [ "$NET" = devnet ]; then solana airdrop 1 $DEPLOYER >/dev/null 2>&1 && echo "airdropped 1 devnet SOL" || echo "faucet busy"; fi
+            if [ "$NET" = local ]; then solana airdrop 5 $DEPLOYER >/dev/null 2>&1 && echo "airdropped 5 test SOL" || echo "airdrop failed"; fi
             sleep 30
           done
           echo "not funded in time"; exit 1
@@ -113,7 +121,9 @@ jobs:
               if [ "$BUF" = "0" ] && [ -n "$BAL" ] && [ "$BAL" -gt 0 ] 2>/dev/null; then
                 solana transfer --keypair /tmp/deployer.json --allow-unfunded-recipient --fee-payer /tmp/deployer.json --url $U $REFUND ALL || true
               elif [ "$BAL" = "0" ] && [ "$BUF" = "0" ]; then
-                echo "everything is back at $REFUND"; exit 0
+                echo "everything is back at $REFUND"
+                [ "$NET" = mainnet ] || echo "rehearsal: $REFUND now holds $(solana balance $REFUND --url $RPC 2>/dev/null)"
+                exit 0
               fi
               sleep 10
             done
