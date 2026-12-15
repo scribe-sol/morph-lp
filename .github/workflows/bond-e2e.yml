@@ -1,0 +1,29 @@
+name: Liquidity Bond devnet end-to-end
+# Runs scripts/bond-devnet-e2e.mjs on Solana DEVNET (test network, no real money) against the deployed Bond.
+# It makes throwaway devnet keys inside this run, waits for 2 devnet SOL at the address it prints,
+# and records the results in bond/devnet-e2e.json.
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --no-audit --no-fund
+      - name: Bond end-to-end on devnet
+        run: node scripts/bond-devnet-e2e.mjs
+      - name: Record the results
+        if: always()
+        run: |
+          [ -f bond/devnet-e2e.json ] || exit 0
+          git config user.name "morph-bond"
+          git config user.email "morph-bond@users.noreply.github.com"
+          git add bond/devnet-e2e.json
+          git commit -m "Liquidity Bond devnet end-to-end results [skip ci]" || exit 0
+          git pull --rebase -q && git push
