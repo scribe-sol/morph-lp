@@ -187,10 +187,14 @@ function instinct(x: any) {
   const el = $("instinct");
   if (!x) { el.innerHTML = ""; return; }
   const st = (t: string, v: string, p = "") => `<div class="stat"><small>${t}</small><b>${v}</b>${p ? `<small>${p}</small>` : ""}</div>`;
-  const net = x.feesTotal - x.lossTotal;
+  // Fees and losses are compared over the same window only: this generation. (The keeper's fee total is
+  // all-time while its loss total starts when Instinct was switched on, so those two aren't put side by side.)
+  const net = (x.feesGen || 0) - (x.lossGen || 0);
+  const since = x.since ? new Date(x.since).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
   el.innerHTML = st("Scored on", x.netFitness ? "Fees minus price-move losses" : "Fees only", "Instinct: capital follows what each agent really nets")
-    + st("Fees vs lost to price moves", `${fmt(x.feesTotal)} / ${fmt(x.lossTotal)} SOL`, x.since ? `since ${new Date(x.since).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "")
-    + st("Net", `<span class="${net >= 0 ? "ok" : "warn"}">${sgn(net)} SOL</span>`, x.feesTotal > 0 ? `price moves took ${Math.round((x.lossTotal / x.feesTotal) * 100)}% of fees` : "")
+    + st("This generation", `${fmt(x.feesGen || 0)} / ${fmt(x.lossGen || 0)} SOL`, "fees earned / lost to price moves")
+    + st("Net this generation", `<span class="${net >= 0 ? "ok" : "warn"}">${sgn(net)} SOL</span>`, (x.feesGen || 0) > 0 ? `price moves took ${Math.round(((x.lossGen || 0) / x.feesGen) * 100)}% of fees` : "")
+    + st("Fees all time", `${fmt(x.feesTotal)} SOL`, since ? `lost to price moves since ${since}: ${fmt(x.lossTotal)} SOL` : "")
     + st("Pool vs market price", x.gapPct == null ? "—" : `${x.gapPct > 0 ? "+" : ""}${x.gapPct}%`, "Jupiter's price for the coin; a big gap invites arbitrage");
 }
 
