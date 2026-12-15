@@ -65,12 +65,10 @@ async function firstSigner(conn, mint) {
 
 
 const SOL = "So11111111111111111111111111111111111111112";
-/** Morph liquidity for a coin is the dev's: only the wallet that launched the coin may deploy it. */
-export async function requireDev(conn, mintX, mintY, user) {
-  const a = mintX.toBase58(), b = mintY.toBase58();
-  if (a !== SOL && b !== SOL) return; // not a coin/SOL pool: no single coin to own it
-  const coin = new PublicKey(a === SOL ? b : a);
-  const { creator } = await creatorOf(conn, coin);
-  if (creator && creator !== user.toBase58())
-    throw new HttpError(403, `Only this coin's dev wallet (${creator.slice(0, 4)}…${creator.slice(-4)}, the wallet that launched it) can deploy Morph liquidity for it.`);
+/**
+ * Anyone can deploy Morph liquidity for a coin. The dev wallet gets the coin's main positions; any other wallet
+ * gets its own positions and runs a community keeper. Kept as a hook so both endpoints share one place for checks.
+ */
+export async function requireDev(_conn, _mintX, _mintY, _user) {
+  return;
 }
