@@ -27,8 +27,9 @@ export interface DeployPlan {
 
 export function planSegments(shape: Shape, maxSegments = 6): DeployPlan {
   const w = render(shape);
-  const n = w.length;
   const R = shape.halfWidth;
+  // a SOL-only ladder has nothing at or above the price: plan only the bins below it
+  const n = shape.oneSided === "y" ? R : w.length;
   const K = Math.min(maxSegments, n);
   // prefix sums for O(1) segment SSE
   const S = new Float64Array(n + 1), S2 = new Float64Array(n + 1);
