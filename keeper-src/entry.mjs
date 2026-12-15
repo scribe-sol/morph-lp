@@ -13,6 +13,8 @@ import { initMemory, openShape, closeShape, tickShape, pickWidth, nudge, memoryR
 import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport, sleepGenome } from "./quiet.mjs";
 import { treasuryTxOk } from "./feesplit.mjs";
 import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJarvis } from "./jarvis.mjs";
+import { ladderOpts, ladderTarget, ladderPlan, initLadder, recordLadder, ladderReport } from "./ladder.mjs";
+import { launchOpts, launchPhase, launchHold, launchReport } from "./launch.mjs";
 import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport } from "./armor.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
@@ -105,6 +107,7 @@ async function main() {
   const qOpt = quietOpts(cfg);
   const jOpt = jarvisOpts(cfg);
   const aOpt = armorOpts(cfg);
+  const ldOpt = ladderOpts(cfg), laOpt = launchOpts(cfg);
   // Armor alerts: a line in the log, an entry in the public feed on /live, and a Telegram message if one is set up
   const alert = (kind, text) => {
     say(text);
@@ -114,6 +117,8 @@ async function main() {
   say(`Instinct: agents are scored on fees minus what price moves take from them${cfg.swarm?.netFitness === false ? " (off in settings: fees only)" : ""}.`);
   if (aOpt.enabled) say(`Armor: Range Rescue ${aOpt.rescue ? "on" : "off"}, auto-compound ${aOpt.compound ? `at ${aOpt.compoundAtSol} SOL of fees` : "off"}, Truth Card on${aOpt.telegram ? ", Telegram alerts on" : ""}.`);
   if (split) say(`Fee split: ${pctS(split.pool)} of LP fees back into your shape, ${pctS(split.owner)} to your wallet${split.treasury ? `, ${pctS(split.treasury)} to the Morph treasury ${split.treasuryWallet}` : ""}.`);
+  if (cfg.backstopPool?.enabled === true) say(`Fee Ladder: ${ldOpt.enabled ? `on. The share in the Backstop's higher-fee pool follows volatility (${Math.round(ldOpt.minShare * 100)}–${Math.round(ldOpt.maxShare * 100)}%), moved at most every ${ldOpt.everyMin} min` : "off in settings"}.`);
+  say(`Launch Armor: ${laOpt.enabled ? `on for a pool's first ${laOpt.hours}h (wider shape, ${laOpt.minMinutesBetween} min between price re-morphs, ${laOpt.slippagePct}% slippage${laOpt.pauseMarketMaker ? ", no market-maker top-ups" : ""})` : "off in settings"}. JIT Watch: on.`);
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
   let legs = null; const done = [];
   let state = loadState(); // { legs, sol, coin }: the shape and amounts Morph should have in the pool
@@ -177,7 +182,10 @@ async function main() {
   async function publish() {
     try {
       const text = JSON.stringify({ ...report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport(), instinct: instinctReport() }),
-        armor: aOpt.enabled ? armorReport(state, state.truthCard || null) : undefined });
+        armor: aOpt.enabled ? armorReport(state, state.truthCard || null) : undefined,
+        ladder: bpOn() && state.bpMigrated ? ladderReport(state.ladder, state.ladderNow?.plan, state.ladderNow?.t) : undefined,
+        launch: state.launchPhase ? launchReport(state.launchPhase, laOpt) : undefined,
+        jit: state.jit || undefined });
       const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(text), key.secretKey.slice(0, 32)));
       await api("/api/swarm", { report: text, sig }); lastReport = Date.now();
     } catch (e) { if (Date.now() - lastReport > 30 * 60_000) say(`(couldn't publish the swarm report: ${e.message})`); }
@@ -244,7 +252,7 @@ async function main() {
     say(`Backstop pool ${r.exists ? "found" : "created"}: ${r.pool} (${r.feeBps / 100}% base fee).`);
   }
   // put what the main re-morph held back into the Backstop pool, centred on the main pool's price
-  async function bpDeploy(mainActive, sol, coin) {
+  async function bpDeploy(mainActive, sol, coin, why = "move") {
     const pool = bpPoolAddr();
     const p2 = await api(`/api/positions?pool=${pool}&owner=${me}`);
     const a2 = p2.activeBinId;
@@ -256,11 +264,11 @@ async function main() {
       amountY: ys > 0 && mainActive + l.fromOffset <= a2 ? (sol * 0.995 * l.yValueShare) / ys : 0 }))
       .filter((l) => l.amountX > 0 || l.amountY > 0);
     if (!legsAmt.length) throw new Error("nothing to put in the Backstop pool");
-    say(`Moving the Backstop into its pool: ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin in ${legsAmt.length} pieces...`);
+    say(why === "ladder" ? `Adding ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin to the 2% pool in ${legsAmt.length} pieces...` : `Moving the Backstop into its pool: ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin in ${legsAmt.length} pieces...`);
     const b = await api("/api/build", { pool, user: me, slippagePct: 2.5, legs: legsAmt });
     await signAndSend(b.txs, b.txs.map(() => "open"));
     state = { ...state, bpMigrated: true, bpCenter: mainActive }; saveState(state);
-    say("The Backstop now lives in its own higher-fee pool.");
+    if (why !== "ladder") say("The Backstop now lives in its own higher-fee pool.");
   }
   for (;;) {
     try {
@@ -294,7 +302,30 @@ async function main() {
         }
         // Swarm: credit fees to the agents that earned them, evolve once a generation, publish a signed report
         let swarmDue = false;
-        let bpNow = null;
+        let bpNow = null, ladderUp = null;
+        // Launch Armor: the pool's first hours (creation time from Meteora, read once)
+        if (laOpt.enabled && !state.poolCreatedAt && Date.now() - (state.poolCreatedTry || 0) > 30 * 60_000) {
+          state = { ...state, poolCreatedTry: Date.now() };
+          try { const j = await (await fetch(`https://dlmm.datapi.meteora.ag/pools/${cfg.pool}`)).json(); if (Number(j.created_at) > 0) state = { ...state, poolCreatedAt: Number(j.created_at) }; } catch {}
+          saveState(state);
+        }
+        const lPhase = launchPhase(state.poolCreatedAt, Date.now(), laOpt);
+        if (lPhase.on !== !!state.launchPhase?.on) {
+          if (lPhase.on) alert("launch", `Launch Armor on: this pool is in its first ${laOpt.hours}h. Shape ${Math.round((lPhase.k - 1) * 100)}% wider, ${laOpt.minMinutesBetween} min between price re-morphs, ${laOpt.slippagePct}% slippage${laOpt.pauseMarketMaker ? ", market-maker top-ups paused" : ""}. Off in ${lPhase.hoursLeft}h.`);
+          else if (state.launchPhase?.on) alert("launch", "Launch Armor off: the launch window is over. Back to the normal shape and limits.");
+        }
+        state = { ...state, launchPhase: lPhase };
+        // JIT Watch: wallets that add liquidity right before swaps and pull it out seconds later
+        if (Date.now() - (state.jit?.at || 0) > 10 * 60_000) {
+          try {
+            const j = await api(`/api/jit?pool=${cfg.pool}&owner=${me}`);
+            const prevNewest = state.jit?.recent?.[0]?.at || 0;
+            state = { ...state, jit: { at: Date.now(), checked: j.checked, windowMinutes: j.windowMinutes, lastHour: j.lastHour, last24h: j.last24h, wallets24h: j.wallets24h, recent: j.recent } };
+            const fresh = (j.recent || []).filter((e) => e.at > prevNewest && Date.now() - e.at < 3_600_000);
+            if (fresh.length && prevNewest) alert("jit", `JIT Watch: ${fresh.length} just-in-time liquidity ${fresh.length === 1 ? "move" : "moves"} in this pool (liquidity added, swapped through and pulled within ${fresh[0].slots} slots).`);
+          } catch (e) { state = { ...state, jit: { ...(state.jit || {}), at: Date.now(), error: e.message } }; }
+          saveState(state);
+        }
         if (swarmOn && state.swarm) {
           let bpPos = null;
           if (bpOn() && state.bpMigrated && bpPoolAddr()) bpPos = await api(`/api/positions?pool=${bpPoolAddr()}&owner=${me}`).catch(() => null);
@@ -312,6 +343,7 @@ async function main() {
           if (!sleeping) { const w = state.swarm.liveWidths || state.swarm.widths, k = s.halfWidth / ((state.bpMigrated ? w.scalper + w.flank : w.scalper + w.flank + w.backstop) || 1);
             tickShape(state.memory, { added: earned, drift: s.drift, scalperBins: w.scalper * k }); }
           // keep the Backstop's bands lined up with the main pool's price
+          let recentred = false;
           if (bpPos?.summary && Number.isInteger(pos.activeBinId)) {
             const off = Math.abs(pos.activeBinId - (state.bpCenter ?? pos.activeBinId));
             const bw = Math.max(1, state.swarm.widths.backstop);
@@ -322,7 +354,37 @@ async function main() {
                 await signAndSend(r2.txs, r2.kinds); done.push(Date.now());
                 state = { ...state, bpCenter: pos.activeBinId, bpReshape: false }; saveState(state);
                 say("Backstop pool re-centred.");
+                recentred = true;
               } catch (e) { say(`  Backstop re-centre stopped: ${e.message}. Will try again next round.`); }
+            }
+          }
+          // Fee Ladder: keep the share in the 2% pool matched to volatility
+          if (bpPos?.summary && !sleeping && !state.restore && ldOpt.enabled) {
+            const b = bpPos.summary, px = pos.price;
+            const mainV = s.amountY + s.feeY + (s.amountX + s.feeX) * px, bpV = b.amountY + b.feeY + (b.amountX + b.feeX) * px;
+            const t = ladderTarget(state.swarm.weights.backstop, state.lastVolFactor, ldOpt);
+            const plan = ladderPlan(mainV, bpV, t, ldOpt, state.ladder?.lastAt);
+            state = { ...state, ladderNow: { t, plan }, ladder: initLadder(state.ladder) };
+            if (plan.dir === "up") ladderUp = { ...plan, rung: t.rung };
+            else if (plan.dir === "down" && !recentred && done.filter((x) => Date.now() - x < 86_400_000).length < cap) {
+              say(`Fee Ladder: market is ${t.rung}. ${Math.round(plan.share * 100)}% of the liquidity is in the 2% pool, target ${Math.round(t.target * 100)}%. Moving ${Math.round(plan.hold * 100)}% of it back to the main pool...`);
+              const b0 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+              try {
+                const r3 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: pos.activeBinId, noScale: true, holdBack: plan.hold });
+                await signAndSend(r3.txs, r3.kinds); done.push(Date.now());
+                const b1 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+                const sol = b0 && b1 ? Math.max(0, Math.min(b1.sol - b0.sol, b1.sol - 0.1)) : 0;
+                const coin = b0 && b1 ? Math.max(0, (Number(b1.token) || 0) - (Number(b0.token) || 0)) : 0;
+                state = { ...state, bpCenter: pos.activeBinId, restore: { sol, coin, why: "ladder" }, ladder: recordLadder(state.ladder, "down", plan.share, t.target, t.rung) }; saveState(state);
+                alert("ladder", `Fee Ladder: moved ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin from the 2% pool toward the main pool (market ${t.rung}). It goes into the main shape on the next re-morph.`);
+              } catch (e) {
+                // anything that came out is in the wallet: hand it to the main pool's restore path
+                const b1 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+                const sol = b0 && b1 ? Math.max(0, b1.sol - b0.sol) : 0, coin = b0 && b1 ? Math.max(0, (Number(b1.token) || 0) - (Number(b0.token) || 0)) : 0;
+                if (sol > 0.01 || coin >= 10_000) state = { ...state, restore: { sol, coin } };
+                state = { ...state, ladder: { ...state.ladder, lastAt: Date.now() } }; saveState(state);
+                say(`  Fee Ladder move stopped: ${e.message}. Will look again in ${ldOpt.everyMin} min.`);
+              }
             }
           }
           // Sleep mode: an hour that ran asleep isn't judged, so nothing evolves and Jarvis gives no strikes
@@ -421,7 +483,11 @@ async function main() {
         }
         // remember what should be in the pool, in case a re-morph stops halfway
         state = { ...state, legs, sol: s.amountY + s.feeY, coin: s.amountX + s.feeX }; saveState(state);
-        const drifted = Math.abs(s.drift) > trigger * s.halfWidth;
+        const driftedRaw = Math.abs(s.drift) > trigger * s.halfWidth;
+        // Launch Armor: a price re-morph waits a few minutes after the last one (out of range still goes straight away)
+        const held = driftedRaw && inRange && launchHold(state.launchPhase || {}, laOpt, state.lastRemorphAt, Date.now());
+        if (held) say(`Launch Armor: price drifted ${Math.abs(s.drift)} bins, waiting until ${laOpt.minMinutesBetween} min after the last re-morph.`);
+        const drifted = driftedRaw && !held;
         // creator fees: when enough has built up, re-morph anyway so it goes into the pool
         const useFees = cfg.creatorFeesToPool !== false;
         // creator fees live on pump.fun by default; settings.creatorFees = "launchlab" for Raydium LaunchLab / StonkFun coins
@@ -434,7 +500,7 @@ async function main() {
         // Tops up from the wallet when buyers have taken it, within per-top-up, daily and total limits.
         const mm = cfg.marketMaker || {};
         let addCoin = 0;
-        if (mm.enabled !== false && pos.price > 0 && !state.sleepShape) {
+        if (mm.enabled !== false && pos.price > 0 && !state.sleepShape && !(state.launchPhase?.on && laOpt.pauseMarketMaker)) {
           const ratio = Number(mm.coinSideRatio) || 0.5, perTopUp = Number(mm.maxPerTopUp) || 2_500_000;
           const perDay = Number(mm.maxPerDay) || 5_000_000, total = Number(mm.maxTotal) || 10_000_000;
           const gapMin = Number(mm.minMinutesBetween) || 15;
@@ -496,7 +562,8 @@ async function main() {
           const wantSleep = qOpt.sleep !== false && !!state.quiet?.sleep;
           if (!restoring && (wantSleep !== !!state.sleepShape || (!wantSleep && !!state.quiet?.on !== !!state.quietShape))) quietDue = true;
         }
-        const due = drifted || topUp || addCoin > 0 || restoring || sweep || swarmDue || migrate || quietDue || compound || outOfRange;
+        if (ladderUp && (restoring || migrate || state.sleepShape)) ladderUp = null;
+        const due = drifted || topUp || addCoin > 0 || restoring || sweep || swarmDue || migrate || quietDue || compound || outOfRange || !!ladderUp;
         const today = done.filter((t) => Date.now() - t < 86_400_000).length;
         // Range Rescue: past the daily cap, still allowed a few re-morphs a day, only to get back in range
         const rescue = today >= cap && outOfRange && rescueAllowed(state.range, aOpt);
@@ -508,10 +575,12 @@ async function main() {
           else if (outOfRange) say(`Range Rescue: price left the shape. Rebuilding around bin ${pos.activeBinId}...`);
           if (quietDue && !swarmDue && !drifted && !restoring && !topUp && !addCoin && !sweep && !migrate) say(state.quiet?.sleep ? "Re-morphing into the sleep shape..." : state.quiet?.on ? "Re-morphing into the quiet shape..." : "Re-morphing back into the full shape...");
           else if (swarmDue && !drifted && !restoring && !topUp && !addCoin) say("Re-morphing into the evolved swarm shape...");
+          else if (restoring && state.restore?.why === "ladder") say(`Fee Ladder: putting ${addSol.toFixed(4)} SOL${addCoin > 0 ? ` + ${addCoin.toLocaleString()} coin` : ""} from the 2% pool into the main shape...`);
           else if (restoring) say(`Putting back what a stopped re-morph left in the wallet: ${addSol.toFixed(4)} SOL${addCoin > 0 ? ` + ${addCoin.toLocaleString()} coin` : ""}...`);
           else if (sweep && !drifted && !addCoin) say(`Moving ${addSol.toFixed(4)} idle SOL from the wallet into the pool (keeping ${cfg.walletSolReserve} SOL for gas)...`);
           else if (drifted || topUp || addCoin > 0) say(drifted ? `Price drifted ${s.drift} bins. Re-morphing...` : addCoin > 0 ? `Market maker top-up: adding ${addCoin.toLocaleString()} coin above price to match the SOL side...` : `${waiting.toFixed(4)} SOL of creator fees waiting. Adding them to the pool...`);
           const before = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+          if (ladderUp && !drifted && !swarmDue && !topUp && !addCoin && !sweep) say(`Fee Ladder: market is ${ladderUp.rung}. ${Math.round(ladderUp.share * 100)}% of the liquidity is in the 2% pool, target ${Math.round(ladderUp.target * 100)}%. Moving ${Math.round(ladderUp.hold * 100)}% of the main pool there...`);
           if (migrate) say(`Moving the Backstop (${Math.round(state.swarm.weights.backstop * 100)}% of the shape) to its own pool: re-morphing the main pool without it...`);
           let mainLegs = migrate ? legs.filter((l) => l.agent !== "backstop") : legs;
           // Memory: lean the whole shape wider or tighter, from what paid best at this time of day
@@ -541,6 +610,9 @@ async function main() {
             if (lean !== 1 && (!prev || prev.k !== lean)) { lesson(state.memory, `Shape ${lean > 1 ? Math.round((lean - 1) * 100) + "% wider" : Math.round((1 - lean) * 100) + "% tighter"} this ${wl.block}: ${wl.why}.`); }
             if (lean !== 1) say(`Memory: making the shape ${lean > 1 ? Math.round((lean - 1) * 100) + "% wider" : Math.round((1 - lean) * 100) + "% tighter"} (${wl.why}).`);
           }
+          // Launch Armor: a wider shape for the pool's first hours, easing back to normal
+          const lk = state.launchPhase?.on && !sleepOn ? Number(state.launchPhase.k) || 1 : 1;
+          if (lk > 1) { mainLegs = scaleLegs(mainLegs, lk); say(`Launch Armor: shape ${Math.round((lk - 1) * 100)}% wider (${state.launchPhase.hoursLeft}h of the launch window left).`); }
           // LaunchLab creator fees: claim them to the wallet first (signed here), then add that SOL to the pool below
           let llClaimed = 0;
           if (llFees && waiting > 0) {
@@ -559,8 +631,9 @@ async function main() {
               if (llClaimed > 0) addSol += llClaimed;
             } catch (e) { say(`  LaunchLab creator-fee claim stopped: ${e.message}`); }
           }
-          const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: Number(cfg.slippagePct) || 1, claimCreatorFees: useFees && !llFees, addCoin: addCoin || undefined, addSol: addSol || undefined,
-            holdBack: migrate ? state.swarm.weights.backstop : undefined, feeKeep: split ? 1 - split.pool : undefined });
+          const slip = state.launchPhase?.on ? Math.max(Number(cfg.slippagePct) || 1, laOpt.slippagePct) : Number(cfg.slippagePct) || 1;
+          const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: slip, claimCreatorFees: useFees && !llFees, addCoin: addCoin || undefined, addSol: addSol || undefined,
+            holdBack: migrate ? state.swarm.weights.backstop : ladderUp ? ladderUp.hold : undefined, feeKeep: split ? 1 - split.pool : undefined });
           const isMM = addCoin > 0 && !restoring;
           state = { ...state, sol: state.sol + (r.creatorFees || 0) + addSol, coin: (state.coin || 0) + addCoin,
             coinAdds: isMM ? [...(state.coinAdds || []), [Date.now(), addCoin]] : state.coinAdds,
@@ -622,7 +695,20 @@ async function main() {
               try { await bpDeploy(r.activeBinId, sol, coin); }
               catch (e) { legs = legsOf(state.swarm); state = { ...state, restore: { sol, coin }, bpFails: (state.bpFails || 0) + 1 }; saveState(state); say(`Couldn't open the Backstop pool positions (${e.message}). Putting it back in the main pool next round.${state.bpFails >= 3 ? " Giving up on the Backstop pool after 3 tries." : ""}`); }
             }
-            if (restoring) { state = { ...state, restore: null }; saveState(state); say("Wallet funds are back in the pool."); }
+            if (ladderUp && !migrate) {
+              const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+              const sol = before && after ? Math.max(0, Math.min(after.sol - before.sol, after.sol - 0.1)) : 0;
+              const coin = before && after ? Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) : 0;
+              try {
+                await bpDeploy(r.activeBinId, sol, coin, "ladder");
+                state = { ...state, ladder: recordLadder(initLadder(state.ladder), "up", ladderUp.share, ladderUp.target, ladderUp.rung) }; saveState(state);
+                alert("ladder", `Fee Ladder: moved ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin into the 2% pool (market ${ladderUp.rung}).`);
+              } catch (e) {
+                state = { ...state, restore: { sol, coin }, ladder: { ...initLadder(state.ladder), lastAt: Date.now() } }; saveState(state);
+                say(`  Fee Ladder: couldn't open the 2% pool positions (${e.message}). Putting it back in the main pool next round.`);
+              }
+            }
+            if (restoring) { const lad = state.restore?.why === "ladder"; state = { ...state, restore: null }; saveState(state); say(lad ? "Fee Ladder move done." : "Wallet funds are back in the pool."); }
             if (state.swarmPending) { state = { ...state, swarmPending: false }; saveState(state); }
             if (swarmOn) await publish();
           } else {
