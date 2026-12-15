@@ -1,0 +1,100 @@
+name: Liquidity Bond MAINNET deploy
+# Deploys the Bond to Solana MAINNET as an immutable program (--final: no upgrade key exists afterwards).
+# A throwaway deploy key is made inside this run and discarded with the runner. The dev funds it with just
+# enough SOL for the program rent; whatever is left (and any half-written deploy buffer) is sent back to
+# `refund_to` at the end, whether the deploy worked or not. Nobody, including this repo, can change the
+# program after it lands.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type MAINNET to deploy'
+        required: true
+      refund_to:
+        description: 'Where leftover SOL goes back to'
+        required: true
+        default: 'DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX'
+permissions:
+  contents: write
+jobs:
+  deploy:
+    if: ${{ github.event.inputs.confirm == 'MAINNET' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: bond
+    env:
+      RPC: https://api.mainnet-beta.solana.com
+      REFUND: ${{ github.event.inputs.refund_to }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bond
+      - name: Solana toolchain
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> $GITHUB_PATH
+      - name: Tests must pass first
+        run: |
+          bash fetch-deps.sh
+          cargo test -p morph-bond -- --test-threads=1
+      - name: Throwaway mainnet keys
+        run: |
+          solana config set --url $RPC
+          solana-keygen new --no-bip39-passphrase --silent -o /tmp/deployer.json
+          solana-keygen new --no-bip39-passphrase --silent -o /tmp/program.json
+          echo "DEPLOYER=$(solana-keygen pubkey /tmp/deployer.json)" >> $GITHUB_ENV
+          echo "PROGRAM=$(solana-keygen pubkey /tmp/program.json)" >> $GITHUB_ENV
+      - name: Build with the mainnet program id
+        run: |
+          sed -i "s/declare_id!(\"[^\"]*\")/declare_id!(\"$PROGRAM\")/" programs/morph-bond/src/lib.rs
+          grep -n declare_id programs/morph-bond/src/lib.rs
+          cargo build-sbf --manifest-path programs/morph-bond/Cargo.toml
+          ls -la target/deploy/morph_bond.so
+      - name: Wait for funding (send mainnet SOL to the address printed here)
+        run: |
+          SIZE=$(stat -c %s target/deploy/morph_bond.so)
+          NEED=$(solana rent $((SIZE * 2)) --lamports | grep -o '[0-9][0-9_]*' | tr -d _ | tail -1)
+          NEED=${NEED:-$((SIZE * 2 * 7000))}
+          NEED=$((NEED + 50000000))
+          echo "so size $SIZE bytes"
+          echo "::notice title=Send mainnet SOL here::$DEPLOYER needs $(echo "scale=3; $NEED/1000000000" | bc) SOL (leftover goes back to $REFUND)"
+          echo "MAINNET DEPLOY ADDRESS: $DEPLOYER   NEEDS: $NEED lamports"
+          for i in $(seq 1 160); do
+            BAL=$(solana balance $DEPLOYER --lamports 2>/dev/null | awk '{print $1}'); BAL=${BAL:-0}
+            echo "balance $BAL / $NEED"
+            if [ "$BAL" -ge "$NEED" ]; then exit 0; fi
+            sleep 30
+          done
+          echo "not funded in time"; exit 1
+      - name: Deploy (immutable)
+        run: |
+          solana program deploy target/deploy/morph_bond.so --program-id /tmp/program.json --keypair /tmp/deployer.json \
+            --final --max-sign-attempts 50 --with-compute-unit-price 200000 --use-rpc
+          solana program show $PROGRAM --keypair /tmp/deployer.json || true
+      - name: Send everything left back
+        if: always()
+        run: |
+          [ -f /tmp/deployer.json ] || exit 0
+          solana program close --buffers --keypair /tmp/deployer.json --recipient $REFUND --bypass-warning || true
+          sleep 5
+          BAL=$(solana balance $DEPLOYER --lamports 2>/dev/null | awk '{print $1}'); BAL=${BAL:-0}
+          echo "left: $BAL lamports"
+          if [ "$BAL" -gt 10000 ]; then
+            solana transfer --keypair /tmp/deployer.json --allow-unfunded-recipient --fee-payer /tmp/deployer.json $REFUND ALL || true
+          fi
+          solana balance $DEPLOYER || true
+      - name: Record it
+        run: |
+          SHA=$(sha256sum target/deploy/morph_bond.so | cut -d' ' -f1)
+          printf '{\n  "cluster": "mainnet-beta",\n  "programId": "%s",\n  "deployedAt": "%s",\n  "commit": "%s",\n  "sha256": "%s",\n  "upgradeable": false,\n  "review": "AI-reviewed (see bond/README.md). Not reviewed by a human audit firm."\n}\n' "$PROGRAM" "$(date -u +%FT%TZ)" "$GITHUB_SHA" "$SHA" > mainnet.json
+          cat mainnet.json
+          git checkout programs/morph-bond/src/lib.rs
+          git config user.name "morph-bond"
+          git config user.email "morph-bond@users.noreply.github.com"
+          git add mainnet.json
+          git commit -m "Liquidity Bond on mainnet: $PROGRAM [skip ci]"
+          git push
