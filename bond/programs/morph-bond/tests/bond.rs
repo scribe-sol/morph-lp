@@ -627,9 +627,18 @@ async fn lock_rules() {
     let dev = env.dev.insecure_clone();
     let keeper = env.keeper.insecure_clone();
 
-    // only 30, 90 or 365 days
-    let ix = create_ix(&env, 7, 45, X, Y);
+    // the dev picks any length from 1 to 3650 days; 0 and 3651 are refused
+    let ix = create_ix(&env, 7, 0, X, Y);
     err_has(send(&mut env.ctx, &[ix], &dev, &[]).await, BAD_LOCK_DAYS);
+    let ix = create_ix(&env, 8, 3651, X, Y);
+    err_has(send(&mut env.ctx, &[ix], &dev, &[]).await, BAD_LOCK_DAYS);
+    for (id, days) in [(9u64, 1u16), (10, 45), (11, 3650)] {
+        let ix = create_ix(&env, id, days, 1_000, 1_000);
+        send(&mut env.ctx, &[ix], &dev, &[]).await.unwrap();
+        let s = bond_state(&mut env.ctx, bond_pda(&dev.pubkey(), id)).await;
+        assert_eq!(s.lock_days, days);
+        assert_eq!(s.unlock_at - s.created_at, days as i64 * DAY);
+    }
 
     let ix = create_ix(&env, 2, 90, X, Y);
     send(&mut env.ctx, &[ix], &dev, &[]).await.unwrap();
@@ -645,11 +654,17 @@ async fn lock_rules() {
         send(&mut env.ctx, &[extend_ix(&keeper.pubkey(), bond, 365)], &keeper, &[]).await,
         HAS_ONE,
     );
-    // dev can make it longer
+    // nor past the limit
+    err_has(
+        send(&mut env.ctx, &[extend_ix(&dev.pubkey(), bond, 3651)], &dev, &[]).await,
+        BAD_LOCK_DAYS,
+    );
+    // dev can make it longer, by any number of days
     let before = bond_state(&mut env.ctx, bond).await.unlock_at;
-    send(&mut env.ctx, &[extend_ix(&dev.pubkey(), bond, 365)], &dev, &[]).await.unwrap();
-    let after = bond_state(&mut env.ctx, bond).await.unlock_at;
-    assert!(after > before + 200 * DAY);
+    send(&mut env.ctx, &[extend_ix(&dev.pubkey(), bond, 200)], &dev, &[]).await.unwrap();
+    let s = bond_state(&mut env.ctx, bond).await;
+    assert!(s.unlock_at > before + 100 * DAY);
+    assert_eq!(s.lock_days, 200, "lock_days reads as the full span");
 
     // a stranger can't reshape
     let stranger = Keypair::new();
