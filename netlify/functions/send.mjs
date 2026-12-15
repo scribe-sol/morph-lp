@@ -5,6 +5,16 @@ import { connection, handle, HttpError } from "../lib/dlmm.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// web3.js puts the real cause on the line after "Simulation failed." — keep it, in plain words.
+function reason(msg, why) {
+  const m = String(msg);
+  const detail = (m.match(/Message:\s*([^\n]+)/)?.[1] ?? m.split("\n").find((l) => l.trim() && !/^Simulation failed/i.test(l.trim())) ?? m.split("\n")[0]).trim();
+  if (/blockhash not found|block height exceeded/i.test(m)) return "the approval took too long and the transaction expired";
+  if (/insufficient (funds|lamports)|0x1\b/i.test(m + why)) return "not enough SOL in the wallet for fees and rent";
+  if (/0x1900|lighthouse/i.test(m + why)) return "the wallet's safety check saw balances change between transactions";
+  return `${detail.replace(/^Transaction simulation failed:\s*/i, "")}${why ? ` (${why})` : ""}`.slice(0, 300);
+}
+
 export default handle(async (req) => {
   if (req.method !== "POST") throw new HttpError(405, "POST only");
   const body = await req.json().catch(() => null);
@@ -21,7 +31,7 @@ export default handle(async (req) => {
     } catch (e) {
       const logs = e?.logs ?? e?.transactionLogs;
       const why = Array.isArray(logs) ? logs.filter((l) => /Error|error|insufficient|failed/.test(l)).slice(-2).join(" | ") : "";
-      results.push({ sig: null, ok: false, err: `${(e?.message ?? String(e)).split("\n")[0]}${why ? ` (${why})` : ""}` });
+      results.push({ sig: null, ok: false, err: reason(e?.message ?? String(e), why), expired: /blockhash not found|block height exceeded/i.test(e?.message ?? "") });
       break;
     }
     let st = null;
