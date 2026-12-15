@@ -39,6 +39,7 @@ export default handle(async (req) => {
   const { cluster, conn, program } = await clusterOf(q.cluster);
 
   if (q.action === "create") {
+    if (B.BOND_LOCK_PAUSED[cluster]) throw new HttpError(409, "Locking is paused: the AI review found a critical bug in the first devnet Bond program. The fixed version goes to devnet next.");
     const dev = pubkey(q.dev, "dev wallet"), poolKey = pubkey(q.pool, "pool"), keeper = pubkey(q.keeper || q.dev, "keeper");
     const lockDays = Number(q.lockDays);
     if (!(Number.isInteger(lockDays) && lockDays >= B.MIN_LOCK_DAYS && lockDays <= B.MAX_LOCK_DAYS)) throw new HttpError(400, `lock must be a whole number of days from ${B.MIN_LOCK_DAYS} to ${B.MAX_LOCK_DAYS}`);
@@ -94,7 +95,7 @@ export default handle(async (req) => {
     if (q.action === "reshape" && (!Array.isArray(q.legs) || !q.legs.length)) throw new HttpError(400, "no shape");
     const legs = (q.action === "unwind" ? [] : q.legs).map((l) => ({ fromOffset: Math.round(l.fromOffset), toOffset: Math.round(l.toOffset), xValueShare: Number(l.xValueShare) || 0, yValueShare: Number(l.yValueShare) || 0 }));
     const r = await B.buildBondReshape({ conn, dlmm, b, operator, legs, centerBinId: Number.isInteger(q.centerBinId) ? q.centerBinId : null, devX, devY });
-    if (r.skipped) return { cluster, skipped: r.skipped, fence: r.fence };
+    if (r.skipped) return { cluster, skipped: r.skipped, fence: r.fence, txs: (r.txs || []).map(b64), kinds: r.kinds || [] };
     return { cluster, txs: r.txs.map(b64), kinds: r.kinds, opened: r.opened, activeBinId: r.activeBinId, vault: r.vault };
   }
 
