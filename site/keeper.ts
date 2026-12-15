@@ -327,6 +327,15 @@ async function lookup(e?: Event) {
     const ref = getRef(owner || undefined);
     const r = await fetch(`/api/keeper-setup?mint=${encodeURIComponent(mint)}${owner ? `&owner=${encodeURIComponent(owner)}` : ""}${owner && ref ? `&ref=${ref}` : ""}`);
     const j = await r.json();
+    // No wallet typed: if this browser has connected a wallet that isn't the coin's dev, it's an LP's own liquidity
+    if (!owner) {
+      let saved = ""; try { saved = localStorage.getItem("morph_wallet") || ""; } catch {}
+      if (saved && (!r.ok || !j.ready || j.devWallet !== saved)) {
+        $("owner").value = saved; ($("more") as HTMLDetailsElement).open = true;
+        return lookup();
+      }
+      if (!r.ok || !j.ready) throw new Error(`${j.error || j.next || "lookup failed"} If you added liquidity yourself, paste your wallet address under "Not the dev" (or connect it on My positions) and try again.`);
+    }
     if (!r.ok) throw new Error(j.error || "lookup failed");
     $("log").innerHTML = "";
     if (j.community) log(`Community LP keeper for your wallet <code>${esc(short(j.wallet))}</code>. Fee split: 50% back into your shape, 45% to you, 5% to Morph${j.referrer ? ` (3% to the treasury, 2% to <code>${esc(short(j.referrer))}</code>, who referred you)` : " (the treasury)"}.`);

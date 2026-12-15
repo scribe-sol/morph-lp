@@ -53,6 +53,8 @@ export async function connectWallet(): Promise<{ provider: any; address: string 
     const r = await p.connect();
     const address = (r?.publicKey ?? p.publicKey)?.toString();
     if (!address) throw new Error("the wallet didn't share an address");
+    // remembered so My positions and the keeper page know whose liquidity to look for
+    try { localStorage.setItem("morph_wallet", address); } catch {}
     return { provider: p, address };
   } catch (e: any) {
     const msg = String(e?.message ?? e);
