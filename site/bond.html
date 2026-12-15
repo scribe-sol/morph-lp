@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Liquidity Bond · Morph liquidity</title>
-<meta name="description" content="Lock your Morph liquidity for as long as you choose. The keeper can still reshape it inside the pool. Devnet, locking paused while the fixed version deploys.">
+<meta name="description" content="Lock liquidity in a Meteora pool for 1 day to 10 years. Sealed: nothing comes out before the unlock date. Fees go to the dev.">
 <link rel="icon" href="/logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
@@ -31,15 +31,19 @@ table.m{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0}.m th{t
   <div><a class="btn primary" href="/app">Start</a><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
 </nav></header>
 <main class="wrap">
-  <div class="livehead"><h1>Liquidity Bond</h1><span class="pill">DEVNET · LOCKING PAUSED</span></div>
-  <div class="card" id="paused" style="border-color:#b3261e"><h2 style="margin-top:0">Locking is paused</h2><p>An AI security review of the Bond found a critical bug in the version on devnet: the keeper or the dev could move the locked coins and SOL out through a pool position they owned, before the unlock date. It only ever ran on devnet, the test network, so no real funds were at risk. The fix is written and tested, and the review's own attack tests now fail against it. The fixed Bond goes to devnet next, at a new address. Locking stays off until then. <a href="/docs#trust">What was found and fixed</a></p></div>
-  <p class="mute">Lock your Morph liquidity for as long as you choose. The coins, the SOL and the pool positions belong to the bond, an address no key controls. Your keeper can keep reshaping it inside the pool; the Bond is built so nobody can withdraw before the unlock date, not the keeper and not you. Swap fees go to you.</p>
-  <p class="mute small">This runs on Solana devnet, the test network, until an outside audit passes. Use devnet coins and devnet SOL only. Your wallet only signs here; this page sends to devnet itself, so your wallet may warn that it can't simulate the transaction on mainnet.</p>
+  <div class="livehead"><h1>Liquidity Bond</h1><span class="pill" id="net">…</span></div>
+  <p>Lock liquidity in a Meteora pool for as long as you choose, from 1 day to 10 years. The coins, the SOL and the pool positions belong to the bond, an address no key controls. You place the shape once, within an hour, and seal it. After that, nothing can be added, moved or taken out until the unlock date, not by you and not by anyone. Swap fees keep coming, and they only go to you.</p>
+  <ul class="mute small">
+    <li>SOL sits in bins under the price (it buys the coin on dips), the coin in bins over it (it sells into pumps). Neither side touches the current price bin.</li>
+    <li>The lock keeps the liquidity in the pool. It doesn't keep its value: if the price falls, the SOL side turns into coin; if it rises, the coin side turns into SOL.</li>
+    <li>Coins whose mint or freeze authority is still live, or that use risky Token-2022 settings (transfer fees, hooks, a permanent delegate), can't be bonded.</li>
+    <li>Reviewed by independent AI auditors (details in the docs). Not reviewed by a human audit firm. Code: <a href="https://github.com/scribe-sol/morph-lp/tree/main/bond" target="_blank" rel="noopener">bond/</a> · <span id="prog"></span></li>
+  </ul>
 
   <div class="card">
     <h2 style="margin-top:0">Lock liquidity</h2>
     <button class="btn" id="connect">Connect wallet</button> <span class="mute" id="who"></span>
-    <label for="pool">Pool (Meteora DLMM coin/SOL pool on devnet)</label>
+    <label for="pool">Pool (Meteora DLMM coin/SOL pool)</label>
     <input id="pool" autocomplete="off" spellcheck="false" placeholder="pool address">
     <div class="row">
       <div><label for="coin">Coin to lock</label><input id="coin" type="number" min="0" step="any" placeholder="0"></div>
@@ -49,9 +53,10 @@ table.m{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0}.m th{t
     <input id="days" type="number" min="1" max="3650" step="1" value="90" style="max-width:180px">
     <div class="quick"><button data-days="30">30 days</button><button data-days="90">90 days</button><button data-days="180">180 days</button><button data-days="365">1 year</button><button data-days="1095">3 years</button></div>
     <p class="mute small" id="unlockAt"></p>
-    <label for="keeper">Keeper (the wallet allowed to reshape; it can never withdraw)</label>
-    <input id="keeper" autocomplete="off" spellcheck="false" placeholder="your wallet">
-    <div class="acts"><button class="btn primary" id="lockbtn" disabled>Lock in a Bond (paused)</button></div>
+    <label for="depth">How far from the price each side reaches (%)</label>
+    <input id="depth" type="number" min="2" max="90" step="1" value="25" style="max-width:120px">
+    <p class="small"><label style="display:inline"><input type="checkbox" id="agree"> I understand nothing comes out before the unlock date, and the locked value moves with the price.</label></p>
+    <div class="acts"><button class="btn primary" id="lockbtn" disabled>Lock and seal</button></div>
     <p class="mute" id="lockout"></p>
   </div>
 
@@ -61,7 +66,7 @@ table.m{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0}.m th{t
     <div class="acts"><input id="bondaddr" autocomplete="off" spellcheck="false" placeholder="bond address"><button class="btn" id="viewbtn">Show</button></div>
     <div id="bond"></div>
   </div>
-  <p class="mute">How it works and its limits: <a href="/docs#trust">docs</a> · code: <a href="https://github.com/scribe-sol/morph-lp/tree/main/bond" target="_blank" rel="noopener">bond/</a> · old devnet program, retired (has the bug): <a href="https://explorer.solana.com/address/6PuQGaJnyR68DGFKrPVqjEHRhtmzikGvL3uM9v6NyBvP?cluster=devnet" target="_blank" rel="noopener">6PuQ…yBvP</a></p>
+  <p class="mute small">How it works and its limits: <a href="/docs#trust">docs</a>. The first Bond design (a keeper could reshape the locked liquidity) only ever ran on devnet; two AI reviews found ways to drain it, so it was retired and replaced with this simple lock.</p>
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs">Docs</a></span></div></footer>
 <script src="https://unpkg.com/@solana/web3.js@1.99.0/lib/index.iife.min.js"></script>
