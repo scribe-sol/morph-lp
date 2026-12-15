@@ -1,6 +1,6 @@
 // node test/armor.test.mjs
 import assert from "node:assert/strict";
-import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport } from "../keeper-src/armor.mjs";
+import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truth50, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport } from "../keeper-src/armor.mjs";
 
 let n = 0; const t = async (name, f) => { await f(); n++; console.log("  ✓", name); };
 const H = 3_600_000, T0 = Date.UTC(2026, 11, 14, 0, 0, 0);
@@ -100,4 +100,29 @@ await t("report shape", () => {
   assert.equal(rep.range.pct24h, 100); assert.equal(rep.events.length, 1); assert.equal(rep.truth.valueSol, 1);
 });
 
+
+await t("truth 50/50: deposits split half SOL half coin when they go in, compared with LP + taken out", () => {
+  // start: 10 SOL + 1000 coin at 0.01 → 20 SOL; 50/50 = 10 SOL + 1000 coin
+  let tr = initTruth(null, { sol: 10, coin: 1000, price: 0.01, feesTotal: 0, now: T0 });
+  assert.equal(tr.h50Sol, 10); assert.equal(tr.h50Coin, 1000);
+  // add 2 SOL at price 0.02 → +1 SOL, +50 coin
+  tr = truthAdd(tr, { sol: 2, price: 0.02 });
+  assert.equal(tr.h50Sol, 11); assert.equal(tr.h50Coin, 1050);
+  tr = truthOut(tr, 1);
+  // now price 0.02: hold = 11 + 1050*0.02 = 32; LP 20 SOL + 500 coin = 30, + 1 out = 31 → -1
+  const c = truthCard(tr, { sol: 20, coin: 500, price: 0.02, feesTotal: 0, now: T0 + H });
+  assert.equal(c.hold5050Sol, 32); assert.equal(c.vs5050Sol, -1); assert.equal(c.vs5050Pct, -3.12);
+});
+await t("truth 50/50: older cards get the benchmark without later additions helping or hurting", () => {
+  const tr = { startAt: T0, startPrice: 0.01, baseSol: 10, baseCoin: 1000, addedSol: 4, addedCoin: 0, creatorFeesSol: 0, outSol: 0, feesAtStart: 0, compounds: 0, compoundedSol: 0 };
+  truth50(tr, 0.02, T0 + H);
+  // start 20 SOL split at 0.01 → 10 SOL + 1000 coin; later 4 SOL split at 0.02 → 2 SOL + 100 coin
+  assert.equal(tr.h50Sol, 12); assert.equal(tr.h50Coin, 1100); assert.equal(tr.h50Legacy, true);
+  const c = truthCard(tr, { sol: 24, coin: 1100, price: 0.02, feesTotal: 0, now: T0 + H });
+  assert.equal(c.hold5050Sol, 34); assert.equal(c.vs5050Sol, 12);
+});
+await t("truth 50/50: no price, no change", () => {
+  const tr = initTruth(null, { sol: 1, coin: 0, price: 0.5, now: T0 });
+  truthAdd(tr, { sol: 1 }); assert.equal(tr.h50Sol, 0.5); assert.equal(tr.addedSol, 1);
+});
 console.log(`armor: ${n} passed`);
