@@ -17,7 +17,7 @@ await build({
     b.onResolve({ filter: /^@netlify\/blobs$/ }, () => ({ path: "blobs", namespace: "mock" }));
     b.onLoad({ filter: /.*/, namespace: "mock" }, () => ({ contents: `const m = globalThis.__blobs ||= new Map(); export const getStore = ({ name }) => ({
       get: async (k) => m.has(name + "/" + k) ? JSON.parse(m.get(name + "/" + k)) : null, setJSON: async (k, v) => { m.set(name + "/" + k, JSON.stringify(v)); } });`, loader: "js" }));
-    b.onLoad({ filter: /netlify[\\/]lib[\\/]guardian\.mjs$/ }, (a) => ({ contents: readFileSync(a.path, "utf8").replace('GUARDIAN_PUBKEY = ""', `GUARDIAN_PUBKEY = "${G.publicKey.toBase58()}"`), loader: "js" }));
+    b.onLoad({ filter: /netlify[\\/]lib[\\/]guardian\.mjs$/ }, (a) => ({ contents: readFileSync(a.path, "utf8").replace(/GUARDIAN_PUBKEY = "[^"]*"/, `GUARDIAN_PUBKEY = "${G.publicKey.toBase58()}"`), loader: "js" }));
   } }],
 });
 const fn = (await import("/tmp/gtest/guardian.mjs")).default;
@@ -56,7 +56,17 @@ await t("status for a wallet: online, rule and its own events only", async () =>
   assert.equal(r.j.configured, true); assert.equal(r.j.guardian.online, true); assert.equal(r.j.rule.drop, 30);
   assert.equal(r.j.events.length, 1); assert.equal(r.j.events[0].dropPct, 22.5);
   const other = await call("GET", null, `?owner=${X.publicKey.toBase58()}`);
-  assert.equal(other.j.events.length, 0); assert.equal(other.j.rule.drop, 20);
+  assert.equal(other.j.events.length, 0); assert.equal(other.j.rule.auto, true);
+});
+
+await t("a wallet can switch back to Auto (Jarvis per coin) with a signed message", async () => {
+  const owner = W.publicKey.toBase58(), at = Date.now();
+  const ok = await call("POST", { action: "rule", owner, auto: true, at, sig: sign(W, settingsMessage(owner, { auto: true }, at)) });
+  assert.equal(ok.status, 200, JSON.stringify(ok.j)); assert.deepEqual(ok.j.rule, { auto: true });
+  const r = await call("GET", null, `?owner=${owner}`);
+  assert.deepEqual(r.j.rule, { auto: true });
+  const fresh = await call("GET", null, `?owner=${X.publicKey.toBase58()}`);
+  assert.deepEqual(fresh.j.rule, { auto: true }); // never set: Auto by default
 });
 
 console.log(`guardian api: ${n} passed`);
