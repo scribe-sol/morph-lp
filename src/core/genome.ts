@@ -31,6 +31,8 @@ export interface Shape {
   floor: number; // baseline weight in every bin, [0, 0.3]
   halfWidth: number; // R: bins on each side of the active bin
   rebalanceTrigger: number; // recentre when |drift| > trigger · R, [0.2, 1.5]
+  /** "y": SOL-side only — every bin above and at the price is left empty (a one-sided Bid-Ask buy ladder). Not part of the genome. */
+  oneSided?: "y";
 }
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -91,6 +93,7 @@ export function render(s: Shape): Float64Array {
       if (k.amp <= 0) continue;
       v += k.amp * Math.exp(-Math.pow(Math.abs((x - k.mu) / k.sigma), k.p));
     }
+    if (s.oneSided === "y" && i >= R) v = 0;
     w[i] = v;
     sum += v;
   }

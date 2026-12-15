@@ -28,6 +28,13 @@ export interface SimParams {
   slippage: number; // extra cost on rebalancing swaps
   rebalanceFixedCost: number; // tx fees etc., in capital units
   extProfile?: number[]; // optional real depth per bin offset (fraction of pool TVL), centred; replaces the modelled bell
+  /**
+   * What the result is judged against.
+   *  "deposit" (default): holding exactly what went in. A two-sided shape is funded with coin + SOL in its own mix,
+   *    so it starts with no swap and is compared with holding that mix; a SOL-only shape is compared with holding SOL.
+   *  "fifty": the old yardstick, holding 50/50 (a SOL-only depositor never held that, so it flatters swaps).
+   */
+  benchmark?: "deposit" | "fifty";
 }
 
 export const DEFAULT_SIM: SimParams = {
@@ -44,7 +51,8 @@ export const DEFAULT_SIM: SimParams = {
 export interface SimResult {
   finalValue: number; // position + fees, capital units
   fees: number;
-  hodlValue: number; // 50/50 hold benchmark
+  hodlValue: number; // value of just holding what went in (see SimParams.benchmark)
+  holdX: number; // share of the starting value that was the coin
   excess: number; // finalValue / hodlValue - 1
   rebalances: number;
   inRange: number; // fraction of steps price sat inside our bins
@@ -90,10 +98,12 @@ export function simulate(shape: Shape, path: MarketPath, p: SimParams = DEFAULT_
     return xf;
   };
 
-  // Start from 50/50 (same as HODL), swap into the shape's ratio.
+  // Start from what was deposited. With the "deposit" yardstick that is the shape's own mix (no swap);
+  // with "fifty" it is 50/50, swapped into the shape's ratio.
   const frac0 = lp0 / ln1s - active;
   const swapCost = p.baseFee + p.slippage;
-  let capital = 1 - Math.abs(xFractionOfShape(frac0) - 0.5) * swapCost;
+  const holdX = p.benchmark === "fifty" ? 0.5 : xFractionOfShape(frac0);
+  let capital = 1 - Math.abs(xFractionOfShape(frac0) - holdX) * swapCost;
   deposit(capital, active, lp0);
 
   let fees = 0;
@@ -160,12 +170,13 @@ export function simulate(shape: Shape, path: MarketPath, p: SimParams = DEFAULT_
   let pos = 0;
   for (let i = 0; i < n; i++) pos += x[i] * Pend + y[i];
   const P0 = Math.exp(lp0);
-  const hodlValue = 0.5 * (Pend / P0) + 0.5;
+  const hodlValue = holdX * (Pend / P0) + (1 - holdX);
   const finalValue = pos + fees;
   return {
     finalValue,
     fees,
     hodlValue,
+    holdX,
     excess: finalValue / hodlValue - 1,
     rebalances,
     inRange: inRangeSteps / (T - 1),

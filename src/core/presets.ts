@@ -40,3 +40,15 @@ export function presetGrid(): { name: string; genes: Genes }[] {
   }
   return out;
 }
+
+/**
+ * One-sided SOL Bid-Ask: all SOL, from just under the price down to `depthPct` below, heaviest at the bottom.
+ * Placed once and left alone (it never rebalances), so it never buys above the entry price.
+ * Its half-width is in bins, so it depends on the pool's bin step.
+ */
+export function bidAskSol(depthPct: number, binStep: number): Shape {
+  const R = Math.max(3, Math.min(200, Math.round(-Math.log(1 - depthPct / 100) / Math.log(1 + binStep))));
+  return { kernels: [{ mu: -1, sigma: 0.45, p: 2, amp: 1 }, off, off], floor: 0.01, halfWidth: R, rebalanceTrigger: 1e9, oneSided: "y" };
+}
+
+export const SOL_DEPTHS = [10, 20, 25, 35];
