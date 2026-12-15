@@ -603,17 +603,12 @@ function setAuto(on: boolean) {
   autoTimer = window.setInterval(tick, 60_000);
 }
 
+// "Run it 24/7": the keeper page, already pointed at this coin and this wallet's own liquidity
 function downloadKeeper() {
   if (!pool || !wallet) return;
   const owner = wallet.publicKey.toString();
-  const st = loadStrategy(pool.address, owner) ?? strategyFromChampion(owner, posState?.positions?.map((p: any) => p.address) ?? []);
-  if (!st) return;
-  const blob = new Blob([JSON.stringify({ ...st, poolName: pool.name, note: "Morph keeper file. Run: npx tsx src/cli.ts keep --strategy this-file.json --keypair <your keypair> --live" }, null, 2)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `morph-keeper-${(pool.name || pool.address).replace(/[^A-Za-z0-9]+/g, "-")}.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  const coin = pool.mintX !== SOL ? pool.mintX : pool.mintY;
+  location.href = `/keeper?mint=${encodeURIComponent(coin)}&owner=${encodeURIComponent(owner)}`;
 }
 
 // ---------------- Morph it: the whole flow from one button ----------------
@@ -859,8 +854,8 @@ async function morphIt() {
     S.step("Auto-morph on");
     ($("auto") as HTMLInputElement).checked = true; setAuto(true);
     S.done(notDev
-      ? `Morph moves your liquidity while this page is open. To keep it evolving 24/7, <a href="/keeper?mint=${esc(token)}">set up your keeper</a> (open "Not the dev"). <a href="/live?coin=${esc(token)}&owner=${esc(owner)}">Your positions</a>`
-      : `Morph moves your liquidity when the price moves. Next: press Run it 24/7 to keep it moving without this page open. <a href="/live?coin=${esc(token)}">Your coin's dashboard</a>`);
+      ? `Morph moves your liquidity while this page is open. To keep it evolving 24/7, <a href="/keeper?mint=${esc(token)}&owner=${esc(owner)}">set up your keeper</a>. Find this any time under <a href="/me?wallet=${esc(owner)}">My positions</a>.`
+      : `Morph moves your liquidity when the price moves. Next: press Run it 24/7 to keep it moving without this page open. <a href="/live?coin=${esc(token)}">Your coin's dashboard</a> · <a href="/me?wallet=${esc(owner)}">My positions</a>`);
     document.getElementById("keepsec")?.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e: any) {
     S.fail(esc(e?.message ?? e));
@@ -912,7 +907,7 @@ function confirmBox(html: string): Promise<boolean> {
     setAuto(on);
   });
   const q = new URLSearchParams(location.search).get("pool") || new URLSearchParams(location.search).get("token");
-  if (q) { ($("pool") as HTMLInputElement).value = q; loadPool(); }
+  if (q) { ($("pool") as HTMLInputElement).value = q; Promise.resolve(loadPool()).then(() => { if (location.hash === "#positions") $("posbtn")?.scrollIntoView({ block: "center" }); }); }
   const ro = new ResizeObserver(() => { drawHero(); drawChart(); });
   ro.observe($("hero")); ro.observe($("chart"));
   drawAll(); syncButtons();
