@@ -92,23 +92,38 @@ async function act(i: number, action: "claim" | "close", btn: HTMLButtonElement)
   if (!ok) return;
   const label = btn.textContent; btn.disabled = true; btn.textContent = "Building…";
   try {
-    const r = await fetch("/api/manage", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: p.pool, owner: wallet.address, action }) });
-    const j = await r.json(); if (!r.ok) throw new Error(j.error || "could not build the transactions");
-    const txs = j.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b)));
-    btn.textContent = "Approve in wallet…";
-    const w = wallet.provider;
-    const signed = w.signAllTransactions && txs.length > 1 ? await w.signAllTransactions(txs) : await (async () => { const o = []; for (const t of txs) o.push(await w.signTransaction(t)); return o; })();
-    btn.textContent = "Sending…";
-    const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: signed.map((t: any) => bytesToB64(t.serialize())) }) });
-    const sent = await s.json();
-    const bad = (sent.results || []).find((x: any) => !x.ok);
-    if (!s.ok || bad || (sent.results || []).length < signed.length) throw new Error(sent.error || (bad ? `a transaction failed: ${JSON.stringify(bad.err)}` : "not every transaction was sent"));
-    const last = sent.results[sent.results.length - 1]?.sig;
+    // Build, sign and send. If something fails part way (an expired approval, or a wallet safety check
+    // that saw the first transaction change balances), rebuild what's left from the chain and ask again.
+    let last = "";
+    for (let round = 0; round < 3; round++) {
+      btn.textContent = round ? "Retrying…" : "Building…";
+      const r = await fetch("/api/manage", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: p.pool, owner: wallet.address, action }) });
+      const j = await r.json();
+      if (!r.ok) {
+        if (round && (r.status === 404 || /no fees to claim/i.test(j.error || ""))) break; // the rest already went through
+        throw new Error(j.error || "could not build the transactions");
+      }
+      const txs = j.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b)));
+      btn.textContent = "Approve in wallet…";
+      const w = wallet.provider;
+      const signed = w.signAllTransactions && txs.length > 1 ? await w.signAllTransactions(txs) : await (async () => { const o = []; for (const t of txs) o.push(await w.signTransaction(t)); return o; })();
+      btn.textContent = "Sending…";
+      const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: signed.map((t: any) => bytesToB64(t.serialize())) }) });
+      const sent = await s.json();
+      const res: any[] = sent.results || [];
+      res.forEach((x) => { if (x.ok && x.sig) last = x.sig; });
+      const bad = res.find((x) => !x.ok);
+      if (s.ok && !bad && res.length >= signed.length) break;
+      const why = sent.error || (bad ? String(bad.err?.toString?.() ?? JSON.stringify(bad.err)) : "not every transaction was sent");
+      if (round === 2) throw new Error(why);
+      toast(`One step didn't go through (${esc(why)}). Rebuilding what's left, approve once more.`, "info");
+      await new Promise((ok) => setTimeout(ok, 2500));
+    }
     toast(`${action === "claim" ? "Fees claimed" : "Closed. Everything is back in your wallet"}.${last ? ` <a href="https://solscan.io/tx/${last}" target="_blank" rel="noopener">View on Solscan</a>` : ""}`);
     setTimeout(() => show(shown, true), 2500);
   } catch (e: any) {
     const m = String(e?.message ?? e);
-    toast(/reject|denied|cancel/i.test(m) ? "Cancelled in your wallet. Nothing changed." : `Couldn't ${action}: ${esc(m)}`, /reject|denied|cancel/i.test(m) ? "info" : "err");
+    toast(/reject|denied|cancel/i.test(m) ? "Cancelled in your wallet. Nothing changed." : `Couldn't ${action}: ${esc(m)}. Anything that already went through is safe in your wallet. Refresh to see what's left.`, /reject|denied|cancel/i.test(m) ? "info" : "err");
   } finally { btn.disabled = false; btn.textContent = label; }
 }
 
