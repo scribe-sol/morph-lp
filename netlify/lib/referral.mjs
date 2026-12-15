@@ -28,16 +28,24 @@ export async function referCoin(mint, owner, ref) {
   return null;
 }
 
-// the referrer for one LP's keeper: its own, saved now if new, else the coin's
+// the referrer for one LP's keeper: its own saved one, else the link it came through, else the coin's.
+// Nothing is saved here (anyone can call keeper-setup for any wallet); the LP's referrer is saved once, from the
+// first report its keeper signs with that wallet (saveLpRef, called by /api/swarm).
 export async function referrerFor(mint, owner, ref) {
   try {
     const s = store();
     const own = await s.get(`lp:${mint}:${owner}`, { type: "json" }).catch(() => null);
     if (own?.ref) return own.ref;
-    if (validRef(ref, owner)) return (await setOnce(`lp:${mint}:${owner}`, { ref, mint, owner, at: Date.now(), kind: "lp" })).ref;
+    if (validRef(ref, owner)) return ref;
     const coin = await s.get(`coin:${mint}`, { type: "json" }).catch(() => null);
     return coin?.ref && coin.ref !== owner ? coin.ref : null;
   } catch { return null; }
+}
+
+// first signed keeper report that names a referrer: save it for this LP (first one wins, never changes)
+export async function saveLpRef(mint, owner, ref) {
+  try { if (validRef(ref, owner)) return await setOnce(`lp:${mint}:${owner}`, { ref, mint, owner, at: Date.now(), kind: "lp" }); } catch {}
+  return null;
 }
 
 export async function referralsOf(wallet) {

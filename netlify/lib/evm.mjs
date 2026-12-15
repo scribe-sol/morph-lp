@@ -90,7 +90,9 @@ function decodeString(data) {
 // ---------- tokens, pools, positions ----------
 export async function token(chain, address) {
   const [s, d] = await Promise.all([call(chain, address, enc("symbol()")).catch(() => "0x"), call(chain, address, enc("decimals()"))]);
-  return { address, symbol: decodeString(s) || address.slice(0, 6), decimals: Number(words(d)[0] ?? 18n) };
+  // a token's symbol() is whatever its creator wrote: keep letters, digits and a few marks only
+  const sym = decodeString(s).replace(/[^\p{L}\p{N}$._ -]/gu, "").trim().slice(0, 16);
+  return { address, symbol: sym || address.slice(0, 6), decimals: Number(words(d)[0] ?? 18n) };
 }
 
 export async function npmInfo(chain, dex) {

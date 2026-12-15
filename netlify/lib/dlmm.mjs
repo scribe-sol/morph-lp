@@ -55,7 +55,9 @@ export function handle(fn) {
     try { return json(await fn(req)); }
     catch (e) {
       const status = e instanceof HttpError ? e.status : 502;
-      return json({ error: e?.message ?? String(e) }, status);
+      // an RPC error can quote its URL; never let an API key out
+      const msg = String(e?.message ?? e).replace(/(api[-_]?key=)[^&\s"']+/gi, "$1…").replace(/https?:\/\/[^\s"']*helius[^\s"']*/gi, "the RPC");
+      return json({ error: msg }, status);
     }
   };
 }
