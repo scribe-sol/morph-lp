@@ -58,7 +58,7 @@ jobs:
       - name: Deploy (immutable)
         run: |
           solana program deploy target/deploy/morph_bond.so --program-id /tmp/program.json --keypair /tmp/deployer.json --final --max-sign-attempts 30
-          solana program show $PROGRAM
+          solana program show $PROGRAM --keypair /tmp/deployer.json || true
       - name: Record it
         run: |
           SHA=$(sha256sum target/deploy/morph_bond.so | cut -d' ' -f1)
