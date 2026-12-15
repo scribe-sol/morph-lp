@@ -32,11 +32,12 @@ test("ladder plan: no move inside the band, up and down sized to reach target", 
   assert.equal(ladderPlan(50, 50, { target: 0.05 }, o, 0).hold, 0.5); // capped at half per move
 });
 
-test("ladder plan waits between moves and needs the 2% pool in use", () => {
+test("ladder plan waits between moves; an empty 2% pool is seeded unless seed is off", () => {
   const now = 10_000_000;
   assert.equal(ladderPlan(80, 20, { target: 0.4 }, o, now - 30 * 60_000, now).dir, null);
   assert.equal(ladderPlan(80, 20, { target: 0.4 }, o, now - 61 * 60_000, now).dir, "up");
-  assert.equal(ladderPlan(100, 0, { target: 0.4 }, o, 0).dir, null);
+  assert.equal(ladderPlan(100, 0, { target: 0.4 }, o, 0).dir, "up");
+  assert.equal(ladderPlan(100, 0, { target: 0.4 }, ladderOpts({ feeLadder: { seed: false } }), 0).dir, null);
   assert.equal(ladderPlan(80, 20, { target: 0.4 }, ladderOpts({ feeLadder: { enabled: false } }), 0).dir, null);
 });
 
@@ -120,4 +121,13 @@ test("regime: a change counts only after two reads in a row", () => {
   t = tickRegime(t.r, { name: "pump" }, o, 4); assert.equal(t.changed, null);
   t = tickRegime(t.r, { name: "pump" }, o, 5);
   assert.deepEqual([t.changed.from, t.changed.to, t.r.name], ["chop", "pump", "pump"]);
+});
+
+test("ladder seeds an empty 2% pool up to the target", () => {
+  const o = ladderOpts({});
+  const t = ladderTarget(0.19, 1.14, o);
+  const p = ladderPlan(9, 0, t, o, null);
+  assert.equal(p.dir, "up");
+  assert.ok(Math.abs(p.hold - t.target) < 0.002);
+  assert.equal(ladderPlan(9, 0, t, ladderOpts({ feeLadder: { seed: false } }), null).dir, null);
 });
