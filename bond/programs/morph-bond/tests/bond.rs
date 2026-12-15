@@ -754,3 +754,35 @@ fn anchor_math() {
     // a big bin step never yields a zero-width band
     assert!(within_band(0, 1, 10_000));
 }
+
+/// Reference bytes for the JS client (netlify/lib/bond.mjs): prints one line per instruction.
+#[test]
+fn encoding_vectors() {
+    let k = Pubkey::new_from_array([7u8; 32]);
+    let v = vec![
+        ("create_bond", morph_bond::instruction::CreateBond { id: 3, lock_days: 45, keeper: k, amount_x: 1_000_000, amount_y: 2_000_000_000 }.data()),
+        ("top_up", morph_bond::instruction::TopUp { amount_x: 5, amount_y: 6 }.data()),
+        ("extend_lock", morph_bond::instruction::ExtendLock { lock_days: 365 }.data()),
+        ("open_position", morph_bond::instruction::OpenPosition { lower_bin_id: -30, width: 70 }.data()),
+        ("add_liquidity", morph_bond::instruction::AddLiquidity { params: dlmm::types::LiquidityParameterByStrategy {
+            amount_x: 11, amount_y: 22, active_id: -15, max_active_bin_slippage: 3,
+            strategy_parameters: dlmm::types::StrategyParameters { min_bin_id: -30, max_bin_id: 39, strategy_type: dlmm::types::StrategyType::SpotImBalanced, parameteres: [0u8; 64] } } }.data()),
+        ("remove_liquidity", morph_bond::instruction::RemoveLiquidity { from_bin_id: -30, to_bin_id: 39, bps_to_remove: 10_000 }.data()),
+        ("claim_fees", morph_bond::instruction::ClaimFees { min_bin_id: -30, max_bin_id: 39 }.data()),
+        ("close_position", morph_bond::instruction::ClosePosition {}.data()),
+        ("withdraw", morph_bond::instruction::Withdraw { amount_x: 7, amount_y: 8 }.data()),
+    ];
+    let bond = morph_bond::Bond {
+        dev: Pubkey::new_from_array([1u8; 32]), keeper: Pubkey::new_from_array([2u8; 32]), lb_pair: Pubkey::new_from_array([3u8; 32]),
+        mint_x: Pubkey::new_from_array([4u8; 32]), mint_y: Pubkey::new_from_array([5u8; 32]),
+        vault_x: Pubkey::new_from_array([6u8; 32]), vault_y: Pubkey::new_from_array([8u8; 32]),
+        id: 9, lock_days: 45, created_at: 1_765_800_000, unlock_at: 1_769_688_000, anchor_bin: -17, anchor_at: 1_765_801_234,
+        deposited_x: 123, deposited_y: 456, bump: 254, _reserved: [0u8; 64],
+    };
+    let mut acct = Vec::new();
+    anchor_lang::AccountSerialize::try_serialize(&bond, &mut acct).unwrap();
+    println!("ACCT {}", acct.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    for (n, d) in v {
+        println!("VEC {n} {}", d.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    }
+}
