@@ -9,13 +9,27 @@
 //! * swap fees can be claimed, and they go to the dev;
 //! * nothing else can leave the vault. `withdraw` fails before `unlock_at`.
 //!
-//! Adding liquidity is fenced by a slow-moving price anchor, so a keeper cannot
-//! push the price, park the vault's liquidity at the pushed price and trade
-//! against it. The anchor follows the pool's active bin by at most
-//! `ANCHOR_SPEED_BPS_PER_HOUR`, and liquidity can only be added while the active
-//! bin is within `ANCHOR_BAND_BPS` of it.
+//! Every position the bond touches must be a DLMM position owned by the bond,
+//! on the bond's own pair (`check_position`). A position someone else owns can
+//! never receive vault tokens, even if it names the bond as its operator.
 //!
-//! NOT AUDITED. Devnet only until an outside audit passes.
+//! Adding liquidity is fenced by a slow-moving price reference, so a keeper
+//! cannot push the price, park the vault's liquidity at the pushed price and
+//! trade against it:
+//! * the anchor follows the active bin by at most `ANCHOR_SPEED_BPS_PER_HOUR`,
+//!   with no more than one hour of unused speed banked, and moves at most once
+//!   every `ANCHOR_MIN_AGE` seconds;
+//! * adds are checked against the reference: the anchor as it stood at least
+//!   `ANCHOR_MIN_AGE` seconds ago. A same-block pump can't move it;
+//! * the active bin must be within `ANCHOR_BAND_BPS` of the reference;
+//! * SOL-side (Y) liquidity may only be added at or below the reference price,
+//!   coin-side (X) only at or above it. A keeper can't buy high or sell low
+//!   with the vault.
+//!
+//! Coins with a live mint or freeze authority, a permanent delegate or any
+//! transfer hook are refused (well-known stablecoins excepted).
+//!
+//! AI-reviewed, fixes applied. Not on mainnet until an outside audit passes.
 
 use anchor_lang::prelude::*;
 use anchor_spl::token_interface::{
@@ -32,6 +46,16 @@ pub const VAULT_SEED: &[u8] = b"vault";
 pub const ANCHOR_BAND_BPS: u64 = 1_500; // 15%
 /// How fast the anchor may follow the price.
 pub const ANCHOR_SPEED_BPS_PER_HOUR: u64 = 2_000; // 20% per hour
+/// At most this much unused anchor speed can build up while nothing happens.
+pub const ANCHOR_MAX_BANK_SECS: i64 = 3_600;
+/// The anchor moves at most once per this many seconds, and adds are checked
+/// against an anchor at least this old.
+pub const ANCHOR_MIN_AGE: i64 = 300;
+/// Stablecoins whose issuers keep mint/freeze authorities; allowed as the quote side.
+pub const STABLE_MINTS: [Pubkey; 2] = [
+    pubkey!("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), // USDC
+    pubkey!("Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"), // USDT
+];
 pub const DAY: i64 = 86_400;
 /// The dev picks the lock length: any whole number of days in this range.
 pub const MIN_LOCK_DAYS: u16 = 1;
@@ -56,8 +80,8 @@ pub mod morph_bond {
             BondError::BadLockDays
         );
         let pair = read_pair(&ctx.accounts.lb_pair)?;
-        refuse_hooks(&ctx.accounts.mint_x.to_account_info())?;
-        refuse_hooks(&ctx.accounts.mint_y.to_account_info())?;
+        refuse_risky_mint(&ctx.accounts.mint_x)?;
+        refuse_risky_mint(&ctx.accounts.mint_y)?;
         require_keys_eq!(pair.token_x_mint, ctx.accounts.mint_x.key(), BondError::WrongMint);
         require_keys_eq!(pair.token_y_mint, ctx.accounts.mint_y.key(), BondError::WrongMint);
 
@@ -78,6 +102,8 @@ pub mod morph_bond {
             .ok_or(BondError::Math)?;
         bond.anchor_bin = pair.active_id;
         bond.anchor_at = now;
+        bond.ref_bin = pair.active_id;
+        bond.moved_at = now;
         bond.bump = ctx.bumps.bond;
 
         deposit(
@@ -161,6 +187,15 @@ pub mod morph_bond {
         Ok(())
     }
 
+    /// Let the anchor follow the price without adding liquidity (same speed
+    /// limits as an add). Keeper or dev only.
+    pub fn poke_anchor(ctx: Context<Poke>) -> Result<()> {
+        let pair = read_pair(&ctx.accounts.lb_pair)?;
+        let now = Clock::get()?.unix_timestamp;
+        ctx.accounts.bond.follow(pair.active_id, pair.bin_step, now);
+        Ok(())
+    }
+
     /// Open a DLMM position owned by the bond. The caller pays the rent.
     pub fn open_position(ctx: Context<OpenPosition>, lower_bin_id: i32, width: i32) -> Result<()> {
         let bond = &ctx.accounts.bond;
@@ -193,21 +228,24 @@ pub mod morph_bond {
     ) -> Result<()> {
         let pair = read_pair(&ctx.accounts.lb_pair)?;
         let now = Clock::get()?.unix_timestamp;
+        check_position(&ctx.accounts.position, &ctx.accounts.bond.key(), &ctx.accounts.lb_pair.key())?;
         {
             let bond = &mut ctx.accounts.bond;
-            let anchor = next_anchor(
-                bond.anchor_bin,
-                bond.anchor_at,
-                pair.active_id,
-                pair.bin_step,
-                now,
-            );
+            bond.follow(pair.active_id, pair.bin_step, now);
+            let reference = bond.reference(now);
             require!(
-                within_band(anchor, pair.active_id, pair.bin_step),
+                within_band(reference, pair.active_id, pair.bin_step),
                 BondError::PriceMovedTooFast
             );
-            bond.anchor_bin = anchor;
-            bond.anchor_at = now;
+            // SOL buys coin only at or below the reference; coin sells only at or above it
+            require!(
+                params.amount_y == 0 || pair.active_id <= reference,
+                BondError::WrongSide
+            );
+            require!(
+                params.amount_x == 0 || pair.active_id >= reference,
+                BondError::WrongSide
+            );
         }
         let a = &ctx.accounts;
         let seeds = bond_seeds!(a.bond);
@@ -247,6 +285,7 @@ pub mod morph_bond {
         bps_to_remove: u16,
     ) -> Result<()> {
         let a = &ctx.accounts;
+        check_position(&a.position, &a.bond.key(), &a.lb_pair.key())?;
         let seeds = bond_seeds!(a.bond);
         dlmm::cpi::remove_liquidity_by_range2(
             CpiContext::new_with_signer(
@@ -287,6 +326,7 @@ pub mod morph_bond {
         max_bin_id: i32,
     ) -> Result<()> {
         let a = &ctx.accounts;
+        check_position(&a.position, &a.bond.key(), &a.lb_pair.key())?;
         let seeds = bond_seeds!(a.bond);
         dlmm::cpi::claim_fee2(
             CpiContext::new_with_signer(
@@ -319,6 +359,7 @@ pub mod morph_bond {
     /// Close an empty bond-owned position. Rent goes back to the caller.
     pub fn close_position(ctx: Context<ClosePosition>) -> Result<()> {
         let a = &ctx.accounts;
+        check_position(&a.position, &a.bond.key(), &a.bond.lb_pair)?;
         let seeds = bond_seeds!(a.bond);
         dlmm::cpi::close_position2(CpiContext::new_with_signer(
             a.dlmm_program.to_account_info(),
@@ -420,22 +461,47 @@ pub fn read_pair(info: &AccountInfo) -> Result<dlmm::accounts::LbPair> {
     Ok(bytemuck::pod_read_unaligned(&data[8..8 + size]))
 }
 
-/// Token-2022 coins with a transfer hook could run outside code on every
-/// move of the locked tokens, so they can't be bonded.
-fn refuse_hooks(mint: &AccountInfo) -> Result<()> {
-    use anchor_spl::token_2022::spl_token_2022::{
-        extension::{transfer_hook::TransferHook, BaseStateWithExtensions, StateWithExtensions},
-        state::Mint as MintState,
-    };
-    if *mint.owner != anchor_spl::token_2022::ID {
+/// The position must be a DLMM PositionV2 owned by this bond, on this bond's pair.
+/// Without this, anyone could name the bond as the DLMM operator of their own
+/// position and have the bond deposit the vault into it.
+pub fn check_position(info: &AccountInfo, bond: &Pubkey, lb_pair: &Pubkey) -> Result<()> {
+    require_keys_eq!(*info.owner, dlmm::ID, BondError::NotBondPosition);
+    let data = info.try_borrow_data()?;
+    require!(data.len() >= 72, BondError::NotBondPosition);
+    require!(
+        data[..8] == *dlmm::accounts::PositionV2::DISCRIMINATOR,
+        BondError::NotBondPosition
+    );
+    require!(data[8..40] == lb_pair.to_bytes(), BondError::NotBondPosition);
+    require!(data[40..72] == bond.to_bytes(), BondError::NotBondPosition);
+    Ok(())
+}
+
+/// Refuse coins that someone could still mint, freeze, pull from the vault, or
+/// run outside code on: a live mint or freeze authority (stablecoins excepted),
+/// a Token-2022 permanent delegate, or any transfer hook (even one switched off,
+/// because its authority could switch it back on).
+fn refuse_risky_mint(mint: &InterfaceAccount<Mint>) -> Result<()> {
+    if !STABLE_MINTS.contains(&mint.key()) {
+        require!(mint.mint_authority.is_none(), BondError::LiveMintAuthority);
+        require!(mint.freeze_authority.is_none(), BondError::LiveFreezeAuthority);
+    }
+    let info = mint.to_account_info();
+    if *info.owner != anchor_spl::token_2022::ID {
         return Ok(());
     }
-    let data = mint.try_borrow_data()?;
+    use anchor_spl::token_2022::spl_token_2022::{
+        extension::{BaseStateWithExtensions, ExtensionType, StateWithExtensions},
+        state::Mint as MintState,
+    };
+    let data = info.try_borrow_data()?;
     let state = StateWithExtensions::<MintState>::unpack(&data)?;
-    if let Ok(hook) = state.get_extension::<TransferHook>() {
-        let id: Option<Pubkey> = hook.program_id.into();
-        require!(id.is_none(), BondError::TransferHook);
-    }
+    let kinds = state.get_extension_types()?;
+    require!(!kinds.contains(&ExtensionType::TransferHook), BondError::TransferHook);
+    require!(
+        !kinds.contains(&ExtensionType::PermanentDelegate),
+        BondError::PermanentDelegate
+    );
     Ok(())
 }
 
@@ -450,16 +516,26 @@ fn bps_to_bins(bps: u64, bin_step: u16) -> i64 {
     (bps / (bin_step.max(1) as u64)) as i64
 }
 
-/// The anchor follows the active bin, but no faster than ANCHOR_SPEED_BPS_PER_HOUR.
-pub fn next_anchor(anchor: i32, anchor_at: i64, active: i32, bin_step: u16, now: i64) -> i32 {
-    let elapsed = (now - anchor_at).max(0) as u64;
+/// The anchor follows the active bin, no faster than ANCHOR_SPEED_BPS_PER_HOUR,
+/// with at most ANCHOR_MAX_BANK_SECS of unused speed. Returns the new anchor and
+/// the new speed clock: when the anchor falls short of the price, the clock only
+/// advances by the time actually spent, so rounding never freezes it.
+pub fn next_anchor(anchor: i32, anchor_at: i64, active: i32, bin_step: u16, now: i64) -> (i32, i64) {
+    let start = anchor_at.max(now - ANCHOR_MAX_BANK_SECS);
+    let elapsed = (now - start).max(0) as u64;
     let step_bins = bps_to_bins(
         ANCHOR_SPEED_BPS_PER_HOUR.saturating_mul(elapsed) / 3_600,
         bin_step,
     );
     let gap = active as i64 - anchor as i64;
+    if gap.abs() <= step_bins {
+        return (active, now);
+    }
     let moved = gap.clamp(-step_bins, step_bins);
-    (anchor as i64 + moved) as i32
+    // seconds that `moved` bins cost, rounded up
+    let per_hour = ANCHOR_SPEED_BPS_PER_HOUR;
+    let cost = (moved.unsigned_abs() * bin_step.max(1) as u64 * 3_600 + per_hour - 1) / per_hour;
+    ((anchor as i64 + moved) as i32, (start + cost as i64).min(now))
 }
 
 pub fn within_band(anchor: i32, active: i32, bin_step: u16) -> bool {
@@ -488,7 +564,38 @@ pub struct Bond {
     pub deposited_x: u64,
     pub deposited_y: u64,
     pub bump: u8,
-    pub _reserved: [u8; 64],
+    /// The anchor before its last move (what adds are checked against for
+    /// ANCHOR_MIN_AGE seconds after a move).
+    pub ref_bin: i32,
+    /// When the anchor last moved.
+    pub moved_at: i64,
+    pub _reserved: [u8; 52],
+}
+
+impl Bond {
+    /// Move the anchor toward the active bin, if it hasn't moved in the last
+    /// ANCHOR_MIN_AGE seconds.
+    pub fn follow(&mut self, active: i32, bin_step: u16, now: i64) {
+        if now - self.moved_at < ANCHOR_MIN_AGE {
+            return;
+        }
+        let (anchor, at) = next_anchor(self.anchor_bin, self.anchor_at, active, bin_step, now);
+        if anchor != self.anchor_bin {
+            self.ref_bin = self.anchor_bin;
+            self.anchor_bin = anchor;
+            self.moved_at = now;
+        }
+        self.anchor_at = at;
+    }
+
+    /// The anchor as it stood at least ANCHOR_MIN_AGE seconds ago.
+    pub fn reference(&self, now: i64) -> i32 {
+        if now - self.moved_at >= ANCHOR_MIN_AGE {
+            self.anchor_bin
+        } else {
+            self.ref_bin
+        }
+    }
 }
 
 // ---------------------------------------------------------------- accounts
@@ -572,6 +679,16 @@ fn is_operator(bond: &Bond, who: &Pubkey) -> bool {
 }
 
 #[derive(Accounts)]
+pub struct Poke<'info> {
+    #[account(constraint = is_operator(&bond, &operator.key()) @ BondError::NotOperator)]
+    pub operator: Signer<'info>,
+    #[account(mut, has_one = lb_pair)]
+    pub bond: Account<'info, Bond>,
+    /// CHECK: equals bond.lb_pair (has_one); read by read_pair
+    pub lb_pair: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
 pub struct OpenPosition<'info> {
     #[account(mut, constraint = is_operator(&bond, &operator.key()) @ BondError::NotOperator)]
     pub operator: Signer<'info>,
@@ -602,7 +719,7 @@ pub struct Liquidity<'info> {
         has_one = mint_y
     )]
     pub bond: Account<'info, Bond>,
-    /// CHECK: DLMM checks the position belongs to this pair and to the bond (the signer)
+    /// CHECK: check_position (DLMM PositionV2, owner = bond, pair = bond.lb_pair)
     #[account(mut)]
     pub position: UncheckedAccount<'info>,
     /// CHECK: equals bond.lb_pair (has_one)
@@ -649,7 +766,7 @@ pub struct ClaimFees<'info> {
     pub operator: Signer<'info>,
     #[account(has_one = lb_pair, has_one = mint_x, has_one = mint_y)]
     pub bond: Account<'info, Bond>,
-    /// CHECK: checked by DLMM
+    /// CHECK: check_position (DLMM PositionV2, owner = bond, pair = bond.lb_pair)
     #[account(mut)]
     pub position: UncheckedAccount<'info>,
     /// CHECK: equals bond.lb_pair (has_one)
@@ -683,7 +800,7 @@ pub struct ClosePosition<'info> {
     #[account(mut, constraint = is_operator(&bond, &operator.key()) @ BondError::NotOperator)]
     pub operator: Signer<'info>,
     pub bond: Account<'info, Bond>,
-    /// CHECK: DLMM checks it is owned by the bond (the signer) and empty
+    /// CHECK: check_position; DLMM checks it is empty
     #[account(mut)]
     pub position: UncheckedAccount<'info>,
     /// CHECK: DLMM event authority, checked by DLMM
@@ -756,4 +873,14 @@ pub enum BondError {
     TransferHook,
     #[msg("Math overflow")]
     Math,
+    #[msg("Not a DLMM position owned by this bond on this pair")]
+    NotBondPosition,
+    #[msg("SOL can only be added at or below the reference price, the coin only at or above it")]
+    WrongSide,
+    #[msg("The coin still has a mint authority")]
+    LiveMintAuthority,
+    #[msg("The coin still has a freeze authority")]
+    LiveFreezeAuthority,
+    #[msg("Coins with a permanent delegate can't be bonded")]
+    PermanentDelegate,
 }
