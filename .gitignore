@@ -6,3 +6,6 @@ id.json
 .env
 site/dist/
 netlify/dist-functions/
+bond/target/
+bond/idls/
+bond/programs/morph-bond/tests/fixtures/
