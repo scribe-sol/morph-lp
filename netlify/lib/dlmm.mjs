@@ -77,6 +77,27 @@ export async function loadPool(address) {
 // Priority fee so transactions still land when the network is busy (e.g. during a pump).
 // Adds a compute-unit price if the transaction doesn't set one. Must run before any signing.
 import { ComputeBudgetProgram as __CB } from "@solana/web3.js";
+/**
+ * A live priority fee (micro-lamports per compute unit) for transactions that write `accounts`:
+ * the median of recent non-zero fees paid on them, clamped to [5,000, 1,000,000]. Quiet hours cost
+ * almost nothing; busy ones pay what the network needs, never more than the cap.
+ */
+export async function livePriority(conn, accounts = [], fallback = 200_000) {
+  try {
+    const r = await conn.getRecentPrioritizationFees({ lockedWritableAccounts: accounts.map((a) => new PublicKey(a)) });
+    const v = r.map((x) => x.prioritizationFee).filter((x) => x > 0).sort((a, b) => a - b);
+    if (!v.length) return 5_000;
+    return Math.min(1_000_000, Math.max(5_000, v[Math.floor(v.length / 2)]));
+  } catch { return fallback; }
+}
+/** Lower a transaction's compute-unit limit to `max` if it asks for more (priority fees are charged on the limit). */
+export function capCompute(tx, max) {
+  const cb = __CB.programId.toBase58();
+  const ix = tx.instructions.find((i) => i.programId.toBase58() === cb && i.data[0] === 2);
+  if (ix && ix.data.readUInt32LE(1) > max) ix.data.writeUInt32LE(max, 1);
+  if (!ix) tx.instructions.unshift(__CB.setComputeUnitLimit({ units: max }));
+  return tx;
+}
 export function withPriority(tx, microLamports = 1_500_000) {
   const cb = __CB.programId.toBase58();
   const hasPrice = tx.instructions.some((ix) => ix.programId.toBase58() === cb && ix.data[0] === 3);

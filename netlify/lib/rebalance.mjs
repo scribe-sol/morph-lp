@@ -10,7 +10,11 @@
 // signs locally with the owner's own keypair.
 import { Keypair, PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
-import { withPriority } from "./dlmm.mjs";
+import { withPriority, livePriority, capCompute } from "./dlmm.mjs";
+// What a single open (init position + add, up to 69 bins) or withdraw (remove + claim + close) needs at most.
+// Measured on mainnet: 54k to 254k units. The SDK falls back to 1.4M when it can't simulate (the tokens
+// only reach the wallet after the withdraw), and priority fees are charged on that limit.
+const OPEN_CU = 400_000, WITHDRAW_CU = 450_000;
 
 const big = (v) => BigInt(typeof v === "string" ? v : v?.toString?.() ?? "0");
 const toUnits = (v, d) => new BN(BigInt(Math.max(0, Math.floor(v * 10 ** d))).toString());
@@ -87,7 +91,7 @@ export async function positionsOf(dlmm, owner, only) {
  * legs: the shape's segments [{ fromOffset, toOffset, xValueShare, yValueShare }] (from planSegments).
  * Returns transactions in send order; reopen transactions are partially signed by their new position keys.
  */
-export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [], centerBinId = null, holdBack = 0, noScale = false, feeKeep = 0, positionKeys = null }) {
+export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [], centerBinId = null, holdBack = 0, noScale = false, feeKeep = 0, positionKeys = null, allowSwap = false }) {
   if (!Array.isArray(legs) || !legs.length) throw new Error("no shape to rebalance into");
   await dlmm.refetchStates();
   const vol = volatilityOf(dlmm);
@@ -134,7 +138,9 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
     const ownV = (before.amountX + before.feeX) * price + before.amountY + before.feeY;
     ownShare = poolV > 0 ? ownV / poolV : 1;
   } catch { /* unknown: be safe */ }
-  if (Math.abs(gap) > V * 0.01 && ownShare < 0.5) {
+  // A re-morph rebuilds from what the wallet holds (coin above price, SOL below) and doesn't swap,
+  // unless the caller asks for it: swapping through the pool just withdrawn from buys high and sells low.
+  if (allowSwap && Math.abs(gap) > V * 0.01 && ownShare < 0.5) {
     // In a thin or brand-new pool (often only your own liquidity, now withdrawn) there may be nothing
     // to swap against. Then skip the swap and reopen with the mix you have: X above price, Y below.
     try {
@@ -188,8 +194,11 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
 
   // one fresh blockhash and fee payer for the whole batch, then the new position keys sign
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
+  const micro = await livePriority(conn, [dlmm.pubkey]);
   txs.forEach((t, i) => {
-    withPriority(t);
+    if (kinds[i] === "open") capCompute(t, OPEN_CU);
+    if (kinds[i] === "withdraw") capCompute(t, WITHDRAW_CU);
+    withPriority(t, micro);
     t.feePayer = owner; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight;
     if (signers[i]) t.partialSign(signers[i]);
   });
