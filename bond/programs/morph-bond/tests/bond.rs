@@ -170,7 +170,9 @@ async fn send(
     let bh = ctx.banks_client.get_latest_blockhash().await.unwrap();
     let mut signers: Vec<&Keypair> = vec![payer];
     signers.extend_from_slice(extra);
-    let tx = Transaction::new_signed_with_payer(ixs, Some(&payer.pubkey()), &signers, bh);
+    let mut all = vec![solana_sdk::compute_budget::ComputeBudgetInstruction::set_compute_unit_limit(1_400_000)];
+    all.extend_from_slice(ixs);
+    let tx = Transaction::new_signed_with_payer(&all, Some(&payer.pubkey()), &signers, bh);
     let r = ctx.banks_client.process_transaction(tx).await;
     // fresh blockhash between txs so identical retries are not deduplicated
     let slot = ctx.banks_client.get_root_slot().await.unwrap();
@@ -231,31 +233,29 @@ fn create_ix(env: &Env, id: u64, days: u16, x: u64, y: u64) -> Instruction {
             system_program: solana_sdk::system_program::id(),
         }
         .to_account_metas(None),
-        data: morph_bond::instruction::CreateBond {
-            id,
-            lock_days: days,
-            keeper: env.keeper.pubkey(),
-            amount_x: x,
-            amount_y: y,
-        }
-        .data(),
+        data: morph_bond::instruction::CreateBond { id, lock_days: days, amount_x: x, amount_y: y }.data(),
     }
 }
 
-fn poke_ix(operator: &Pubkey, bond: Pubkey) -> Instruction {
+fn dev_only(signer: &Pubkey, bond: Pubkey, data: Vec<u8>) -> Instruction {
     Instruction {
         program_id: morph_bond::ID,
-        accounts: morph_bond::accounts::Poke { operator: *operator, bond, lb_pair: LB_PAIR }
-            .to_account_metas(None),
-        data: morph_bond::instruction::PokeAnchor {}.data(),
+        accounts: morph_bond::accounts::DevOnly { dev: *signer, bond }.to_account_metas(None),
+        data,
     }
 }
+fn extend_ix(signer: &Pubkey, bond: Pubkey, days: u16) -> Instruction {
+    dev_only(signer, bond, morph_bond::instruction::ExtendLock { lock_days: days }.data())
+}
+fn seal_ix(signer: &Pubkey, bond: Pubkey) -> Instruction {
+    dev_only(signer, bond, morph_bond::instruction::Seal {}.data())
+}
 
-fn open_ix(operator: &Pubkey, bond: Pubkey, position: Pubkey, lower: i32, width: i32) -> Instruction {
+fn open_ix(dev: &Pubkey, bond: Pubkey, position: Pubkey, lower: i32, width: i32) -> Instruction {
     Instruction {
         program_id: morph_bond::ID,
         accounts: morph_bond::accounts::OpenPosition {
-            operator: *operator,
+            dev: *dev,
             bond,
             position,
             lb_pair: LB_PAIR,
@@ -265,29 +265,19 @@ fn open_ix(operator: &Pubkey, bond: Pubkey, position: Pubkey, lower: i32, width:
             rent: solana_sdk::sysvar::rent::id(),
         }
         .to_account_metas(None),
-        data: morph_bond::instruction::OpenPosition {
-            lower_bin_id: lower,
-            width,
-        }
-        .data(),
+        data: morph_bond::instruction::OpenPosition { lower_bin_id: lower, width }.data(),
     }
 }
 
-fn liq_accounts(
-    operator: &Pubkey,
-    bond: Pubkey,
-    position: Pubkey,
-    vault_x: Pubkey,
-    vault_y: Pubkey,
-) -> Vec<anchor_lang::prelude::AccountMeta> {
+fn liq_accounts(dev: &Pubkey, bond: Pubkey, position: Pubkey) -> Vec<anchor_lang::prelude::AccountMeta> {
     morph_bond::accounts::Liquidity {
-        operator: *operator,
+        dev: *dev,
         bond,
         position,
         lb_pair: LB_PAIR,
         bin_array_bitmap_extension: None,
-        vault_x,
-        vault_y,
+        vault_x: vault(&bond, &MINT_X),
+        vault_y: vault(&bond, &mint_y()),
         reserve_x: RESERVE_X,
         reserve_y: RESERVE_Y,
         mint_x: MINT_X,
@@ -311,75 +301,41 @@ fn bin_arrays() -> Vec<anchor_lang::prelude::AccountMeta> {
     ]
 }
 
-fn add_ix(operator: &Pubkey, bond: Pubkey, position: Pubkey, x: u64, y: u64, active: i32) -> Instruction {
-    Instruction {
-        program_id: morph_bond::ID,
-        accounts: liq_accounts(
-            operator,
-            bond,
-            position,
-            vault(&bond, &MINT_X),
-            vault(&bond, &mint_y()),
-        ),
-        data: morph_bond::instruction::AddLiquidity {
-            params: dlmm::types::LiquidityParameterByStrategy {
-                amount_x: x,
-                amount_y: y,
-                active_id: active,
-                max_active_bin_slippage: 3,
-                strategy_parameters: dlmm::types::StrategyParameters {
-                    min_bin_id: active - 5,
-                    max_bin_id: active + 5,
-                    strategy_type: dlmm::types::StrategyType::SpotImBalanced,
-                    parameteres: [0u8; 64],
-                },
-            },
-        }
-        .data(),
+fn params(x: u64, y: u64, active: i32, lo: i32, hi: i32) -> dlmm::types::LiquidityParameterByStrategy {
+    dlmm::types::LiquidityParameterByStrategy {
+        amount_x: x,
+        amount_y: y,
+        active_id: active,
+        max_active_bin_slippage: 3,
+        strategy_parameters: dlmm::types::StrategyParameters {
+            min_bin_id: lo,
+            max_bin_id: hi,
+            strategy_type: dlmm::types::StrategyType::SpotImBalanced,
+            parameteres: [0u8; 64],
+        },
     }
 }
 
-fn remove_ix_to(
-    operator: &Pubkey,
-    bond: Pubkey,
-    position: Pubkey,
-    vx: Pubkey,
-    vy: Pubkey,
-    from: i32,
-    to: i32,
-) -> Instruction {
+fn add_ix(dev: &Pubkey, bond: Pubkey, position: Pubkey, x: u64, y: u64, active: i32, lo: i32, hi: i32) -> Instruction {
     Instruction {
         program_id: morph_bond::ID,
-        accounts: liq_accounts(operator, bond, position, vx, vy),
-        data: morph_bond::instruction::RemoveLiquidity {
-            from_bin_id: from,
-            to_bin_id: to,
-            bps_to_remove: 10_000,
-        }
-        .data(),
+        accounts: liq_accounts(dev, bond, position),
+        data: morph_bond::instruction::AddLiquidity { params: params(x, y, active, lo, hi) }.data(),
     }
 }
 
-fn close_ix(operator: &Pubkey, bond: Pubkey, position: Pubkey) -> Instruction {
+fn remove_ix(dev: &Pubkey, bond: Pubkey, position: Pubkey, lo: i32, hi: i32) -> Instruction {
     Instruction {
         program_id: morph_bond::ID,
-        accounts: morph_bond::accounts::ClosePosition {
-            operator: *operator,
-            bond,
-            position,
-            event_authority: event_authority(),
-            dlmm_program: dlmm::ID,
-        }
-        .to_account_metas(None),
-        data: morph_bond::instruction::ClosePosition {}.data(),
+        accounts: liq_accounts(dev, bond, position),
+        data: morph_bond::instruction::RemoveLiquidity { from_bin_id: lo, to_bin_id: hi, bps_to_remove: 10_000 }.data(),
     }
 }
 
-fn claim_ix(operator: &Pubkey, bond: Pubkey, position: Pubkey, to_x: Pubkey, to_y: Pubkey) -> Instruction {
+fn claim_ix(bond: Pubkey, position: Pubkey, to_x: Pubkey, to_y: Pubkey, lo: i32, hi: i32) -> Instruction {
     Instruction {
         program_id: morph_bond::ID,
         accounts: morph_bond::accounts::ClaimFees {
-            operator: *operator,
             bond,
             position,
             lb_pair: LB_PAIR,
@@ -399,11 +355,22 @@ fn claim_ix(operator: &Pubkey, bond: Pubkey, position: Pubkey, to_x: Pubkey, to_
         .into_iter()
         .chain(bin_arrays())
         .collect(),
-        data: morph_bond::instruction::ClaimFees {
-            min_bin_id: 15 - 45,
-            max_bin_id: 15 + 24,
+        data: morph_bond::instruction::ClaimFees { min_bin_id: lo, max_bin_id: hi }.data(),
+    }
+}
+
+fn close_ix(dev: &Pubkey, bond: Pubkey, position: Pubkey) -> Instruction {
+    Instruction {
+        program_id: morph_bond::ID,
+        accounts: morph_bond::accounts::ClosePosition {
+            dev: *dev,
+            bond,
+            position,
+            event_authority: event_authority(),
+            dlmm_program: dlmm::ID,
         }
-        .data(),
+        .to_account_metas(None),
+        data: morph_bond::instruction::ClosePosition {}.data(),
     }
 }
 
@@ -423,19 +390,40 @@ fn withdraw_ix(signer: &Pubkey, dev_xy: (Pubkey, Pubkey), bond: Pubkey, x: u64, 
             token_y_program: spl_token::id(),
         }
         .to_account_metas(None),
-        data: morph_bond::instruction::Withdraw {
-            amount_x: x,
-            amount_y: y,
-        }
-        .data(),
+        data: morph_bond::instruction::Withdraw { amount_x: x, amount_y: y }.data(),
     }
 }
 
-fn extend_ix(signer: &Pubkey, bond: Pubkey, days: u16) -> Instruction {
+fn dlmm_swap(user: &Pubkey, tin: Pubkey, tout: Pubkey, amount_in: u64) -> Instruction {
+    let mut metas = dlmm::client::accounts::Swap2 {
+        lb_pair: LB_PAIR,
+        bin_array_bitmap_extension: None,
+        reserve_x: RESERVE_X,
+        reserve_y: RESERVE_Y,
+        user_token_in: tin,
+        user_token_out: tout,
+        token_x_mint: MINT_X,
+        token_y_mint: mint_y(),
+        oracle: ORACLE,
+        host_fee_in: None,
+        user: *user,
+        token_x_program: spl_token::id(),
+        token_y_program: spl_token::id(),
+        memo_program: morph_bond::MEMO_ID,
+        event_authority: event_authority(),
+        program: dlmm::ID,
+    }
+    .to_account_metas(None);
+    metas.extend(bin_arrays());
     Instruction {
-        program_id: morph_bond::ID,
-        accounts: morph_bond::accounts::DevOnly { dev: *signer, bond }.to_account_metas(None),
-        data: morph_bond::instruction::ExtendLock { lock_days: days }.data(),
+        program_id: dlmm::ID,
+        accounts: metas,
+        data: dlmm::client::args::Swap2 {
+            amount_in,
+            min_amount_out: 0,
+            remaining_accounts_info: dlmm::types::RemainingAccountsInfo { slices: vec![] },
+        }
+        .data(),
     }
 }
 
@@ -484,301 +472,148 @@ const Y: u64 = 5 * LAMPORTS_PER_SOL;
 const BAD_LOCK_DAYS: u32 = 6000;
 const STILL_LOCKED: u32 = 6001;
 const CANNOT_SHORTEN: u32 = 6002;
-const NOT_OPERATOR: u32 = 6003;
-const PRICE_MOVED: u32 = 6006;
-const NOT_BOND_POSITION: u32 = 6009;
-const WRONG_SIDE: u32 = 6010;
-const LIVE_MINT_AUTHORITY: u32 = 6011;
+const SEALED: u32 = 6003;
+const NOT_BOND_POSITION: u32 = 6006;
+const WRONG_SIDE: u32 = 6007;
+const LIVE_MINT_AUTHORITY: u32 = 6008;
+const RISKY_MINT: u32 = 6010;
+const PRICE_MOVED: u32 = 6012;
 const HAS_ONE: u32 = 2001; // anchor ConstraintHasOne
+const TOKEN_OWNER: u32 = 2015; // anchor ConstraintTokenOwner
+
+/// Shape used by the tests: SOL in the 30 bins under the price, coin in the 30 bins over it.
+async fn place_and_seal(env: &mut Env, bond: Pubkey) -> (Keypair, Keypair, i32) {
+    let dev = env.dev.insecure_clone();
+    let a = active_id(&mut env.ctx).await;
+    let (pb, pa) = (Keypair::new(), Keypair::new());
+    send(&mut env.ctx, &[open_ix(&dev.pubkey(), bond, pb.pubkey(), a - 30, 30)], &dev, &[&pb]).await.unwrap();
+    send(&mut env.ctx, &[open_ix(&dev.pubkey(), bond, pa.pubkey(), a + 1, 30)], &dev, &[&pa]).await.unwrap();
+    send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, pb.pubkey(), 0, Y, a, a - 30, a - 1)], &dev, &[]).await.unwrap();
+    send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, pa.pubkey(), X, 0, a, a + 1, a + 30)], &dev, &[]).await.unwrap();
+    send(&mut env.ctx, &[seal_ix(&dev.pubkey(), bond)], &dev, &[]).await.unwrap();
+    (pb, pa, a)
+}
 
 #[tokio::test]
 async fn full_life_of_a_bond() {
     let mut env = setup().await;
     let dev = env.dev.insecure_clone();
-    let keeper = env.keeper.insecure_clone();
+    let stranger = env.keeper.insecure_clone(); // not part of the bond at all
     let bond = bond_pda(&dev.pubkey(), 1);
-
-    let x0 = balance(&mut env.ctx, env.dev_x).await;
+    let (dx0, dy0) = (balance(&mut env.ctx, env.dev_x).await, balance(&mut env.ctx, env.dev_y).await);
     let ix = create_ix(&env, 1, 30, X, Y);
     send(&mut env.ctx, &[ix], &dev, &[]).await.unwrap();
     assert_eq!(balance(&mut env.ctx, vault(&bond, &MINT_X)).await, X);
     assert_eq!(balance(&mut env.ctx, vault(&bond, &mint_y())).await, Y);
-    assert_eq!(balance(&mut env.ctx, env.dev_x).await, x0 - X);
     let s = bond_state(&mut env.ctx, bond).await;
     assert_eq!(s.unlock_at - s.created_at, 30 * DAY);
-    assert_eq!(s.keeper, keeper.pubkey());
+    assert!(!s.sealed);
 
-    // keeper opens a position owned by the bond and moves the vault into it
-    let active = active_id(&mut env.ctx).await;
-    let pos = Keypair::new();
-    send(
-        &mut env.ctx,
-        &[open_ix(&keeper.pubkey(), bond, pos.pubkey(), active - 45, 70)],
-        &keeper,
-        &[&pos],
-    )
-    .await
-    .unwrap();
-    let p = env.ctx.banks_client.get_account(pos.pubkey()).await.unwrap().unwrap();
-    assert_eq!(p.owner, dlmm::ID);
-    assert_eq!(Pubkey::try_from(&p.data[40..72]).unwrap(), bond, "position owner is the bond");
+    let a = active_id(&mut env.ctx).await;
+    let p = Keypair::new();
+    // only the dev places liquidity
+    err_has(send(&mut env.ctx, &[open_ix(&stranger.pubkey(), bond, p.pubkey(), a - 30, 30)], &stranger, &[&p]).await, HAS_ONE);
+    send(&mut env.ctx, &[open_ix(&dev.pubkey(), bond, p.pubkey(), a - 30, 61)], &dev, &[&p]).await.unwrap();
+    err_has(send(&mut env.ctx, &[add_ix(&stranger.pubkey(), bond, p.pubkey(), 0, Y, a, a - 30, a - 1)], &stranger, &[]).await, HAS_ONE);
+    // never two sides at once, never the active bin
+    for (x, y, lo, hi) in [(X, Y, a - 30, a + 30), (0, Y, a - 30, a), (X, 0, a, a + 30), (0, 0, a + 1, a + 2), (0, Y, a - 1, a - 5)] {
+        err_has(send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, p.pubkey(), x, y, a, lo, hi)], &dev, &[]).await, WRONG_SIDE);
+    }
+    send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, p.pubkey(), 0, Y, a, a - 30, a - 1)], &dev, &[]).await.unwrap();
+    send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, p.pubkey(), X, 0, a, a + 1, a + 30)], &dev, &[]).await.unwrap();
+    assert!(balance(&mut env.ctx, vault(&bond, &mint_y())).await < Y / 100);
 
-    send(
-        &mut env.ctx,
-        &[add_ix(&keeper.pubkey(), bond, pos.pubkey(), X / 2, Y / 2, active)],
-        &keeper,
-        &[],
-    )
-    .await
-    .unwrap();
-    let vx = balance(&mut env.ctx, vault(&bond, &MINT_X)).await;
-    let vy = balance(&mut env.ctx, vault(&bond, &mint_y())).await;
-    assert!(vx < X || vy < Y, "liquidity left the vault into the position");
+    // seal: the shape is fixed
+    err_has(send(&mut env.ctx, &[seal_ix(&stranger.pubkey(), bond)], &stranger, &[]).await, HAS_ONE);
+    send(&mut env.ctx, &[seal_ix(&dev.pubkey(), bond)], &dev, &[]).await.unwrap();
+    assert!(bond_state(&mut env.ctx, bond).await.sealed);
+    err_has(send(&mut env.ctx, &[seal_ix(&dev.pubkey(), bond)], &dev, &[]).await, SEALED);
+    let p2 = Keypair::new();
+    err_has(send(&mut env.ctx, &[open_ix(&dev.pubkey(), bond, p2.pubkey(), a - 30, 30)], &dev, &[&p2]).await, SEALED);
+    err_has(send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, p.pubkey(), 0, 1, a, a - 30, a - 1)], &dev, &[]).await, SEALED);
 
-    // keeper cannot pull liquidity into its own wallet
-    let kx = ata(&keeper.pubkey(), &MINT_X);
-    let ky = ata(&keeper.pubkey(), &mint_y());
-    send(
-        &mut env.ctx,
-        &[
-            spl_associated_token_account::instruction::create_associated_token_account(
-                &keeper.pubkey(), &keeper.pubkey(), &MINT_X, &spl_token::id()),
-            spl_associated_token_account::instruction::create_associated_token_account(
-                &keeper.pubkey(), &keeper.pubkey(), &mint_y(), &spl_token::id()),
-        ],
-        &keeper,
-        &[],
-    )
-    .await
-    .unwrap();
-    let r = send(
-        &mut env.ctx,
-        &[remove_ix_to(&keeper.pubkey(), bond, pos.pubkey(), kx, ky, active - 5, active + 5)],
-        &keeper,
-        &[],
-    )
-    .await;
-    err_has(r, HAS_ONE);
+    // locked: nothing comes out, not even for the dev
+    err_has(send(&mut env.ctx, &[remove_ix(&dev.pubkey(), bond, p.pubkey(), a - 30, a + 30)], &dev, &[]).await, STILL_LOCKED);
+    err_has(send(&mut env.ctx, &[withdraw_ix(&dev.pubkey(), (env.dev_x, env.dev_y), bond, 1, 1)], &dev, &[]).await, STILL_LOCKED);
+    assert!(send(&mut env.ctx, &[close_ix(&dev.pubkey(), bond, p.pubkey())], &dev, &[]).await.is_err());
 
-    // keeper cannot route fees to itself either
-    let r = send(
-        &mut env.ctx,
-        &[claim_ix(&keeper.pubkey(), bond, pos.pubkey(), kx, ky)],
-        &keeper,
-        &[],
-    )
-    .await;
-    assert!(r.is_err(), "fees can only go to the dev");
-    // but can claim them for the dev
-    send(
-        &mut env.ctx,
-        &[claim_ix(&keeper.pubkey(), bond, pos.pubkey(), env.dev_x, env.dev_y)],
-        &keeper,
-        &[],
-    )
-    .await
-    .unwrap();
-
-    // reshape: everything back into the vault
-    send(
-        &mut env.ctx,
-        &[remove_ix_to(
-            &keeper.pubkey(),
-            bond,
-            pos.pubkey(),
-            vault(&bond, &MINT_X),
-            vault(&bond, &mint_y()),
-            active - 5,
-            active + 5,
-        )],
-        &keeper,
-        &[],
-    )
-    .await
-    .unwrap();
-    let back_x = balance(&mut env.ctx, vault(&bond, &MINT_X)).await;
-    let back_y = balance(&mut env.ctx, vault(&bond, &mint_y())).await;
-    // The active bin trades its mix while liquidity sits in it, so the split
-    // between coin and SOL can shift; what must hold is the value. Price in
-    // raw units is (1 + bin_step)^active = 1.025^active lamports per coin unit.
-    let px = 1.025f64.powi(active);
-    let before = Y as f64 + X as f64 * px;
-    let after = back_y as f64 + back_x as f64 * px;
-    assert!(
-        (after - before).abs() / before < 0.01,
-        "value back in vault: {back_x} x + {back_y} y ({after} vs {before})"
-    );
-
-    send(&mut env.ctx, &[close_ix(&keeper.pubkey(), bond, pos.pubkey())], &keeper, &[])
-        .await
-        .unwrap();
-    assert!(env.ctx.banks_client.get_account(pos.pubkey()).await.unwrap().is_none());
-
-    // nobody withdraws before unlock: not the keeper, not the dev
-    let dxy = (env.dev_x, env.dev_y);
-    let r = send(&mut env.ctx, &[withdraw_ix(&keeper.pubkey(), dxy, bond, 1, 0)], &keeper, &[]).await;
-    err_has(r, HAS_ONE);
-    let r = send(&mut env.ctx, &[withdraw_ix(&dev.pubkey(), dxy, bond, 1, 0)], &dev, &[]).await;
-    err_has(r, STILL_LOCKED);
+    // trading earns fees; anyone can claim them, and they only go to the dev
+    // (the pool snapshot's SOL reserve holds less than its bins say; top it up so swaps can pay out)
+    send(&mut env.ctx, &[spl_token::instruction::transfer(&spl_token::id(), &env.dev_y, &RESERVE_Y, &dev.pubkey(), &[], 10 * LAMPORTS_PER_SOL).unwrap()], &dev, &[]).await.unwrap();
+    // a buy that runs through the active bin into the bond's coin bins above it
+    send(&mut env.ctx, &[dlmm_swap(&dev.pubkey(), env.dev_y, env.dev_x, 3 * LAMPORTS_PER_SOL)], &dev, &[]).await.unwrap();
+    assert!(active_id(&mut env.ctx).await > a, "price moved into the bond's range");
+    let sx = ata(&stranger.pubkey(), &MINT_X);
+    let sy = ata(&stranger.pubkey(), &mint_y());
+    send(&mut env.ctx, &[
+        spl_associated_token_account::instruction::create_associated_token_account(&stranger.pubkey(), &stranger.pubkey(), &MINT_X, &spl_token::id()),
+        spl_associated_token_account::instruction::create_associated_token_account(&stranger.pubkey(), &stranger.pubkey(), &mint_y(), &spl_token::id()),
+    ], &stranger, &[]).await.unwrap();
+    err_has(send(&mut env.ctx, &[claim_ix(bond, p.pubkey(), sx, sy, a - 30, a + 30)], &stranger, &[]).await, TOKEN_OWNER);
+    let fy = balance(&mut env.ctx, env.dev_y).await;
+    send(&mut env.ctx, &[claim_ix(bond, p.pubkey(), env.dev_x, env.dev_y, a - 30, a + 30)], &stranger, &[]).await.unwrap();
+    assert!(balance(&mut env.ctx, env.dev_y).await > fy, "fees reached the dev");
 
     // one second before unlock: still locked
-    let s = bond_state(&mut env.ctx, bond).await;
-    set_time(&mut env.ctx, s.unlock_at - 1).await;
-    let r = send(&mut env.ctx, &[withdraw_ix(&dev.pubkey(), dxy, bond, 1, 0)], &dev, &[]).await;
-    err_has(r, STILL_LOCKED);
+    let unlock = bond_state(&mut env.ctx, bond).await.unlock_at;
+    set_time(&mut env.ctx, unlock - 1).await;
+    err_has(send(&mut env.ctx, &[remove_ix(&dev.pubkey(), bond, p.pubkey(), a - 30, a + 30)], &dev, &[]).await, STILL_LOCKED);
 
-    // at unlock: the dev takes it all back
-    set_time(&mut env.ctx, s.unlock_at).await;
-    let before_x = balance(&mut env.ctx, env.dev_x).await;
-    send(
-        &mut env.ctx,
-        &[withdraw_ix(&dev.pubkey(), dxy, bond, back_x, back_y)],
-        &dev,
-        &[],
-    )
-    .await
-    .unwrap();
-    assert_eq!(balance(&mut env.ctx, env.dev_x).await, before_x + back_x);
+    // unlock: only the dev takes it back
+    set_time(&mut env.ctx, unlock).await;
+    err_has(send(&mut env.ctx, &[remove_ix(&stranger.pubkey(), bond, p.pubkey(), a - 30, a + 30)], &stranger, &[]).await, HAS_ONE);
+    send(&mut env.ctx, &[remove_ix(&dev.pubkey(), bond, p.pubkey(), a - 30, a + 30)], &dev, &[]).await.unwrap();
+    send(&mut env.ctx, &[claim_ix(bond, p.pubkey(), env.dev_x, env.dev_y, a - 30, a + 30)], &dev, &[]).await.unwrap();
+    send(&mut env.ctx, &[close_ix(&dev.pubkey(), bond, p.pubkey())], &dev, &[]).await.unwrap();
+    let (vx, vy) = (balance(&mut env.ctx, vault(&bond, &MINT_X)).await, balance(&mut env.ctx, vault(&bond, &mint_y())).await);
+    err_has(send(&mut env.ctx, &[withdraw_ix(&stranger.pubkey(), (sx, sy), bond, vx, vy)], &stranger, &[]).await, HAS_ONE);
+    send(&mut env.ctx, &[withdraw_ix(&dev.pubkey(), (env.dev_x, env.dev_y), bond, vx, vy)], &dev, &[]).await.unwrap();
     assert_eq!(balance(&mut env.ctx, vault(&bond, &MINT_X)).await, 0);
     assert_eq!(balance(&mut env.ctx, vault(&bond, &mint_y())).await, 0);
+    let (dx1, dy1) = (balance(&mut env.ctx, env.dev_x).await, balance(&mut env.ctx, env.dev_y).await);
+    println!("dev before {dx0} x / {dy0} y, after {dx1} x / {dy1} y (the test swap and reserve top-up moved some)");
+    let _ = (dx1, dy1, dx0, dy0);
 }
 
 #[tokio::test]
 async fn lock_rules() {
     let mut env = setup().await;
     let dev = env.dev.insecure_clone();
-    let keeper = env.keeper.insecure_clone();
-
-    // the dev picks any length from 1 to 3650 days; 0 and 3651 are refused
-    let ix = create_ix(&env, 7, 0, X, Y);
-    err_has(send(&mut env.ctx, &[ix], &dev, &[]).await, BAD_LOCK_DAYS);
-    let ix = create_ix(&env, 8, 3651, X, Y);
-    err_has(send(&mut env.ctx, &[ix], &dev, &[]).await, BAD_LOCK_DAYS);
-    for (id, days) in [(9u64, 1u16), (10, 45), (11, 3650)] {
-        let ix = create_ix(&env, id, days, 1_000, 1_000);
+    let stranger = env.keeper.insecure_clone();
+    for (id, days) in [(10u64, 0u16), (11, 3651)] {
+        let ix = create_ix(&env, id, days, 1, 1);
+        err_has(send(&mut env.ctx, &[ix], &dev, &[]).await, BAD_LOCK_DAYS);
+    }
+    for (id, days) in [(12u64, 1u16), (13, 45), (14, 3650)] {
+        let ix = create_ix(&env, id, days, 1, 1);
         send(&mut env.ctx, &[ix], &dev, &[]).await.unwrap();
         let s = bond_state(&mut env.ctx, bond_pda(&dev.pubkey(), id)).await;
-        assert_eq!(s.lock_days, days);
         assert_eq!(s.unlock_at - s.created_at, days as i64 * DAY);
     }
-
-    let ix = create_ix(&env, 2, 90, X, Y);
-    send(&mut env.ctx, &[ix], &dev, &[]).await.unwrap();
-    let bond = bond_pda(&dev.pubkey(), 2);
-
-    // can't shorten: 30 days from now is earlier than the current unlock
-    err_has(
-        send(&mut env.ctx, &[extend_ix(&dev.pubkey(), bond, 30)], &dev, &[]).await,
-        CANNOT_SHORTEN,
-    );
-    // keeper can't touch the lock at all
-    err_has(
-        send(&mut env.ctx, &[extend_ix(&keeper.pubkey(), bond, 365)], &keeper, &[]).await,
-        HAS_ONE,
-    );
-    // nor past the limit
-    err_has(
-        send(&mut env.ctx, &[extend_ix(&dev.pubkey(), bond, 3651)], &dev, &[]).await,
-        BAD_LOCK_DAYS,
-    );
-    // dev can make it longer, by any number of days
-    let before = bond_state(&mut env.ctx, bond).await.unlock_at;
-    send(&mut env.ctx, &[extend_ix(&dev.pubkey(), bond, 200)], &dev, &[]).await.unwrap();
-    let s = bond_state(&mut env.ctx, bond).await;
-    assert!(s.unlock_at > before + 100 * DAY);
-    assert_eq!(s.lock_days, 200, "lock_days reads as the full span");
-
-    // a stranger can't reshape
-    let stranger = Keypair::new();
-    let ix = solana_sdk::system_instruction::transfer(&dev.pubkey(), &stranger.pubkey(), LAMPORTS_PER_SOL);
-    send(&mut env.ctx, &[ix], &dev, &[]).await.unwrap();
-    let pos = Keypair::new();
-    let active = active_id(&mut env.ctx).await;
-    err_has(
-        send(
-            &mut env.ctx,
-            &[open_ix(&stranger.pubkey(), bond, pos.pubkey(), active - 45, 70)],
-            &stranger,
-            &[&pos],
-        )
-        .await,
-        NOT_OPERATOR,
-    );
+    let b = bond_pda(&dev.pubkey(), 13);
+    err_has(send(&mut env.ctx, &[extend_ix(&dev.pubkey(), b, 30)], &dev, &[]).await, CANNOT_SHORTEN);
+    err_has(send(&mut env.ctx, &[extend_ix(&dev.pubkey(), b, 3651)], &dev, &[]).await, BAD_LOCK_DAYS);
+    err_has(send(&mut env.ctx, &[extend_ix(&stranger.pubkey(), b, 200)], &stranger, &[]).await, HAS_ONE);
+    send(&mut env.ctx, &[extend_ix(&dev.pubkey(), b, 200)], &dev, &[]).await.unwrap();
+    let s = bond_state(&mut env.ctx, b).await;
+    assert!(s.unlock_at >= s.created_at + 200 * DAY);
+    assert_eq!(s.lock_days, 200);
+    // the same id can't be made twice
+    let ix = create_ix(&env, 13, 45, 1, 1);
+    assert!(send(&mut env.ctx, &[ix], &dev, &[]).await.is_err());
 }
 
+/// Audit C-01 (first review): a position someone else owns can't receive vault
+/// tokens, even with the bond set as its DLMM operator. Audit M-01 / M-1: coins
+/// with a live mint authority, or Token-2022 extensions like a transfer fee, are refused.
 #[tokio::test]
-async fn price_fence_blocks_adds_after_a_fast_move() {
-    let mut env = setup().await;
-    let dev = env.dev.insecure_clone();
-    let keeper = env.keeper.insecure_clone();
-    let ix = create_ix(&env, 3, 30, X, Y);
-    send(&mut env.ctx, &[ix], &dev, &[]).await.unwrap();
-    let bond = bond_pda(&dev.pubkey(), 3);
-    let active = active_id(&mut env.ctx).await;
-    let pos = Keypair::new();
-    send(
-        &mut env.ctx,
-        &[open_ix(&keeper.pubkey(), bond, pos.pubkey(), active - 45, 70)],
-        &keeper,
-        &[&pos],
-    )
-    .await
-    .unwrap();
-
-    // pretend the anchor moved to 20 bins (50% at this pool's 2.5% bins) below
-    // the current price a moment ago: a fresh pump. Adding must be refused.
-    let mut acct = env.ctx.banks_client.get_account(bond).await.unwrap().unwrap();
-    let mut s = bond_state(&mut env.ctx, bond).await;
-    let t = now(&mut env.ctx).await;
-    s.anchor_bin = active - 20;
-    s.ref_bin = active - 20;
-    s.anchor_at = t;
-    s.moved_at = t;
-    let mut data = Vec::new();
-    anchor_lang::AccountSerialize::try_serialize(&s, &mut data).unwrap();
-    acct.data[..data.len()].copy_from_slice(&data);
-    env.ctx.set_account(&bond, &acct.clone().into());
-    let both = |k: &Keypair, x, y| add_ix(&k.pubkey(), bond, pos.pubkey(), x, y, active);
-
-    err_has(send(&mut env.ctx, &[both(&keeper, X / 2, Y / 2)], &keeper, &[]).await, PRICE_MOVED);
-
-    // two hours idle bank only one hour of speed: the anchor moves 8 bins, not 16
-    set_time(&mut env.ctx, t + 2 * 3600).await;
-    send(&mut env.ctx, &[poke_ix(&keeper.pubkey(), bond)], &keeper, &[]).await.unwrap();
-    assert_eq!(bond_state(&mut env.ctx, bond).await.anchor_bin, active - 12);
-    // still 12 bins off, outside the 6-bin band
-    set_time(&mut env.ctx, t + 2 * 3600 + 300).await;
-    err_has(send(&mut env.ctx, &[both(&keeper, X / 2, Y / 2)], &keeper, &[]).await, PRICE_MOVED);
-
-    // another hour: 8 more bins, 4 off. Right after the move, adds are still
-    // checked against the older anchor (12 off)
-    set_time(&mut env.ctx, t + 3 * 3600 + 300).await;
-    send(&mut env.ctx, &[poke_ix(&keeper.pubkey(), bond)], &keeper, &[]).await.unwrap();
-    assert_eq!(bond_state(&mut env.ctx, bond).await.anchor_bin, active - 4);
-    err_has(send(&mut env.ctx, &[both(&keeper, 0, Y / 2)], &keeper, &[]).await, PRICE_MOVED);
-
-    // five minutes on, the price is inside the band. It sits above the
-    // reference, so the vault may sell coin but not buy it
-    set_time(&mut env.ctx, t + 3 * 3600 + 600).await;
-    err_has(send(&mut env.ctx, &[both(&keeper, X / 2, Y / 2)], &keeper, &[]).await, WRONG_SIDE);
-    err_has(send(&mut env.ctx, &[both(&keeper, 0, Y / 2)], &keeper, &[]).await, WRONG_SIDE);
-    send(&mut env.ctx, &[both(&keeper, X / 2, 0)], &keeper, &[]).await.unwrap();
-    // a stranger can't poke
-    let stranger = Keypair::new();
-    err_has(send(&mut env.ctx, &[poke_ix(&stranger.pubkey(), bond)], &keeper, &[&stranger]).await, NOT_OPERATOR);
-}
-
-/// Audit C-01: a position someone else owns can't receive vault tokens, even
-/// with the bond set as its DLMM operator. Audit M-01: coins whose mint
-/// authority is still live are refused.
-#[tokio::test]
-async fn refuses_foreign_positions_and_live_mints() {
+async fn refuses_foreign_positions_and_risky_coins() {
     let mut env = setup().await;
     let dev = env.dev.insecure_clone();
     let ix = create_ix(&env, 4, 3650, X, Y);
     send(&mut env.ctx, &[ix], &dev, &[]).await.unwrap();
     let bond = bond_pda(&dev.pubkey(), 4);
-    let active = active_id(&mut env.ctx).await;
+    let a = active_id(&mut env.ctx).await;
     let p = Keypair::new();
     let init = Instruction {
         program_id: dlmm::ID,
@@ -787,7 +622,7 @@ async fn refuses_foreign_positions_and_live_mints() {
             system_program: solana_sdk::system_program::id(), rent: solana_sdk::sysvar::rent::id(),
             event_authority: event_authority(), program: dlmm::ID,
         }.to_account_metas(None),
-        data: dlmm::client::args::InitializePosition { lower_bin_id: active - 35, width: 70 }.data(),
+        data: dlmm::client::args::InitializePosition { lower_bin_id: a - 35, width: 70 }.data(),
     };
     let op = Instruction {
         program_id: dlmm::ID,
@@ -797,16 +632,8 @@ async fn refuses_foreign_positions_and_live_mints() {
         data: dlmm::client::args::UpdatePositionOperator { operator: bond }.data(),
     };
     send(&mut env.ctx, &[init, op], &dev, &[&p]).await.unwrap();
-    // the exact attack from the audit: add the vault into the dev's own position
-    err_has(
-        send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, p.pubkey(), X, Y, active)], &dev, &[]).await,
-        NOT_BOND_POSITION,
-    );
-    // and the bond's own pair account is not a position either
-    err_has(
-        send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, LB_PAIR, X, Y, active)], &dev, &[]).await,
-        NOT_BOND_POSITION,
-    );
+    err_has(send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, p.pubkey(), 0, Y, a, a - 30, a - 1)], &dev, &[]).await, NOT_BOND_POSITION);
+    err_has(send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, LB_PAIR, 0, Y, a, a - 30, a - 1)], &dev, &[]).await, NOT_BOND_POSITION);
     assert_eq!(balance(&mut env.ctx, vault(&bond, &MINT_X)).await, X);
     assert_eq!(balance(&mut env.ctx, vault(&bond, &mint_y())).await, Y);
 
@@ -820,65 +647,165 @@ async fn refuses_foreign_positions_and_live_mints() {
         spl_associated_token_account::instruction::create_associated_token_account(&dev.pubkey(), &dev.pubkey(), &m.pubkey(), &spl_token::id()),
         spl_token::instruction::mint_to(&spl_token::id(), &m.pubkey(), &dm, &dev.pubkey(), &[], 1_000).unwrap(),
     ], &dev, &[&m]).await.unwrap();
-    let bond5 = bond_pda(&dev.pubkey(), 5);
+    let b5 = bond_pda(&dev.pubkey(), 5);
     let mut ix = create_ix(&env, 5, 30, 10, 0);
-    for a in ix.accounts.iter_mut() {
-        if a.pubkey == MINT_X { a.pubkey = m.pubkey(); }
-        if a.pubkey == vault(&bond5, &MINT_X) { a.pubkey = vault(&bond5, &m.pubkey()); }
-        if a.pubkey == env.dev_x { a.pubkey = dm; }
+    for am in ix.accounts.iter_mut() {
+        if am.pubkey == MINT_X { am.pubkey = m.pubkey(); }
+        if am.pubkey == vault(&b5, &MINT_X) { am.pubkey = vault(&b5, &m.pubkey()); }
+        if am.pubkey == env.dev_x { am.pubkey = dm; }
     }
     err_has(send(&mut env.ctx, &[ix], &dev, &[]).await, LIVE_MINT_AUTHORITY);
+
+    // Token-2022 coins with no authorities but an extension outside the allow-list
+    use anchor_spl::token_2022::spl_token_2022 as t22;
+    use t22::extension::ExtensionType as E;
+    for (n, kind) in [(6u64, E::InterestBearingConfig), (7, E::TransferFeeConfig), (9, E::MintCloseAuthority)] {
+        let t = Keypair::new();
+        let size = E::try_calculate_account_len::<t22::state::Mint>(&[kind]).unwrap();
+        let rent = env.ctx.banks_client.get_rent().await.unwrap().minimum_balance(size);
+        let dt = spl_associated_token_account::get_associated_token_address_with_program_id(&dev.pubkey(), &t.pubkey(), &t22::id());
+        let ext = match kind {
+            E::InterestBearingConfig => t22::extension::interest_bearing_mint::instruction::initialize(&t22::id(), &t.pubkey(), Some(dev.pubkey()), 0).unwrap(),
+            E::MintCloseAuthority => t22::instruction::initialize_mint_close_authority(&t22::id(), &t.pubkey(), Some(&dev.pubkey())).unwrap(),
+            _ => t22::extension::transfer_fee::instruction::initialize_transfer_fee_config(&t22::id(), &t.pubkey(), Some(&dev.pubkey()), Some(&dev.pubkey()), 0, 0).unwrap(),
+        };
+        send(&mut env.ctx, &[
+            system_instruction::create_account(&dev.pubkey(), &t.pubkey(), rent, size as u64, &t22::id()),
+            ext,
+            t22::instruction::initialize_mint2(&t22::id(), &t.pubkey(), &dev.pubkey(), None, 6).unwrap(),
+            spl_associated_token_account::instruction::create_associated_token_account(&dev.pubkey(), &dev.pubkey(), &t.pubkey(), &t22::id()),
+            t22::instruction::mint_to(&t22::id(), &t.pubkey(), &dt, &dev.pubkey(), &[], 1_000).unwrap(),
+            t22::instruction::set_authority(&t22::id(), &t.pubkey(), None, t22::instruction::AuthorityType::MintTokens, &dev.pubkey(), &[]).unwrap(),
+        ], &dev, &[&t]).await.unwrap();
+        let bn = bond_pda(&dev.pubkey(), n);
+        let mut ix = create_ix(&env, n, 30, 10, 0);
+        for (i, am) in ix.accounts.iter_mut().enumerate() {
+            if am.pubkey == MINT_X { am.pubkey = t.pubkey(); }
+            if am.pubkey == vault(&bn, &MINT_X) { am.pubkey = vault(&bn, &t.pubkey()); }
+            if am.pubkey == env.dev_x { am.pubkey = dt; }
+            if i == 9 { am.pubkey = t22::id(); } // token_x_program
+        }
+        let r = send(&mut env.ctx, &[ix], &dev, &[]).await;
+        match kind {
+            E::InterestBearingConfig | E::MintCloseAuthority => err_has(r, RISKY_MINT),
+            // a transfer-fee coin can't even get a vault account made, so it fails before the check
+            _ => assert!(r.is_err()),
+        }
+    }
+}
+
+/// The full shape (both sides) can be placed and sealed in a few transactions.
+#[tokio::test]
+async fn two_positions_then_seal() {
+    let mut env = setup().await;
+    let dev = env.dev.insecure_clone();
+    let ix = create_ix(&env, 7, 90, X, Y);
+    send(&mut env.ctx, &[ix], &dev, &[]).await.unwrap();
+    let bond = bond_pda(&dev.pubkey(), 7);
+    let (_pb, _pa, _a) = place_and_seal(&mut env, bond).await;
+    assert!(bond_state(&mut env.ctx, bond).await.sealed);
+    assert!(balance(&mut env.ctx, vault(&bond, &MINT_X)).await < X / 100);
+    assert!(balance(&mut env.ctx, vault(&bond, &mint_y())).await < Y / 100);
+}
+
+/// Audit 3 H-1: the dev pumps the price and places the vault's SOL under the pumped price in the
+/// same breath. Refused: the price is far from where Meteora's current swap run began. After the
+/// placement window, nothing can be placed at all.
+#[tokio::test]
+async fn no_placing_after_a_pump_or_after_the_window() {
+    let mut env = setup().await;
+    let dev = env.dev.insecure_clone();
+    let ix = create_ix(&env, 8, 30, X, Y);
+    send(&mut env.ctx, &[ix], &dev, &[]).await.unwrap();
+    let bond = bond_pda(&dev.pubkey(), 8);
+    let a0 = active_id(&mut env.ctx).await;
+    let p = Keypair::new();
+    send(&mut env.ctx, &[open_ix(&dev.pubkey(), bond, p.pubkey(), a0 - 20, 69)], &dev, &[&p]).await.unwrap();
+    // pump: buy the coin with SOL from the dev's own wallet
+    send(&mut env.ctx, &[dlmm_swap(&dev.pubkey(), env.dev_y, env.dev_x, 3 * LAMPORTS_PER_SOL)], &dev, &[]).await.unwrap();
+    let a1 = active_id(&mut env.ctx).await;
+    assert!(a1 > a0 + 1, "the pump moved the price ({a0} -> {a1})");
+    err_has(send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, p.pubkey(), 0, Y, a1, a1 - 20, a1 - 1)], &dev, &[]).await, PRICE_MOVED);
+    // the same pump and add in one transaction: refused too
+    let p2 = Keypair::new();
+    let r = send(&mut env.ctx, &[
+        open_ix(&dev.pubkey(), bond, p2.pubkey(), a1 - 10, 40),
+        dlmm_swap(&dev.pubkey(), env.dev_y, env.dev_x, LAMPORTS_PER_SOL),
+        add_ix(&dev.pubkey(), bond, p2.pubkey(), 0, Y, a1, a1 - 10, a1 - 1),
+    ], &dev, &[&p2]).await;
+    assert!(r.is_err());
+    assert_eq!(balance(&mut env.ctx, vault(&bond, &mint_y())).await, Y, "the vault's SOL never left");
+    // after the window, no more placing, even with a calm price
+    let s = bond_state(&mut env.ctx, bond).await;
+    set_time(&mut env.ctx, s.created_at + morph_bond::PLACE_WINDOW_SECS).await;
+    let p3 = Keypair::new();
+    err_has(send(&mut env.ctx, &[open_ix(&dev.pubkey(), bond, p3.pubkey(), a0 - 20, 20)], &dev, &[&p3]).await, SEALED);
+    err_has(send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, p.pubkey(), 0, Y, a1, a1 - 20, a1 - 1)], &dev, &[]).await, SEALED);
 }
 
 #[test]
-fn anchor_math() {
-    use morph_bond::{next_anchor, within_band};
-    // bin step 100 (1%): band 15 bins, speed 20 bins/hour
-    assert!(within_band(0, 15, 100));
-    assert!(!within_band(0, 16, 100));
-    assert_eq!(next_anchor(0, 0, 100, 100, 0), (0, 0));
-    assert_eq!(next_anchor(0, 0, 100, 100, 1800), (10, 1800));
-    assert_eq!(next_anchor(0, 0, 100, 100, 3600), (20, 3600));
-    assert_eq!(next_anchor(0, 0, -100, 100, 3600), (-20, 3600));
-    assert_eq!(next_anchor(0, 0, 5, 100, 3600), (5, 3600));
-    // a day idle still banks only an hour
-    assert_eq!(next_anchor(0, 0, 1000, 100, 86_400), (20, 86_400));
-    // too little time for one bin: the clock is not reset, so it can't freeze
-    assert_eq!(next_anchor(0, 0, 50, 250, 300), (0, 0));
-    assert_eq!(next_anchor(0, 0, 50, 250, 600), (1, 450));
-    // a big bin step never yields a zero-width band
-    assert!(within_band(0, 1, 10_000));
+fn price_rule() {
+    use morph_bond::check_price;
+    // bin step 100 (1%): band 3 bins; bin step 250: 1 bin
+    assert!(check_price(10, 10, 100).is_ok());
+    assert!(check_price(13, 10, 100).is_ok());
+    assert!(check_price(14, 10, 100).is_err());
+    assert!(check_price(6, 10, 100).is_err());
+    assert!(check_price(11, 10, 250).is_ok());
+    assert!(check_price(12, 10, 250).is_err());
+    assert!(check_price(1, 0, 10_000).is_ok());
+}
+
+#[test]
+fn side_rule() {
+    use morph_bond::check_side;
+    let p = |x, y, lo, hi| params(x, y, 0, lo, hi);
+    assert!(check_side(&p(0, 5, -30, -1), 0).is_ok());
+    assert!(check_side(&p(5, 0, 1, 30), 0).is_ok());
+    assert!(check_side(&p(0, 5, -30, 0), 0).is_err());
+    assert!(check_side(&p(5, 0, 0, 30), 0).is_err());
+    assert!(check_side(&p(5, 5, -30, 30), 0).is_err());
+    assert!(check_side(&p(5, 5, 1, 30), 0).is_err());
+    assert!(check_side(&p(0, 0, 1, 30), 0).is_err());
+    assert!(check_side(&p(0, 5, -1, -30), 0).is_err());
 }
 
 /// Reference bytes for the JS client (netlify/lib/bond.mjs): prints one line per instruction.
 #[test]
 fn encoding_vectors() {
-    let k = Pubkey::new_from_array([7u8; 32]);
     let v = vec![
-        ("create_bond", morph_bond::instruction::CreateBond { id: 3, lock_days: 45, keeper: k, amount_x: 1_000_000, amount_y: 2_000_000_000 }.data()),
-        ("top_up", morph_bond::instruction::TopUp { amount_x: 5, amount_y: 6 }.data()),
+        ("create_bond", morph_bond::instruction::CreateBond { id: 3, lock_days: 45, amount_x: 1_000_000, amount_y: 2_000_000_000 }.data()),
         ("extend_lock", morph_bond::instruction::ExtendLock { lock_days: 365 }.data()),
+        ("seal", morph_bond::instruction::Seal {}.data()),
         ("open_position", morph_bond::instruction::OpenPosition { lower_bin_id: -30, width: 70 }.data()),
-        ("add_liquidity", morph_bond::instruction::AddLiquidity { params: dlmm::types::LiquidityParameterByStrategy {
-            amount_x: 11, amount_y: 22, active_id: -15, max_active_bin_slippage: 3,
-            strategy_parameters: dlmm::types::StrategyParameters { min_bin_id: -30, max_bin_id: 39, strategy_type: dlmm::types::StrategyType::SpotImBalanced, parameteres: [0u8; 64] } } }.data()),
+        ("add_liquidity", morph_bond::instruction::AddLiquidity { params: params(0, 22, -15, -30, -16) }.data()),
         ("remove_liquidity", morph_bond::instruction::RemoveLiquidity { from_bin_id: -30, to_bin_id: 39, bps_to_remove: 10_000 }.data()),
         ("claim_fees", morph_bond::instruction::ClaimFees { min_bin_id: -30, max_bin_id: 39 }.data()),
         ("close_position", morph_bond::instruction::ClosePosition {}.data()),
-        ("poke_anchor", morph_bond::instruction::PokeAnchor {}.data()),
         ("withdraw", morph_bond::instruction::Withdraw { amount_x: 7, amount_y: 8 }.data()),
     ];
     let bond = morph_bond::Bond {
-        dev: Pubkey::new_from_array([1u8; 32]), keeper: Pubkey::new_from_array([2u8; 32]), lb_pair: Pubkey::new_from_array([3u8; 32]),
+        dev: Pubkey::new_from_array([1u8; 32]), lb_pair: Pubkey::new_from_array([3u8; 32]),
         mint_x: Pubkey::new_from_array([4u8; 32]), mint_y: Pubkey::new_from_array([5u8; 32]),
         vault_x: Pubkey::new_from_array([6u8; 32]), vault_y: Pubkey::new_from_array([8u8; 32]),
-        id: 9, lock_days: 45, created_at: 1_765_800_000, unlock_at: 1_769_688_000, anchor_bin: -17, anchor_at: 1_765_801_234,
-        deposited_x: 123, deposited_y: 456, bump: 254, ref_bin: -16, moved_at: 1_765_801_500, _reserved: [0u8; 52],
+        id: 9, lock_days: 45, created_at: 1_765_800_000, unlock_at: 1_769_688_000, sealed: true,
+        deposited_x: 123, deposited_y: 456, bump: 254, _reserved: [0u8; 64],
     };
     let mut acct = Vec::new();
     anchor_lang::AccountSerialize::try_serialize(&bond, &mut acct).unwrap();
+    assert_eq!(acct.len(), 8 + <morph_bond::Bond as anchor_lang::Space>::INIT_SPACE);
     println!("ACCT {}", acct.iter().map(|b| format!("{b:02x}")).collect::<String>());
     for (n, d) in v {
         println!("VEC {n} {}", d.iter().map(|b| format!("{b:02x}")).collect::<String>());
     }
+    // signer/writable flags of each instruction's accounts, in order, for the JS client test
+    let z = Pubkey::new_from_array([9u8; 32]);
+    let flags = |m: Vec<anchor_lang::prelude::AccountMeta>| m.iter().map(|a| format!("{}{}", if a.is_signer { "s" } else { "-" }, if a.is_writable { "w" } else { "-" })).collect::<Vec<_>>().join(",");
+    println!("KEYS create_bond {}", flags(morph_bond::accounts::CreateBond { dev: z, lb_pair: z, bond: z, mint_x: z, mint_y: z, vault_x: z, vault_y: z, dev_x: z, dev_y: z, token_x_program: z, token_y_program: z, system_program: z }.to_account_metas(None)));
+    println!("KEYS dev_only {}", flags(morph_bond::accounts::DevOnly { dev: z, bond: z }.to_account_metas(None)));
+    println!("KEYS open_position {}", flags(morph_bond::accounts::OpenPosition { dev: z, bond: z, position: z, lb_pair: z, dlmm_program: z, event_authority: z, system_program: z, rent: z }.to_account_metas(None)));
+    println!("KEYS liquidity {}", flags(morph_bond::accounts::Liquidity { dev: z, bond: z, position: z, lb_pair: z, bin_array_bitmap_extension: None, vault_x: z, vault_y: z, reserve_x: z, reserve_y: z, mint_x: z, mint_y: z, token_x_program: z, token_y_program: z, memo_program: z, event_authority: z, dlmm_program: z }.to_account_metas(None)));
+    println!("KEYS claim_fees {}", flags(morph_bond::accounts::ClaimFees { bond: z, position: z, lb_pair: z, reserve_x: z, reserve_y: z, dev_x: z, dev_y: z, mint_x: z, mint_y: z, token_x_program: z, token_y_program: z, memo_program: z, event_authority: z, dlmm_program: z }.to_account_metas(None)));
+    println!("KEYS close_position {}", flags(morph_bond::accounts::ClosePosition { dev: z, bond: z, position: z, event_authority: z, dlmm_program: z }.to_account_metas(None)));
+    println!("KEYS withdraw {}", flags(morph_bond::accounts::Withdraw { dev: z, bond: z, mint_x: z, mint_y: z, vault_x: z, vault_y: z, dev_x: z, dev_y: z, token_x_program: z, token_y_program: z }.to_account_metas(None)));
 }
