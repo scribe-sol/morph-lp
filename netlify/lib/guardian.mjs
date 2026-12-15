@@ -6,8 +6,8 @@
 // So the guardian can protect a position in a dump, and can never take the funds.
 
 // The guardian's public key. Its private key is made on the guardian server at install and never leaves it.
-// Empty until the server is set up: the site then hides the guardian panel.
-export const GUARDIAN_PUBKEY = "";
+// The server is Morph's guardian droplet. If this is ever empty, the site hides the guardian panel.
+export const GUARDIAN_PUBKEY = "D7GP66tVcLhSwTAhwcGYfFeE3dgmkhwHhC8veSvXc4mf";
 
 // Byte offset of `operator` in a DLMM PositionV2 account (8-byte discriminator, then lb_pair, owner, liquidity_shares,
 // reward_infos, fee_infos, bin ids, timestamps, claimed amounts). Worked out from the program's IDL.
