@@ -2,7 +2,7 @@
 
 **Status: not audited. Not deployed to mainnet.** It goes to mainnet only after an outside audit passes.
 
-A dev locks liquidity in a Meteora DLMM pool for **30, 90 or 365 days**. The keeper can keep reshaping it the whole time. Nobody can take it out before the unlock date: not the keeper, not the dev.
+A dev locks liquidity in a Meteora DLMM pool for **as long as they choose: any whole number of days from 1 to 3,650** (10 years). The keeper can keep reshaping it the whole time. Nobody can take it out before the unlock date: not the keeper, not the dev.
 
 ## How it works
 
@@ -10,9 +10,9 @@ The coins, the SOL and the DLMM positions all belong to the bond account. That's
 
 | Instruction | Who can call it | What it can do |
 |---|---|---|
-| `create_bond` | dev | Lock coin + SOL for 30, 90 or 365 days |
+| `create_bond` | dev | Lock coin + SOL for 1 to 3,650 days, the dev's choice |
 | `top_up` | dev | Add more to the same bond |
-| `extend_lock` | dev | Move the unlock date later. It can never move earlier |
+| `extend_lock` | dev | Set the unlock to N days from now (up to 3,650). It can only move later, never earlier |
 | `set_keeper` | dev | Change who reshapes |
 | `open_position` | keeper or dev | Open a DLMM position owned by the bond, in the bond's pool only |
 | `add_liquidity` | keeper or dev | Move vault tokens into a bond-owned position |
@@ -48,7 +48,7 @@ cargo test -p morph-bond
 | Test | What it checks |
 |---|---|
 | `full_life_of_a_bond` | Lock, open, add, claim, remove, close. Keeper can't route liquidity or fees to itself. No withdraw before unlock, one second before, or by the keeper. The dev gets everything back at unlock |
-| `lock_rules` | Only 30/90/365 days. The lock can't be shortened. The keeper can't change the lock. Strangers can't reshape |
+| `lock_rules` | Any length from 1 to 3,650 days; 0 and 3,651 refused. The lock can't be shortened. The keeper can't change the lock. Strangers can't reshape |
 | `price_fence_blocks_adds_after_a_fast_move` | An add right after a 50% move is refused, and allowed once the anchor catches up |
 | `anchor_math` | Band and speed arithmetic |
 
