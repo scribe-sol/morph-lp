@@ -28,7 +28,16 @@ const saveState = (st) => { try { writeFileSync(STATE, JSON.stringify(st, null, 
 const COIN = "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe";
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const stamp = () => new Date().toLocaleString();
-const say = (m) => { const line = `${stamp()}  ${m}`; console.log(line); try { appendFileSync(LOG, line + "\n"); } catch {} };
+// Proof tape: every transaction this keeper sends, with the headline of what it was doing at the time
+// (the last un-indented log line), published in the signed report so /live can list each action and why.
+const TAPE = [];
+let lastWhy = "";
+const say = (m) => {
+  const line = `${stamp()}  ${m}`; console.log(line); try { appendFileSync(LOG, line + "\n"); } catch {}
+  const t = String(m);
+  if (t && !/^\s/.test(t) && !t.startsWith("(")) lastWhy = t.replace(/\s*https?:\/\/\S+/g, "").slice(0, 120);
+};
+const taped = (sig) => { TAPE.push({ at: Date.now(), sig, why: lastWhy }); if (TAPE.length > 30) TAPE.splice(0, TAPE.length - 30); return sig; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function loadKey() {
@@ -80,12 +89,12 @@ async function sendSigned(b64) {
     for (let i = 0; i < 40; i++) {
       await sleep(1500);
       const s = await api(`/api/status?sig=${x.sig}`).catch(() => ({ state: "pending" }));
-      if (s.state === "confirmed") return x.sig;
+      if (s.state === "confirmed") return taped(x.sig);
       if (s.state === "failed") throw new Error("failed on-chain: " + JSON.stringify(s.err));
     }
     throw new Error("not confirmed after 60s: " + x.sig);
   }
-  return x.sig;
+  return taped(x.sig);
 }
 
 async function main() {
@@ -223,12 +232,15 @@ async function main() {
   }
   async function publish() {
     try {
-      const text = JSON.stringify({ ...report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport(), instinct: instinctReport(), budget: budgetSol == null ? null : { limitSol: budgetSol, usedSol: Number(state.budgetUsed) || 0 } }),
+      const body = ({ ...report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport(), instinct: instinctReport(), budget: budgetSol == null ? null : { limitSol: budgetSol, usedSol: Number(state.budgetUsed) || 0 } }),
         armor: aOpt.enabled ? armorReport(state, state.truthCard || null) : undefined,
         ladder: bpOn() && state.bpMigrated ? ladderReport(state.ladder, state.ladderNow?.plan, state.ladderNow?.t) : undefined,
         launch: state.launchPhase ? launchReport(state.launchPhase, laOpt) : undefined,
         jit: state.jit || undefined,
-        regime: regimeReport(state.regime) || undefined });
+        regime: regimeReport(state.regime) || undefined, tape: TAPE.length ? TAPE.slice() : undefined });
+      // the server takes reports up to 60 KB: the tape is the first thing to go if a report runs long
+      let text = JSON.stringify(body);
+      if (text.length > 55_000 && body.tape) { delete body.tape; text = JSON.stringify(body); }
       const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(text), key.secretKey.slice(0, 32)));
       await api("/api/swarm", { report: text, sig }); lastReport = Date.now();
     } catch (e) { if (Date.now() - lastReport > 30 * 60_000) say(`(couldn't publish the swarm report: ${e.message})`); }
