@@ -1,4 +1,5 @@
 import { connectWallet, toast } from "./wallet";
+import { getRef } from "./ref";
 import { decode, encode, render, Genes } from "../src/core/genome.js";
 import { spot } from "../src/core/presets.js";
 import type { Candles } from "../src/core/market.js";
@@ -652,7 +653,7 @@ async function openLegs(owner: string, legs: any[], log: (h: string) => void): P
   let left = legs, tries = 0;
   for (;;) {
     const keys = newKeys(left.length);
-    const r = await fetch("/api/build", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, slippagePct: tries ? 8 : 5, legs: left, positionKeys: keys.map((k: any) => k.publicKey.toBase58()) }) });
+    const r = await fetch("/api/build", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, slippagePct: tries ? 8 : 5, legs: left, positionKeys: keys.map((k: any) => k.publicKey.toBase58()), ref: getRef(owner) || undefined }) });
     const built = await r.json(); if (!r.ok) throw new Error(built.error || "could not build the deposit");
     if (!built.txs.length) return opened;
     const txs = built.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b)));
