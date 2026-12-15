@@ -1,0 +1,789 @@
+{
+ "mode": "lp",
+ "generatedAt": "2026-12-15T07:58:02.683Z",
+ "seconds": 16,
+ "setup": {
+  "windowDays": 7,
+  "strideDays": 3.5,
+  "candle": "30m",
+  "positionUsd": 2000,
+  "generations": 30,
+  "population": 40,
+  "seed": 11,
+  "crashRule": "price 40%+ below the window's start at some point",
+  "survival": "never trails holding 50/50 by more than 10% on a training crash window",
+  "fitness": "median excess vs holding 50/50 minus 0.5 × spread"
+ },
+ "trainCoins": [
+  "BP",
+  "CARDS",
+  "HYPE",
+  "JUP",
+  "MET",
+  "ORE",
+  "PUMP",
+  "STONK"
+ ],
+ "testCoins": [
+  "ANSEM",
+  "CTM",
+  "DOGE",
+  "MASK",
+  "ONyc",
+  "PEPE",
+  "Punch",
+  "SPCX",
+  "TTWO",
+  "USELESS",
+  "XMR",
+  "ZCAT",
+  "ZEC"
+ ],
+ "evolved": {
+  "genes": [
+   0.0844,
+   0.4748,
+   0.5839,
+   0.2698,
+   0.1123,
+   0.9103,
+   0.2204,
+   0.6451,
+   0.9912,
+   0.4116,
+   0.3827,
+   0.5513,
+   0.5057,
+   0.9888,
+   0.7645,
+   0.0525,
+   0.8358,
+   0.1844,
+   0.3675,
+   0.6375,
+   0.5526,
+   0.3127,
+   0.2253,
+   0.2589,
+   0.2173,
+   0.5207
+  ],
+  "shape": {
+   "kernels": [
+    {
+     "mu": -0.8311374089647685,
+     "sigma": 0.19224497728252737,
+     "p": 2.523956413558574,
+     "amp": 0.26975567303968273
+    },
+    {
+     "mu": -0.7754857241312954,
+     "sigma": 1.0562688372262812,
+     "p": 0.9213105283738466,
+     "amp": 0.645124582242478
+    },
+    {
+     "mu": 0.9824801635515688,
+     "sigma": 0.15010475482365165,
+     "p": 1.4445416365392607,
+     "amp": 0.5512690174223343
+    }
+   ],
+   "floor": 0.07672254367124501,
+   "halfWidth": 68,
+   "rebalanceTrigger": 1.1938521585677189
+  },
+  "risk": {
+   "exitDrawdown": 0.042,
+   "reenterCooldownSteps": 121,
+   "reenterCalm": 0.008,
+   "coinCap": 0.368,
+   "trendTilt": 0.275,
+   "deriskSpeed": 6,
+   "pumpWidth": 1.625,
+   "pumpSlow": 0.203,
+   "pumpCoinCap": 0.259,
+   "quietMove": "stay",
+   "exitTo": "half"
+  },
+  "train": {
+   "fitness": -0.003122846945104691,
+   "median": 0.0016667206979233962,
+   "spread": 0.009579135286056174,
+   "breakEven": 0.6818181818181818,
+   "worst": -0.03796938907989522,
+   "crashWorst": -0.00767116246172439,
+   "survives": true
+  },
+  "test": {
+   "perCoin": [
+    {
+     "coin": "ANSEM",
+     "windows": 11,
+     "medianVsHoldPct": -0.16,
+     "breakEvenPct": 36,
+     "worstPct": -2.67,
+     "bestPct": 0.64,
+     "medianPriceMovePct": 6.4,
+     "timeOutOfPoolPct": 96,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "CTM",
+     "windows": 11,
+     "medianVsHoldPct": -0.21,
+     "breakEvenPct": 36,
+     "worstPct": -4.07,
+     "bestPct": 0.8,
+     "medianPriceMovePct": 4.1,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "DOGE",
+     "windows": 11,
+     "medianVsHoldPct": 1.73,
+     "breakEvenPct": 100,
+     "worstPct": 1.03,
+     "bestPct": 3.22,
+     "medianPriceMovePct": 0.8,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "MASK",
+     "windows": 11,
+     "medianVsHoldPct": -0.12,
+     "breakEvenPct": 45,
+     "worstPct": -0.68,
+     "bestPct": 2.37,
+     "medianPriceMovePct": -11.2,
+     "timeOutOfPoolPct": 98,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "ONyc",
+     "windows": 10,
+     "medianVsHoldPct": -0.3,
+     "breakEvenPct": 30,
+     "worstPct": -3.07,
+     "bestPct": 0.55,
+     "medianPriceMovePct": 10.9,
+     "timeOutOfPoolPct": 77,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "PEPE",
+     "windows": 11,
+     "medianVsHoldPct": 0.39,
+     "breakEvenPct": 82,
+     "worstPct": -4.62,
+     "bestPct": 4.12,
+     "medianPriceMovePct": 0.2,
+     "timeOutOfPoolPct": 73,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "Punch",
+     "windows": 11,
+     "medianVsHoldPct": 0.46,
+     "breakEvenPct": 91,
+     "worstPct": -18.62,
+     "bestPct": 1.32,
+     "medianPriceMovePct": 1.6,
+     "timeOutOfPoolPct": 90,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "SPCX",
+     "windows": 11,
+     "medianVsHoldPct": 0.2,
+     "breakEvenPct": 64,
+     "worstPct": -3.37,
+     "bestPct": 1.09,
+     "medianPriceMovePct": 9.6,
+     "timeOutOfPoolPct": 83,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "TTWO",
+     "windows": 11,
+     "medianVsHoldPct": 0.96,
+     "breakEvenPct": 82,
+     "worstPct": -1.51,
+     "bestPct": 177.99,
+     "medianPriceMovePct": 13.6,
+     "timeOutOfPoolPct": 76,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "USELESS",
+     "windows": 11,
+     "medianVsHoldPct": 0.07,
+     "breakEvenPct": 55,
+     "worstPct": -1.76,
+     "bestPct": 0.66,
+     "medianPriceMovePct": 3.5,
+     "timeOutOfPoolPct": 92,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "XMR",
+     "windows": 11,
+     "medianVsHoldPct": 0.5,
+     "breakEvenPct": 73,
+     "worstPct": -2.19,
+     "bestPct": 10.6,
+     "medianPriceMovePct": 2.9,
+     "timeOutOfPoolPct": 88,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "ZCAT",
+     "windows": 11,
+     "medianVsHoldPct": 0.08,
+     "breakEvenPct": 64,
+     "worstPct": -8.91,
+     "bestPct": 1,
+     "medianPriceMovePct": -3.1,
+     "timeOutOfPoolPct": 97,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "ZEC",
+     "windows": 11,
+     "medianVsHoldPct": 0.02,
+     "breakEvenPct": 55,
+     "worstPct": -4.15,
+     "bestPct": 0.26,
+     "medianPriceMovePct": -3.4,
+     "timeOutOfPoolPct": 82,
+     "medianRemorphs": 0
+    }
+   ],
+   "medianOfCoinsPct": 0.08,
+   "medianAllWindowsPct": 0.21,
+   "breakEvenPct": 63,
+   "windows": 142
+  }
+ },
+ "oldMorph": {
+  "train": {
+   "fitness": -0.05826349690180636,
+   "median": -0.021766975032311342,
+   "spread": 0.07299304373899003,
+   "breakEven": 0.3181818181818182,
+   "worst": -0.29507136032099524,
+   "crashWorst": -0.17897776606789328,
+   "survives": false
+  },
+  "test": {
+   "perCoin": [
+    {
+     "coin": "ANSEM",
+     "windows": 11,
+     "medianVsHoldPct": -11.11,
+     "breakEvenPct": 0,
+     "worstPct": -41.46,
+     "bestPct": -5.22,
+     "medianPriceMovePct": 6.4,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 4
+    },
+    {
+     "coin": "CTM",
+     "windows": 11,
+     "medianVsHoldPct": 0.31,
+     "breakEvenPct": 73,
+     "worstPct": -1.63,
+     "bestPct": 0.45,
+     "medianPriceMovePct": 4.1,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "DOGE",
+     "windows": 11,
+     "medianVsHoldPct": 2.73,
+     "breakEvenPct": 100,
+     "worstPct": 2.18,
+     "bestPct": 6.32,
+     "medianPriceMovePct": 0.8,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "MASK",
+     "windows": 11,
+     "medianVsHoldPct": 7.28,
+     "breakEvenPct": 100,
+     "worstPct": 2.73,
+     "bestPct": 17.88,
+     "medianPriceMovePct": -11.2,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "ONyc",
+     "windows": 10,
+     "medianVsHoldPct": -2.17,
+     "breakEvenPct": 30,
+     "worstPct": -6.85,
+     "bestPct": 1.9,
+     "medianPriceMovePct": 10.9,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 0.5
+    },
+    {
+     "coin": "PEPE",
+     "windows": 11,
+     "medianVsHoldPct": 3.06,
+     "breakEvenPct": 55,
+     "worstPct": -2.02,
+     "bestPct": 9.28,
+     "medianPriceMovePct": 0.2,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 1
+    },
+    {
+     "coin": "Punch",
+     "windows": 11,
+     "medianVsHoldPct": -0.27,
+     "breakEvenPct": 0,
+     "worstPct": -89.25,
+     "bestPct": -0.01,
+     "medianPriceMovePct": 1.6,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "SPCX",
+     "windows": 11,
+     "medianVsHoldPct": -3.2,
+     "breakEvenPct": 27,
+     "worstPct": -7.5,
+     "bestPct": 3.78,
+     "medianPriceMovePct": 9.6,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 2
+    },
+    {
+     "coin": "TTWO",
+     "windows": 11,
+     "medianVsHoldPct": 5.62,
+     "breakEvenPct": 82,
+     "worstPct": -5.86,
+     "bestPct": 303.03,
+     "medianPriceMovePct": 13.6,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 3
+    },
+    {
+     "coin": "USELESS",
+     "windows": 11,
+     "medianVsHoldPct": -4.37,
+     "breakEvenPct": 27,
+     "worstPct": -10.84,
+     "bestPct": 1.68,
+     "medianPriceMovePct": 3.5,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 1
+    },
+    {
+     "coin": "XMR",
+     "windows": 11,
+     "medianVsHoldPct": 1.57,
+     "breakEvenPct": 55,
+     "worstPct": -12.07,
+     "bestPct": 23.55,
+     "medianPriceMovePct": 2.9,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 2
+    },
+    {
+     "coin": "ZCAT",
+     "windows": 11,
+     "medianVsHoldPct": -4.63,
+     "breakEvenPct": 27,
+     "worstPct": -34.39,
+     "bestPct": 3.1,
+     "medianPriceMovePct": -3.1,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 1
+    },
+    {
+     "coin": "ZEC",
+     "windows": 11,
+     "medianVsHoldPct": -6.07,
+     "breakEvenPct": 0,
+     "worstPct": -17.83,
+     "bestPct": -1.18,
+     "medianPriceMovePct": -3.4,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 3
+    }
+   ],
+   "medianOfCoinsPct": -0.27,
+   "medianAllWindowsPct": -0.17,
+   "breakEvenPct": 44,
+   "windows": 142
+  }
+ },
+ "starterRules": {
+  "train": {
+   "fitness": -0.06392523426259895,
+   "median": -0.0255781201901617,
+   "spread": 0.0766942281448745,
+   "breakEven": 0.2727272727272727,
+   "worst": -0.38620385618439046,
+   "crashWorst": -0.09813028905198318,
+   "survives": true
+  },
+  "test": {
+   "perCoin": [
+    {
+     "coin": "ANSEM",
+     "windows": 11,
+     "medianVsHoldPct": -11.27,
+     "breakEvenPct": 0,
+     "worstPct": -36.51,
+     "bestPct": -4.06,
+     "medianPriceMovePct": 6.4,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 4
+    },
+    {
+     "coin": "CTM",
+     "windows": 11,
+     "medianVsHoldPct": 0.31,
+     "breakEvenPct": 73,
+     "worstPct": -9.02,
+     "bestPct": 0.76,
+     "medianPriceMovePct": 4.1,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 0
+    },
+    {
+     "coin": "DOGE",
+     "windows": 11,
+     "medianVsHoldPct": 3.37,
+     "breakEvenPct": 82,
+     "worstPct": -1.02,
+     "bestPct": 9.1,
+     "medianPriceMovePct": 0.8,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 1
+    },
+    {
+     "coin": "MASK",
+     "windows": 11,
+     "medianVsHoldPct": 1.33,
+     "breakEvenPct": 55,
+     "worstPct": -29.19,
+     "bestPct": 24.29,
+     "medianPriceMovePct": -11.2,
+     "timeOutOfPoolPct": 45,
+     "medianRemorphs": 1
+    },
+    {
+     "coin": "ONyc",
+     "windows": 10,
+     "medianVsHoldPct": -3.49,
+     "breakEvenPct": 30,
+     "worstPct": -14.93,
+     "bestPct": 1.89,
+     "medianPriceMovePct": 10.9,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 1
+    },
+    {
+     "coin": "PEPE",
+     "windows": 11,
+     "medianVsHoldPct": -1.17,
+     "breakEvenPct": 45,
+     "worstPct": -6.79,
+     "bestPct": 8.74,
+     "medianPriceMovePct": 0.2,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 1
+    },
+    {
+     "coin": "Punch",
+     "windows": 11,
+     "medianVsHoldPct": -1.23,
+     "breakEvenPct": 36,
+     "worstPct": -91.61,
+     "bestPct": 6.14,
+     "medianPriceMovePct": 1.6,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 1
+    },
+    {
+     "coin": "SPCX",
+     "windows": 11,
+     "medianVsHoldPct": -4,
+     "breakEvenPct": 9,
+     "worstPct": -13.53,
+     "bestPct": 2.2,
+     "medianPriceMovePct": 9.6,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 3
+    },
+    {
+     "coin": "TTWO",
+     "windows": 11,
+     "medianVsHoldPct": 3.59,
+     "breakEvenPct": 73,
+     "worstPct": -6.37,
+     "bestPct": 286.57,
+     "medianPriceMovePct": 13.6,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 4
+    },
+    {
+     "coin": "USELESS",
+     "windows": 11,
+     "medianVsHoldPct": -6.79,
+     "breakEvenPct": 9,
+     "worstPct": -8.45,
+     "bestPct": 1.15,
+     "medianPriceMovePct": 3.5,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 2
+    },
+    {
+     "coin": "XMR",
+     "windows": 11,
+     "medianVsHoldPct": 0.49,
+     "breakEvenPct": 55,
+     "worstPct": -12.98,
+     "bestPct": 22.85,
+     "medianPriceMovePct": 2.9,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 3
+    },
+    {
+     "coin": "ZCAT",
+     "windows": 11,
+     "medianVsHoldPct": -1.41,
+     "breakEvenPct": 45,
+     "worstPct": -25.81,
+     "bestPct": 13.14,
+     "medianPriceMovePct": -3.1,
+     "timeOutOfPoolPct": 59,
+     "medianRemorphs": 1
+    },
+    {
+     "coin": "ZEC",
+     "windows": 11,
+     "medianVsHoldPct": -6.92,
+     "breakEvenPct": 0,
+     "worstPct": -18.96,
+     "bestPct": -1.18,
+     "medianPriceMovePct": -3.4,
+     "timeOutOfPoolPct": 0,
+     "medianRemorphs": 3
+    }
+   ],
+   "medianOfCoinsPct": -1.23,
+   "medianAllWindowsPct": -1.63,
+   "breakEvenPct": 39,
+   "windows": 142
+  }
+ },
+ "history": [
+  {
+   "gen": 0,
+   "best": -0.04494081256166573,
+   "median": -0.008309979561607894,
+   "breakEven": 0.42045454545454547
+  },
+  {
+   "gen": 1,
+   "best": -0.04013758200582736,
+   "median": -0.008166820057711688,
+   "breakEven": 0.3977272727272727
+  },
+  {
+   "gen": 2,
+   "best": -0.021945589646485648,
+   "median": -0.00004106033545170362,
+   "breakEven": 0.5
+  },
+  {
+   "gen": 3,
+   "best": -0.01621379551042725,
+   "median": 0.0001732041472592427,
+   "breakEven": 0.5
+  },
+  {
+   "gen": 4,
+   "best": -0.008685272648921116,
+   "median": 0.00227965378462458,
+   "breakEven": 0.5681818181818182
+  },
+  {
+   "gen": 5,
+   "best": -0.008685272648921116,
+   "median": 0.00227965378462458,
+   "breakEven": 0.5681818181818182
+  },
+  {
+   "gen": 6,
+   "best": -0.008685272648921116,
+   "median": 0.00227965378462458,
+   "breakEven": 0.5681818181818182
+  },
+  {
+   "gen": 7,
+   "best": -0.008685272648921116,
+   "median": 0.00227965378462458,
+   "breakEven": 0.5681818181818182
+  },
+  {
+   "gen": 8,
+   "best": -0.007254193498988109,
+   "median": 0.003073407025761865,
+   "breakEven": 0.5454545454545454
+  },
+  {
+   "gen": 9,
+   "best": -0.007254193498988109,
+   "median": 0.003073407025761865,
+   "breakEven": 0.5454545454545454
+  },
+  {
+   "gen": 10,
+   "best": -0.007254193498988109,
+   "median": 0.003073407025761865,
+   "breakEven": 0.5454545454545454
+  },
+  {
+   "gen": 11,
+   "best": -0.005916226848074699,
+   "median": 0.0023906110264534375,
+   "breakEven": 0.5568181818181818
+  },
+  {
+   "gen": 12,
+   "best": -0.005916226848074699,
+   "median": 0.0023906110264534375,
+   "breakEven": 0.5568181818181818
+  },
+  {
+   "gen": 13,
+   "best": -0.0059031550647061105,
+   "median": 0.0019298366473038397,
+   "breakEven": 0.6136363636363636
+  },
+  {
+   "gen": 14,
+   "best": -0.0059031550647061105,
+   "median": 0.0019298366473038397,
+   "breakEven": 0.6136363636363636
+  },
+  {
+   "gen": 15,
+   "best": -0.005383945943757543,
+   "median": 0.0022651313745502,
+   "breakEven": 0.6477272727272727
+  },
+  {
+   "gen": 16,
+   "best": -0.005119229964475768,
+   "median": 0.0024493934846195886,
+   "breakEven": 0.6363636363636364
+  },
+  {
+   "gen": 17,
+   "best": -0.005086635946648441,
+   "median": 0.002348591187818938,
+   "breakEven": 0.6477272727272727
+  },
+  {
+   "gen": 18,
+   "best": -0.004770080181605193,
+   "median": 0.002274190662740705,
+   "breakEven": 0.6477272727272727
+  },
+  {
+   "gen": 19,
+   "best": -0.0047169697823861495,
+   "median": 0.0025831791712248586,
+   "breakEven": 0.625
+  },
+  {
+   "gen": 20,
+   "best": -0.00466884905148584,
+   "median": 0.0019593490563222238,
+   "breakEven": 0.625
+  },
+  {
+   "gen": 21,
+   "best": -0.004476141281400122,
+   "median": 0.0026014159191576347,
+   "breakEven": 0.6477272727272727
+  },
+  {
+   "gen": 22,
+   "best": -0.004045202185387954,
+   "median": 0.0019362182737545641,
+   "breakEven": 0.625
+  },
+  {
+   "gen": 23,
+   "best": -0.003962108575350881,
+   "median": 0.0020321419120022943,
+   "breakEven": 0.6363636363636364
+  },
+  {
+   "gen": 24,
+   "best": -0.003937663023476357,
+   "median": 0.0014606528414108366,
+   "breakEven": 0.625
+  },
+  {
+   "gen": 25,
+   "best": -0.0037755055028179975,
+   "median": 0.0020004501800411356,
+   "breakEven": 0.6363636363636364
+  },
+  {
+   "gen": 26,
+   "best": -0.003702864935819992,
+   "median": 0.0015913492326342649,
+   "breakEven": 0.6590909090909091
+  },
+  {
+   "gen": 27,
+   "best": -0.003702864935819992,
+   "median": 0.0015913492326342649,
+   "breakEven": 0.6590909090909091
+  },
+  {
+   "gen": 28,
+   "best": -0.003702864935819992,
+   "median": 0.0015913492326342649,
+   "breakEven": 0.6590909090909091
+  },
+  {
+   "gen": 29,
+   "best": -0.0036028087361933293,
+   "median": 0.0013497355343281559,
+   "breakEven": 0.6590909090909091
+  }
+ ],
+ "riskGeneNames": [
+  "exitDrawdown",
+  "reenterCooldown",
+  "reenterCalm",
+  "coinCap",
+  "trendTilt",
+  "deriskSpeed",
+  "pumpWidth",
+  "pumpSlow",
+  "pumpCoinCap",
+  "quietMove",
+  "exitTo"
+ ]
+}
