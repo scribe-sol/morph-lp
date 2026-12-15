@@ -87,7 +87,7 @@ export async function positionsOf(dlmm, owner, only) {
  * legs: the shape's segments [{ fromOffset, toOffset, xValueShare, yValueShare }] (from planSegments).
  * Returns transactions in send order; reopen transactions are partially signed by their new position keys.
  */
-export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [], centerBinId = null, holdBack = 0, noScale = false, feeKeep = 0 }) {
+export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [], centerBinId = null, holdBack = 0, noScale = false, feeKeep = 0, positionKeys = null }) {
   if (!Array.isArray(legs) || !legs.length) throw new Error("no shape to rebalance into");
   await dlmm.refetchStates();
   const vol = volatilityOf(dlmm);
@@ -171,15 +171,19 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
     const amountX = hi < activeBin.binId || xs <= 0 ? 0 : (X * use * l.xValueShare) / xs;
     const amountY = lo > activeBin.binId || ys <= 0 ? 0 : (Y * use * l.yValueShare) / ys;
     if (amountX <= 0 && amountY <= 0) continue;
-    const position = Keypair.generate();
+    // positionKeys: the browser made these keys and signs with them AFTER the wallet signs (Phantom wants to sign first).
+    // Without them (keeper), a fresh key is made here and signs before the keeper's wallet does.
+    const given = positionKeys?.[opened.length] ?? null;
+    const position = given ? null : Keypair.generate();
+    const positionPubKey = given ?? position.publicKey;
     const tx = await dlmm.initializePositionAndAddLiquidityByStrategy({
-      positionPubKey: position.publicKey, user: owner,
+      positionPubKey, user: owner,
       totalXAmount: toUnits(amountX, decX), totalYAmount: toUnits(amountY, decY),
       strategy: { minBinId: lo, maxBinId: hi, strategyType: 0 /* Spot */ },
       slippage: slippagePct,
     });
     txs.push(tx); kinds.push("open"); signers.push(position);
-    opened.push({ position: position.publicKey.toBase58(), fromBinId: lo, toBinId: hi, amountX, amountY });
+    opened.push({ position: positionPubKey.toBase58(), fromBinId: lo, toBinId: hi, amountX, amountY });
   }
 
   // one fresh blockhash and fee payer for the whole batch, then the new position keys sign
