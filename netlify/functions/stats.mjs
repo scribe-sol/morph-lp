@@ -25,6 +25,8 @@ export default handleCached(120, async () => {
       inRange24h: r.armor?.range?.pct24h ?? null,
       valueSol: t ? r6(t.valueSol) : null, holdSol: t ? r6(t.holdSol) : null, vsHoldSol: t ? r6(t.vsHoldSol) : null, vsHoldPct: t?.vsHoldPct ?? null,
       truthSince: t?.since || null, creatorFeesSol: t ? r6(t.creatorFeesSol) : null, compoundedSol: t ? r6(t.compoundedSol) : null,
+      outSol: t ? r6(t.outSol) : null, feesSinceSol: t ? r6(t.feesSol) : null, priceChangePct: t?.priceChangePct ?? null,
+      hold5050Sol: t?.hold5050Sol != null ? r6(t.hold5050Sol) : null, vs5050Sol: t?.vs5050Sol != null ? r6(t.vs5050Sol) : null, vs5050Pct: t?.vs5050Pct ?? null,
       regime: r.regime?.name || null, jit24h: r.jit?.last24h ?? null,
     };
   }).filter((c) => now - c.at < 14 * 86_400_000).sort((a, b) => b.feesSol - a.feesSol);
