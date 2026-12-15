@@ -60,8 +60,16 @@ async function tick(o, key, conn) {
   if (!need.yes) return say(`In shape (${need.why}). Locked until ${new Date(s.unlockAt).toLocaleDateString()}.`);
   say(`Reshaping the Bond: ${need.why}`);
   const r = await api({ action: "reshape", cluster: o.cluster, bond: o.address, operator: key.publicKey.toBase58(), legs: bondLegs(o.halfWidth) });
-  if (r.skipped) return say(`  waiting: ${r.skipped}`);
-  for (let i = 0; i < r.txs.length; i++) {
+  if (r.skipped) {
+    say(`  waiting: ${r.skipped}`);
+    return sendAll(r, key, conn).catch((e) => say(`  poke: ${e?.message ?? e}`));
+  }
+  await sendAll(r, key, conn);
+  say(`  shaped around bin ${r.activeBinId}: ${r.opened.map((p) => `${p.fromBinId}..${p.toBinId}`).join(", ") || "all in the vault"}`);
+}
+
+async function sendAll(r, key, conn) {
+  for (let i = 0; i < (r.txs || []).length; i++) {
     const t = Transaction.from(Buffer.from(r.txs[i], "base64"));
     t.partialSign(key);
     const sig = await conn.sendRawTransaction(t.serialize(), { maxRetries: 5 });
@@ -69,7 +77,6 @@ async function tick(o, key, conn) {
     if (c.value.err) throw new Error(`${r.kinds[i]} failed: ${JSON.stringify(c.value.err)}`);
     say(`  ${r.kinds[i]}: ${sig}`);
   }
-  say(`  shaped around bin ${r.activeBinId}: ${r.opened.map((p) => `${p.fromBinId}..${p.toBinId}`).join(", ") || "all in the vault"}`);
 }
 
 async function main() {
