@@ -41,15 +41,18 @@ export default handle(async (req) => {
   const rmTx = [built].flat()[0];
   // keep only the DLMM program's instructions (drop compute budget / ATA setup the SDK may add for T)
   const rm = rmTx.instructions.filter((ix) => ix.programId.equals(dlmm.program.programId));
-  const toOwner = rm.map((ix) => ({ ...ix, keys: ix.keys.map((k) => k.pubkey.equals(ataT[0]) ? { ...k, pubkey: ataO[0] } : k.pubkey.equals(ataT[1]) ? { ...k, pubkey: ataO[1] } : k) }));
+  // the SDK fills user_token_x/y with the OWNER's accounts; A swaps them for T's own accounts
+  const swap = (from, to) => rm.map((ix) => ({ ...ix, keys: ix.keys.map((k) => k.pubkey.equals(from[0]) ? { ...k, pubkey: to[0] } : k.pubkey.equals(from[1]) ? { ...k, pubkey: to[1] } : k) }));
+  const toT = swap(ataO, ataT);
+  const toOwner = swap(ataT, ataO);
   // control: the same removal with no operator set (T is a stranger) should fail
   const [A, B, C] = await Promise.all([
-    sim(conn, [...mkAta, setOp, ...rm], DEV),
+    sim(conn, [...mkAta, setOp, ...toT], DEV),
     sim(conn, [...mkAtaO, setOp, ...toOwner], DEV),
-    sim(conn, [...mkAta, ...rm], DEV),
+    sim(conn, [...mkAtaO, ...toOwner], DEV),
   ]);
   return { position: p.publicKey.toBase58(), operator: T.toBase58(), rmInstructions: rm.length,
-    dbg: { ataT: ataT.map(String), ataO: ataO.map(String), px: String(px), py: String(py), mx: String(mx), my: String(my), allIx: rmTx.instructions.map((ix) => String(ix.programId)), keys: rm[0] ? rm[0].keys.map((k) => String(k.pubkey).slice(0, 8) + (k.isSigner ? "*" : "") + (k.isWritable ? "w" : "")) : [] },
+    dbg: { ataT: ataT.map(String), ataO: ataO.map(String), px: String(px), py: String(py), mx: String(mx), my: String(my), keys: rm[0] ? rm[0].keys.map((k) => String(k.pubkey).slice(0, 8) + (k.isSigner ? "*" : "") + (k.isWritable ? "w" : "")) : [] },
     A_operator_to_own_wallet: A, B_operator_to_owner_wallet: B, C_stranger_no_operator: C };
 });
 
