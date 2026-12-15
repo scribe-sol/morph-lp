@@ -49,12 +49,13 @@ async function launch(e: Event) {
     if (!r.ok) throw new Error(j.error || "could not build the launch");
     const txs = (j.txs || [j.tx]).map((t: string) => solanaWeb3.VersionedTransaction.deserialize(b64ToBytes(t)));
     const mk = mintKp.publicKey.toBase58();
-    for (const tx of txs) {
+    log("Waiting for your wallet…");
+    // the wallet signs first (Phantom flags transactions that arrive already signed), then the new coin's key
+    const signed = txs.length > 1 && wallet.signAllTransactions ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])].concat(txs.length > 1 ? await Promise.all(txs.slice(1).map((t: any) => wallet.signTransaction(t))) : []);
+    for (const tx of signed) {
       const keys = tx.message.staticAccountKeys.slice(0, tx.message.header.numRequiredSignatures).map((k: any) => k.toBase58());
       if (keys.includes(mk)) tx.sign([mintKp]);
     }
-    log("Waiting for your wallet…");
-    const signed = txs.length > 1 && wallet.signAllTransactions ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])].concat(txs.length > 1 ? await Promise.all(txs.slice(1).map((t: any) => wallet.signTransaction(t))) : []);
     log("Sending…");
     let lastSig = "";
     for (const st of signed) {

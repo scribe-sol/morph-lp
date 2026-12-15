@@ -555,9 +555,10 @@ async function rebalance(auto = false, addCoin = 0, addSol = 0) {
   try {
     log.innerHTML = `<div>${auto ? "Rebalance due. " : ""}Building the rebalance…</div>`;
     const only = strategy?.positions?.length ? strategy.positions.filter((a) => state.positions.some((p: any) => p.address === a)) : undefined;
+    const keys = newKeys(st.legs.length);
     const r = await fetch("/api/rebalance", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pool: pool.address, owner, legs: st.legs, positions: only?.length ? only : undefined, slippagePct: st.slippagePct || 1, addCoin: addCoin > 0 ? addCoin : undefined, addSol: addSol > 0 ? addSol : undefined, claimCreatorFees: ($("cfees") as HTMLInputElement)?.checked !== false }),
+      body: JSON.stringify({ pool: pool.address, owner, legs: st.legs, positionKeys: keys.map((k: any) => k.publicKey.toBase58()), positions: only?.length ? only : undefined, slippagePct: st.slippagePct || 1, addCoin: addCoin > 0 ? addCoin : undefined, addSol: addSol > 0 ? addSol : undefined, claimCreatorFees: ($("cfees") as HTMLInputElement)?.checked !== false }),
     });
     const b = await r.json();
     if (!r.ok) throw new Error(b.error || "could not build the rebalance");
@@ -567,7 +568,7 @@ async function rebalance(auto = false, addCoin = 0, addSol = 0) {
     const width = Math.abs(pct) < 2 ? "same width" : pct > 0 ? `${pct}% wider (pool is volatile)` : `${-pct}% tighter (pool is calm)`;
     const fees = (b.compounded && (b.compounded.feeX > 0 || b.compounded.feeY > 0) ? " Earned fees go back into the new shape." : "") + (b.creatorFees > 0 ? ` Plus ${fmt(b.creatorFees)} SOL of creator fees.` : "");
     log.innerHTML += `<div>${steps}. New shape: ${width}.${fees} Waiting for your wallet…</div>`;
-    const signed = wallet.signAllTransactions ? await wallet.signAllTransactions(txs) : await (async () => { const o = []; for (const t of txs) o.push(await wallet.signTransaction(t)); return o; })();
+    const signed = await walletThenKeys(txs, keys);
     const label: Record<string, string> = { claim: "Claimed creator fees", withdraw: "Withdrew", swap: "Swapped", open: "Reopened" };
     let done = 0, failedAt = -1;
     for (let i = 0; i < signed.length; i++) {
@@ -650,11 +651,12 @@ async function openLegs(owner: string, legs: any[], log: (h: string) => void): P
   const opened: string[] = [];
   let left = legs, tries = 0;
   for (;;) {
-    const r = await fetch("/api/build", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, slippagePct: tries ? 8 : 5, legs: left }) });
+    const keys = newKeys(left.length);
+    const r = await fetch("/api/build", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, slippagePct: tries ? 8 : 5, legs: left, positionKeys: keys.map((k: any) => k.publicKey.toBase58()) }) });
     const built = await r.json(); if (!r.ok) throw new Error(built.error || "could not build the deposit");
     if (!built.txs.length) return opened;
     const txs = built.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b)));
-    const signed = wallet.signAllTransactions && txs.length > 1 ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])];
+    const signed = await walletThenKeys(txs, keys);
     let failed = -1, err = "", sig = "";
     for (let i = 0; i < signed.length; i++) {
       const x = await sendOne(signed[i]);
@@ -670,6 +672,19 @@ async function openLegs(owner: string, legs: any[], log: (h: string) => void): P
     left = left.slice(from);
     log(`Price moved while the wallet was open. Rebuilding the last ${left.length} position${left.length === 1 ? "" : "s"} around the new price (try ${tries + 1} of 3)…`);
   }
+}
+
+// Phantom wants to sign first: transactions that arrive already signed by another key can't be checked and get
+// flagged. So new position keys are made here, the server builds with their addresses only, the wallet signs,
+// and these keys add their signatures last.
+const newKeys = (n: number) => Array.from({ length: n }, () => solanaWeb3.Keypair.generate());
+async function walletThenKeys(txs: any[], keys: any[]) {
+  const signed = wallet.signAllTransactions && txs.length > 1 ? await wallet.signAllTransactions(txs) : await (async () => { const o = []; for (const t of txs) o.push(await wallet.signTransaction(t)); return o; })();
+  const byKey = new Map(keys.map((k: any) => [k.publicKey.toBase58(), k]));
+  for (const t of signed) {
+    for (const s of t.signatures) { const k = byKey.get(s.publicKey.toBase58()); if (k) t.partialSign(k); }
+  }
+  return signed;
 }
 
 async function signAndSend(txs: any[], label: (i: number) => string, log: (h: string) => void) {
