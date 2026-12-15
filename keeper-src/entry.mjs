@@ -253,6 +253,10 @@ async function main() {
       const sig = await sendSigned(tx.serialize().toString("base64"));
       say(`  open done  https://solscan.io/tx/${sig}`);
     }
+    // This put back everything the stopped re-morph pulled (state.sol / state.coin already count it), so the
+    // leftover note from that re-morph is settled. Keeping it would add the same amount again next round,
+    // and that second time it comes out of the wallet's own SOL.
+    if (state.restore) { state = { ...state, restore: null }; saveState(state); }
     say("Liquidity is back in the pool.");
   }
 
