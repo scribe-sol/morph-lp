@@ -40,8 +40,11 @@ jobs:
       - name: Fund the deploy key (faucet, or send devnet SOL to the address printed here)
         run: |
           SIZE=$(stat -c %s target/deploy/morph_bond.so)
-          NEED=$(solana rent $((SIZE * 2)) --lamports | awk '{print $2}')
+          # deploy needs rent for a program account twice the .so size, plus fees
+          NEED=$(solana rent $((SIZE * 2)) --lamports | grep -o '[0-9][0-9_]*' | tr -d _ | tail -1)
+          NEED=${NEED:-$((SIZE * 2 * 7000))}
           NEED=$((NEED + 200000000))
+          echo "so size $SIZE bytes"
           echo "::notice title=Send devnet SOL here::$DEPLOYER needs $(echo "scale=2; $NEED/1000000000" | bc) devnet SOL"
           echo "DEVNET DEPLOY ADDRESS: $DEPLOYER   NEEDS: $NEED lamports"
           for i in $(seq 1 160); do
