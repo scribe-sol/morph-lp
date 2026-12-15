@@ -28,6 +28,14 @@ export default handle(async (req) => {
   const prev = await store.get(key, { type: "json" }).catch(() => null);
   if (prev && Number(prev.at) > Number(r.at)) return { ok: true, ignored: "older than stored" };
   await store.setJSON(key, r);
+  // one snapshot per pool per day (the day's last report), so /stats can show daily and weekly numbers
+  try {
+    const fees = Number(r.instinct?.feesTotal) || (r.agents || []).reduce((t, a) => t + (Number(a.feesTotal) || 0), 0);
+    const t = r.armor?.truth || null;
+    const day = new Date(Number(r.at)).toISOString().slice(0, 10);
+    await getStore({ name: "swarm-daily" }).setJSON(`day:${day}:${key}`, { at: Number(r.at), pool: r.pool, owner: r.owner, fees,
+      lost: Number(r.instinct?.lossTotal) || 0, value: t ? Number(t.valueSol) || 0 : null, hold: t ? Number(t.holdSol) || 0 : null, creatorFees: t ? Number(t.creatorFeesSol) || 0 : null });
+  } catch { /* stats are best-effort */ }
   return { ok: true };
 });
 
