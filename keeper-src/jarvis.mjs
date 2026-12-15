@@ -44,15 +44,19 @@ export function seedFromHistory(j, history, opt = JARVIS_DEFAULTS) {
   return { ...j, streak, seeded: true };
 }
 
+// Instinct: generations that recorded net results (fees minus what price moves took) are judged on those.
 function fitness(entry, id) {
   const w = entry.weightsBefore?.[id] ?? entry.weightsAfter?.[id] ?? 0.1;
-  return (entry.fees?.[id] || 0) / Math.max(0.05, w);
+  const v = entry.netFitness && entry.net ? entry.net[id] : entry.fees?.[id];
+  return (v || 0) / Math.max(0.05, w);
 }
 
 function agentFailed(entry, id, opt) {
   // a generation where the whole Swarm earned nothing says the market was dead, not that one agent failed
   if (IDS.reduce((t, a) => t + (entry.fees?.[a] || 0), 0) <= 0) return false;
   const best = Math.max(...IDS.map((a) => fitness(entry, a)));
+  // every agent net negative: the market took from everyone (a hard trend), so no single agent is blamed
+  if (!(best > 0)) return false;
   const f = fitness(entry, id);
   return f <= 0 || (best > 0 && f < opt.failShare * best);
 }

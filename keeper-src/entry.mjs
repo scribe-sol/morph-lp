@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
-import { initialGenome, legsOf, creditFees, evolve, report, restGeneration } from "./swarm.mjs";
+import { initialGenome, legsOf, creditFees, evolve, report, restGeneration, markout } from "./swarm.mjs";
 import { lsDefaults, initLS, tickLS, judgeLS, sizeLS, recordBurn, lsReport } from "./laststand.mjs";
 import { initMemory, openShape, closeShape, tickShape, pickWidth, nudge, memoryReport, widthLean, scaleLegs, lesson } from "./memory.mjs";
 import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport, sleepGenome } from "./quiet.mjs";
@@ -42,6 +42,18 @@ async function api(path, body) {
   const b = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(b.error || `HTTP ${r.status}`);
   return b;
+}
+
+// Instinct: the pool's price against the wider market (Jupiter's price for the coin, in SOL). A big gap means
+// arbitrage is about to trade against the pool. Read-only; no key, nothing signed.
+async function outsideGap(mint, poolPrice) {
+  const SOL = "So11111111111111111111111111111111111111112";
+  const r = await fetch(`https://lite-api.jup.ag/price/v3?ids=${mint},${SOL}`);
+  if (!r.ok) throw new Error(`price feed ${r.status}`);
+  const j = await r.json();
+  const coinUsd = Number(j?.[mint]?.usdPrice), solUsd = Number(j?.[SOL]?.usdPrice);
+  if (!(coinUsd > 0 && solUsd > 0)) return { at: Date.now(), pct: null };
+  return { at: Date.now(), pct: Math.round((poolPrice / (coinUsd / solUsd) - 1) * 10000) / 100 };
 }
 
 // The shape to keep: the current positions' layout around their centre (Spot = even across bins).
@@ -99,6 +111,7 @@ async function main() {
     if (aOpt.enabled) { state = { ...state, armorEvents: pushEvent(state.armorEvents, kind, text) }; saveState(state); telegram(aOpt, `Morph keeper (${(cfg.coin || COIN).slice(0, 4)}…): ${text}`); }
   };
   say(`Morph Keeper running for ${me}`);
+  say(`Instinct: agents are scored on fees minus what price moves take from them${cfg.swarm?.netFitness === false ? " (off in settings: fees only)" : ""}.`);
   if (aOpt.enabled) say(`Armor: Range Rescue ${aOpt.rescue ? "on" : "off"}, auto-compound ${aOpt.compound ? `at ${aOpt.compoundAtSol} SOL of fees` : "off"}, Truth Card on${aOpt.telegram ? ", Telegram alerts on" : ""}.`);
   if (split) say(`Fee split: ${pctS(split.pool)} of LP fees back into your shape, ${pctS(split.owner)} to your wallet${split.treasury ? `, ${pctS(split.treasury)} to the Morph treasury ${split.treasuryWallet}` : ""}.`);
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
@@ -152,9 +165,18 @@ async function main() {
   }
   const splitReport = () => split ? { pool: split.pool, owner: split.owner, treasury: split.treasury, treasuryWallet: split.treasuryWallet,
     toPool: state.split?.toPool || 0, toOwner: state.split?.toOwner || 0, toTreasury: (state.split?.paidSol || 0), treasuryCoin: state.split?.paidCoin || 0, owedSol: state.split?.owedSol || 0 } : null;
+  // Instinct summary for the report: fees vs what price moves took, all time and this generation, and the outside price gap
+  function instinctReport() {
+    const g = state.swarm; if (!g) return null;
+    const ids = ["scalper", "flank", "backstop"], sum = (o) => ids.reduce((t, id) => t + (Number(o?.[id]) || 0), 0);
+    const r = (x) => Math.round(x * 1e6) / 1e6;
+    const fees = sum(g.total), lost = sum(g.lossTotal), feesGen = sum(g.fees), lostGen = sum(g.loss);
+    return { netFitness: (g.netWeight ?? 1) > 0, since: g.lossSince || null, feesTotal: r(fees), lossTotal: r(lost), lossGen: r(lostGen), feesGen: r(feesGen),
+      gapPct: state.gap?.pct ?? null, gapAt: state.gap?.at ?? null };
+  }
   async function publish() {
     try {
-      const text = JSON.stringify({ ...report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport() }),
+      const text = JSON.stringify({ ...report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport(), instinct: instinctReport() }),
         armor: aOpt.enabled ? armorReport(state, state.truthCard || null) : undefined });
       const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(text), key.secretKey.slice(0, 32)));
       await api("/api/swarm", { report: text, sig }); lastReport = Date.now();
@@ -278,6 +300,11 @@ async function main() {
           if (bpOn() && state.bpMigrated && bpPoolAddr()) bpPos = await api(`/api/positions?pool=${bpPoolAddr()}&owner=${me}`).catch(() => null);
           bpNow = bpPos;
           const earned = creditFees(state.swarm, pos, bpPos);
+          // Instinct: what price moves took from each agent since the last check; agents are scored net of it
+          state.swarm.netWeight = cfg.swarm?.netFitness === false ? 0 : 1;
+          markout(state.swarm, pos, bpPos);
+          if (!state.swarm.lossSince) state.swarm.lossSince = Date.now();
+          if (Date.now() - (state.gap?.at || 0) > 5 * 60_000 && pos.price > 0) state = { ...state, gap: await outsideGap(cfg.coin || COIN, pos.price).catch(() => ({ at: Date.now(), pct: null })) };
           // Memory: track how the live shape is doing
           if (!state.memory) state = { ...state, memory: initMemory() };
           const sleeping = !!state.sleepShape;

@@ -86,11 +86,46 @@ export function creditFees(g, pos, backstopPos) {
   return added;
 }
 
+/**
+ * Instinct (roadmap phase 2): the toxic-flow sensor. For every position that is still open since the last
+ * check, compare holding what it had then with what it holds now, both at today's price (fees excluded; they
+ * are counted separately). When trades fill the position and price keeps moving past them, that difference is
+ * what the LP lost to price moves and arbitrage (a markout, the per-check form of LVR). Positive = lost.
+ * Positions opened or closed in between (re-morphs) are skipped for that step.
+ */
+export function markout(g, pos, backstopPos) {
+  const s = pos.summary, price = Number(pos.price) || 0;
+  if (!s || !(price > 0)) return null;
+  g.loss ||= { scalper: 0, flank: 0, backstop: 0 };
+  g.lossTotal ||= { scalper: 0, flank: 0, backstop: 0 };
+  const prev = g.prevPos || {}, now = {}, step = { scalper: 0, flank: 0, backstop: 0 };
+  const look = (p, a) => {
+    const x = Number(p.amountX) || 0, y = Number(p.amountY) || 0;
+    now[p.address] = [x, y];
+    const q = prev[p.address]; if (!q) return;
+    step[a] += (q[0] * price + q[1]) - (x * price + y);
+  };
+  for (const p of pos.positions) look(p, agentOf(g, p, s.center, s.halfWidth, !!backstopPos));
+  for (const p of backstopPos?.positions || []) look(p, "backstop");
+  for (const a of Object.keys(step)) { g.loss[a] += step[a]; g.lossTotal[a] += step[a]; }
+  g.prevPos = now;
+  return step;
+}
+
+/** Fitness per unit of capital: fees, minus what price moves took when net fitness is on (g.netWeight, default 1). */
+export function fitnessOf(g, ids) {
+  const k = g.netWeight ?? 1;
+  const raw = Object.fromEntries(ids.map((id) => [id, (g.fees[id] - k * ((g.loss || {})[id] || 0)) / Math.max(0.05, g.weights[id])]));
+  const lo = Math.min(...ids.map((id) => raw[id]));
+  // the evolution step needs positive numbers: shift everything up when an agent is net negative, keeping the order
+  return lo < 0 ? Object.fromEntries(ids.map((id) => [id, raw[id] - lo + 1e-9])) : raw;
+}
+
 /** One generation: shift capital to the fittest, mutate the weakest. Returns a short summary, or null if too early. */
 export function evolve(g, minutes, rand = Math.random, pick = null) {
   if (Date.now() - g.startedAt < minutes * 60_000) return null;
   const ids = ROLES.map((r) => r.id);
-  const fit = Object.fromEntries(ids.map((id) => [id, g.fees[id] / Math.max(0.05, g.weights[id])]));
+  const fit = fitnessOf(g, ids);
   const sumFees = ids.reduce((t, id) => t + g.fees[id], 0);
   const before = { ...g.weights }, widthsBefore = { ...g.widths };
   if (sumFees > 0) {
@@ -112,11 +147,13 @@ export function evolve(g, minutes, rand = Math.random, pick = null) {
     const half = ids.reduce((t, id) => t + g.widths[id], 0);
     if (half > MAX_HALF) g.widths[worst] -= half - MAX_HALF;
   }
-  const entry = { generation: g.generation, endedAt: Date.now(), fees: { ...g.fees }, weightsBefore: before, weightsAfter: { ...g.weights },
+  const loss = { ...(g.loss || { scalper: 0, flank: 0, backstop: 0 }) };
+  const net = Object.fromEntries(ids.map((id) => [id, Math.round((g.fees[id] - (loss[id] || 0)) * 1e6) / 1e6]));
+  const entry = { generation: g.generation, endedAt: Date.now(), fees: { ...g.fees }, loss, net, netFitness: (g.netWeight ?? 1) > 0, weightsBefore: before, weightsAfter: { ...g.weights },
     widthsBefore, widthsAfter: { ...g.widths } };
   g.history = [...(g.history || []), entry].slice(-24);
   g.generation += 1; g.startedAt = Date.now();
-  g.fees = { scalper: 0, flank: 0, backstop: 0 };
+  g.fees = { scalper: 0, flank: 0, backstop: 0 }; g.loss = { scalper: 0, flank: 0, backstop: 0 };
   const moved = ids.reduce((t, id) => t + Math.abs(g.weights[id] - before[id]), 0);
   return { entry, moved };
 }
@@ -125,14 +162,15 @@ export function evolve(g, minutes, rand = Math.random, pick = null) {
  *  generation (they stay in the all-time totals). Returns true if a generation was due. */
 export function restGeneration(g, minutes) {
   if (Date.now() - g.startedAt < minutes * 60_000) return false;
-  g.startedAt = Date.now(); g.fees = { scalper: 0, flank: 0, backstop: 0 };
+  g.startedAt = Date.now(); g.fees = { scalper: 0, flank: 0, backstop: 0 }; g.loss = { scalper: 0, flank: 0, backstop: 0 };
   return true;
 }
 
 /** The public report the dashboard shows (signed by the keeper before it's published). */
-export function report(g, { pool, owner, minutes, backstopPool, memory, lastStand, quiet, jarvis, feeSplit }) {
-  return { pool, owner, at: Date.now(), generation: g.generation, startedAt: g.startedAt, minutes, backstopPool: backstopPool || undefined, memory: memory || undefined, lastStand: lastStand || undefined, quiet: quiet || undefined, jarvis: jarvis || undefined, feeSplit: feeSplit || undefined,
+export function report(g, { pool, owner, minutes, backstopPool, memory, lastStand, quiet, jarvis, feeSplit, instinct }) {
+  return { pool, owner, at: Date.now(), generation: g.generation, startedAt: g.startedAt, minutes, backstopPool: backstopPool || undefined, memory: memory || undefined, lastStand: lastStand || undefined, quiet: quiet || undefined, jarvis: jarvis || undefined, feeSplit: feeSplit || undefined, instinct: instinct || undefined,
     nextEvolutionAt: g.startedAt + minutes * 60_000,
-    agents: ROLES.map((r) => ({ ...r, weight: g.weights[r.id], halfWidth: g.widths[r.id], feesThisGen: g.fees[r.id], feesTotal: g.total[r.id] })),
+    agents: ROLES.map((r) => ({ ...r, weight: g.weights[r.id], halfWidth: g.widths[r.id], feesThisGen: g.fees[r.id], feesTotal: g.total[r.id],
+      lossThisGen: Math.round(((g.loss || {})[r.id] || 0) * 1e6) / 1e6, lossTotal: Math.round(((g.lossTotal || {})[r.id] || 0) * 1e6) / 1e6 })),
     history: (g.history || []).slice(-12) };
 }
