@@ -1,6 +1,6 @@
 # Morph Liquidity Bond
 
-**Status: not audited. Not deployed to mainnet.** It goes to mainnet only after an outside audit passes.
+**Status: on devnet at `6PuQGaJnyR68DGFKrPVqjEHRhtmzikGvL3uM9v6NyBvP` (immutable). Not audited. Not deployed to mainnet.** It goes to mainnet only after an outside audit passes.
 
 A dev locks liquidity in a Meteora DLMM pool for **as long as they choose: any whole number of days from 1 to 3,650** (10 years). The keeper can keep reshaping it the whole time. Nobody can take it out before the unlock date: not the keeper, not the dev.
 

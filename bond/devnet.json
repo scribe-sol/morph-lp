@@ -1,0 +1,10 @@
+{
+  "cluster": "devnet",
+  "programId": "6PuQGaJnyR68DGFKrPVqjEHRhtmzikGvL3uM9v6NyBvP",
+  "programData": "6NWRrWHB8Wp4u5N2oeLZEHoVkBa2JMrCKbqk7TZUz6dg",
+  "deployedAt": "2026-12-15T16:30:00Z",
+  "deploySlot": 533402514,
+  "commit": "ba8728a",
+  "upgradeable": false,
+  "note": "Test network only. Not audited. Not on mainnet."
+}
