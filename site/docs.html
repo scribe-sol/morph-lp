@@ -163,10 +163,10 @@
     <p>Anyone can earn from bringing people to Morph. Get your link at <a href="/refer">/refer</a>: any Morph page with <code>?ref=</code> and your wallet. The first link a visitor opens is remembered in their browser for 60 days.</p>
     <ul>
       <li><b>LP keepers</b>: when that visitor sets up a community LP keeper, you become its referrer. Of the 5% of LP fees that community keepers send to the Morph treasury, 2 points go to your wallet instead. The LP pays the same 5% either way.</li>
-      <li><b>Coins</b>: when that visitor deploys Morph liquidity for a coin, you become the coin's referrer. Every community LP keeper in that coin pays you, unless that LP came through someone else's link.</li>
+      <li><b>Coins</b>: when that visitor is a coin's dev and deploys Morph liquidity for it, you become the coin's referrer. Every community LP keeper in that coin pays you, unless that LP came through someone else's link.</li>
       <li><b>On-chain, from the keeper</b>: the keeper sends your share itself, as a plain transfer to your exact address and for at most what it owes, once it adds up to 0.002 SOL. /refer shows what each keeper has paid you, from their signed reports.</li>
     </ul>
-    <p>A referrer is saved once and never changes. It can't be the LP's own wallet or the treasury.</p>
+    <p>A referrer is saved once and never changes. It can't be the LP's own wallet or the treasury. An LP's referrer is saved from the first report its keeper signs, and a coin's only from its own dev's deploy, so nobody can claim someone else's referral by calling the site for them.</p>
 
     <h2 id="stats">Stats, proof and badges</h2>
     <p><a href="/stats">/stats</a> (also <a href="/proof">/proof</a>) adds up every Morph keeper: LP fees all time, the last 7 days and today, what price moves took, the net, and the liquidity's value against simply holding. Below that, fees per day and a row per coin with links to check it all on Solana: every transaction the keeper made, the wallet on Solscan and the pools on Meteora. The numbers come from each keeper's latest report, which is signed by its wallet; the site rejects any report whose signature doesn't match.</p>

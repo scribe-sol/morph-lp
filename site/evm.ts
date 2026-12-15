@@ -1,6 +1,7 @@
 // Morph on EVM chains (BNB Chain, Robinhood Chain). The server builds transactions; the wallet signs them.
 declare global { interface Window { ethereum?: any } }
 const $ = (id: string) => document.getElementById(id) as any;
+const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const RH = { chainId: "0x1237", chainName: "Robinhood Chain", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: ["https://rpc.mainnet.chain.robinhood.com"] };
 const BSC = { chainId: "0x38", chainName: "BNB Smart Chain", nativeCurrency: { name: "BNB", symbol: "BNB", decimals: 18 }, rpcUrls: ["https://bsc-dataseed.bnbchain.org"], blockExplorerUrls: ["https://bscscan.com"] };
 const ADD: Record<string, any> = { bsc: BSC, robinhood: RH };
@@ -49,7 +50,7 @@ async function load() {
     pool = await api(`/api/evm/pool?chain=${chain}&dex=${$("dex").value}&coin=${coin}${account ? "&owner=" + account : ""}&t=${Date.now()}`);
     if (!pool.pool) { say("pmsg", pool.note); $("pstats").hidden = true; return; }
     const p = pool.pool;
-    $("pstats").innerHTML = [["Coin", pool.coin.symbol], ["Price", `${fmt(p.price)} ${pool.native.symbol}`], ["Fee tier", p.feePct + "%"], ["Tick spacing", p.tickSpacing], ["Pool", `<a href="${chains[chain].explorer ? chains[chain].explorer + "/address/" + p.address : "#"}" target="_blank" rel="noopener">${p.address.slice(0, 8)}…</a>`]]
+    $("pstats").innerHTML = [["Coin", esc(pool.coin.symbol)], ["Price", `${fmt(p.price)} ${esc(pool.native.symbol)}`], ["Fee tier", p.feePct + "%"], ["Tick spacing", p.tickSpacing], ["Pool", `<a href="${chains[chain].explorer ? chains[chain].explorer + "/address/" + p.address : "#"}" target="_blank" rel="noopener">${p.address.slice(0, 8)}…</a>`]]
       .map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join("");
     $("pstats").hidden = false; say("pmsg", ""); $("lc").textContent = `${pool.coin.symbol} above price`;
     $("shapecard").hidden = false; drawShape(); drawPositions();
@@ -110,8 +111,8 @@ async function deploy() {
 function drawPositions() {
   const ps = pool?.positions || []; $("poscard").hidden = !account;
   if (!account) return;
-  $("pos").innerHTML = ps.length ? `<table><tr><th>#</th><th>Range</th><th>${pool.coin.symbol}</th><th>${pool.native.symbol}</th><th>Fees earned</th></tr>${ps.map((p: any) =>
-    `<tr><td>${p.tokenId}</td><td class="${p.inRange ? "in" : ""}">${p.tickLower} → ${p.tickUpper}${p.inRange ? " · in range" : ""}</td><td>${fmt(p.coin)}</td><td>${fmt(p.native)}</td><td>${fmt(p.feesCoin)} ${pool.coin.symbol} + ${fmt(p.feesNative)} ${pool.native.symbol}</td></tr>`).join("")}</table>` : `<p class="mute">No positions in this pool yet.</p>`;
+  $("pos").innerHTML = ps.length ? `<table><tr><th>#</th><th>Range</th><th>${esc(pool.coin.symbol)}</th><th>${esc(pool.native.symbol)}</th><th>Fees earned</th></tr>${ps.map((p: any) =>
+    `<tr><td>${p.tokenId}</td><td class="${p.inRange ? "in" : ""}">${p.tickLower} → ${p.tickUpper}${p.inRange ? " · in range" : ""}</td><td>${fmt(p.coin)}</td><td>${fmt(p.native)}</td><td>${fmt(p.feesCoin)} ${esc(pool.coin.symbol)} + ${fmt(p.feesNative)} ${esc(pool.native.symbol)}</td></tr>`).join("")}</table>` : `<p class="mute">No positions in this pool yet.</p>`;
 }
 
 async function removeAll() {

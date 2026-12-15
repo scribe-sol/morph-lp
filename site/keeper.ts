@@ -358,7 +358,7 @@ async function download() {
     log("Building your keeper folder…");
     const prog = await fetch("/keeper/morph-keeper.mjs");
     if (!prog.ok) throw new Error("couldn't load the keeper program");
-    const sym = ($("sym").value.trim() || "coin").toUpperCase();
+    const sym = ($("sym").value.trim() || "coin").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10) || "COIN";
     const lp = !!setup.community;
     const back = kv("ks-back", 50) / 100;
     const split: any = { pool: back, owner: Math.round((0.95 - back) * 100) / 100, treasury: 0.05, treasuryWallet: setup.treasury || null };
