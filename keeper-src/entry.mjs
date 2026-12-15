@@ -16,7 +16,7 @@ import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJ
 import { ladderOpts, ladderTarget, ladderPlan, initLadder, recordLadder, ladderReport } from "./ladder.mjs";
 import { regimeOpts, readRegime, tickRegime, regimeReport } from "./regime.mjs";
 import { launchOpts, launchPhase, launchHold, launchReport } from "./launch.mjs";
-import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport } from "./armor.mjs";
+import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truth50, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport } from "./armor.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const cfg = JSON.parse(readFileSync(join(DIR, "settings.json"), "utf8"));
@@ -542,6 +542,7 @@ async function main() {
           const coin = s.amountX + s.feeX + (bs ? bs.amountX + bs.feeX : 0) + (state.restore?.coin || 0);
           const feesTotal = state.swarm?.total ? Object.values(state.swarm.total).reduce((a, b) => a + (Number(b) || 0), 0) : 0;
           if (!state.truth && pos.price > 0) { state = { ...state, truth: initTruth(null, { sol, coin, price: pos.price, feesTotal, now }) }; say(`Truth Card: tracking from now. ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin in the pool${bs ? "s" : ""}.`); }
+          if (state.truth && state.truth.h50Sol == null) state = { ...state, truth: truth50(state.truth, pos.price, now) };
           state = { ...state, truthCard: truthCard(state.truth, { sol, coin, price: pos.price, feesTotal, now }) };
           if (!state.lastRemorphAt) state = { ...state, lastRemorphAt: now };
           unclaimed = s.feeY + s.feeX * pos.price;
@@ -727,7 +728,7 @@ async function main() {
               const px = Number(r.price) || pos.price;
               const fv = (Number(r.before?.feeY) || 0) + (Number(r.before?.feeX) || 0) * px;
               const back = split ? split.pool : 1;
-              state.truth = truthAdd(state.truth, { sol: sweep ? Math.max(0, addSol - llClaimed) : 0, coin: isMM ? addCoin : 0, creatorFees: (r.creatorFees || 0) + llClaimed });
+              state.truth = truthAdd(state.truth, { sol: sweep ? Math.max(0, addSol - llClaimed) : 0, coin: isMM ? addCoin : 0, creatorFees: (r.creatorFees || 0) + llClaimed, price: px });
               if (split) state.truth = truthOut(state.truth, fv * (1 - back));
               if (fv > 0) state.truth = truthCompound(state.truth, fv * back);
               if (compound && fv > 0) say(`  auto-compound: ${(fv * back).toFixed(4)} SOL of LP fees back in the shape.`);

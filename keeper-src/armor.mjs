@@ -77,11 +77,26 @@ export function compoundDue(unclaimedSol, lastRemorphAt, opts, now = Date.now())
 // touched, valued at today's price.
 export function initTruth(t, { sol, coin, price, feesTotal, now = Date.now() }) {
   if (t && t.startAt) return t;
-  return { startAt: now, startPrice: price, baseSol: sol, baseCoin: coin, addedSol: 0, addedCoin: 0, creatorFeesSol: 0, outSol: 0, feesAtStart: feesTotal || 0, compounds: 0, compoundedSol: 0 };
+  const v = sol + coin * price;
+  return { startAt: now, startPrice: price, baseSol: sol, baseCoin: coin, addedSol: 0, addedCoin: 0, creatorFeesSol: 0, outSol: 0, feesAtStart: feesTotal || 0, compounds: 0, compoundedSol: 0,
+    h50Sol: v / 2, h50Coin: price > 0 ? v / 2 / price : 0, h50Since: now };
 }
-export function truthAdd(t, { sol = 0, coin = 0, creatorFees = 0 }) {
+// The 50/50 benchmark: every SOL's worth that goes in is split half SOL, half coin at that moment's price and then
+// left alone. The starting deposit is split at the starting price. Cards made before the benchmark existed get it on
+// their next update: the starting deposit at the starting price, and what was added since at the price of that update
+// (so earlier additions neither help nor hurt it).
+export function truth50(t, price, now = Date.now()) {
+  if (!t || t.h50Sol != null || !(price > 0) || !(t.startPrice > 0)) return t;
+  const v0 = t.baseSol + t.baseCoin * t.startPrice;
+  const later = t.addedSol + t.creatorFeesSol + t.addedCoin * price;
+  t.h50Sol = v0 / 2 + later / 2; t.h50Coin = v0 / 2 / t.startPrice + later / 2 / price; t.h50Since = now; t.h50Legacy = later > 0;
+  return t;
+}
+export function truthAdd(t, { sol = 0, coin = 0, creatorFees = 0, price = 0 }) {
   if (!t) return t;
-  t.addedSol += Math.max(0, sol); t.addedCoin += Math.max(0, coin); t.creatorFeesSol += Math.max(0, creatorFees);
+  sol = Math.max(0, sol); coin = Math.max(0, coin); creatorFees = Math.max(0, creatorFees);
+  t.addedSol += sol; t.addedCoin += coin; t.creatorFeesSol += creatorFees;
+  if (t.h50Sol != null && price > 0) { const v = sol + creatorFees + coin * price; t.h50Sol += v / 2; t.h50Coin += v / 2 / price; }
   return t;
 }
 export function truthOut(t, sol) { if (t) t.outSol += Math.max(0, sol); return t; }
@@ -103,6 +118,8 @@ export function truthCard(t, { sol, coin, price, feesTotal, now = Date.now() }) 
     putInSol: r(t.addedSol), putInCoin: Math.round(t.addedCoin), creatorFeesSol: r(t.creatorFeesSol),
     priceChangePct: t.startPrice > 0 ? r(((price - t.startPrice) / t.startPrice) * 100, 2) : null,
     compounds: t.compounds, compoundedSol: r(t.compoundedSol),
+    // vs a 50/50 hold: value now + everything taken out, against every deposit split half SOL / half coin when it went in
+    ...(t.h50Sol != null ? (() => { const h = t.h50Sol + t.h50Coin * price; return { hold5050Sol: r(h), vs5050Sol: r(total - h), vs5050Pct: h > 0 ? r(((total - h) / h) * 100, 2) : null, h50Legacy: !!t.h50Legacy, h50Since: t.h50Since }; })() : {}),
   };
 }
 
