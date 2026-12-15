@@ -33,3 +33,23 @@ jobs:
         with:
           name: morph_bond
           path: bond/target/deploy/morph_bond.so
+  xray:
+    # Sec3 X-ray (open source): static security scan of the Bond program on every push.
+    # A first pass only; it doesn't replace the outside audit.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sec3 X-ray scan
+        run: |
+          mkdir -p workspace && cp -r bond workspace/bond
+          docker run --rm --volume "$(pwd)/workspace:/workspace" ghcr.io/sec3-product/x-ray:latest /workspace/bond 2>&1 | tee xray.txt | tail -60
+          grep -i "summary of potential" -A10 xray.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-report
+          path: |
+            xray.txt
+            workspace/.xray
