@@ -13,7 +13,9 @@
 //!    must happen while the pool's price is within PRICE_BAND_BPS of the price
 //!    Meteora recorded when the current run of swaps began (`index_reference`),
 //!    so a pump in the same transaction or block can't be used to place the
-//!    vault's SOL high and sell into it.
+//!    vault's SOL high and sell into it. Only pools that are enabled, open to
+//!    everyone, can't be paused by their creator, and need at least
+//!    MIN_FILTER_PERIOD quiet seconds to move that reference can be bonded.
 //! 3. `seal`: after this nothing can be opened or added. The shape is fixed.
 //!    The placement window closing has the same effect.
 //! 4. Until `unlock_at`: liquidity can't be removed and nothing leaves the
@@ -51,6 +53,8 @@ pub const MAX_LOCK_DAYS: u16 = 3_650; // 10 years
 pub const PLACE_WINDOW_SECS: i64 = 3_600;
 /// How far the price may sit from where the current run of swaps began when liquidity is added.
 pub const PRICE_BAND_BPS: u64 = 300;
+/// The pool must reset its price reference only after at least this many quiet seconds.
+pub const MIN_FILTER_PERIOD: u16 = 60;
 pub const MEMO_ID: Pubkey = pubkey!("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
 /// Quote-side stablecoins whose issuers keep mint/freeze authorities.
 pub const STABLE_MINTS: [Pubkey; 2] = [
@@ -75,6 +79,7 @@ pub mod morph_bond {
             BondError::BadLockDays
         );
         let pair = read_pair(&ctx.accounts.lb_pair)?;
+        check_pool(&pair)?;
         refuse_risky_mint(&ctx.accounts.mint_x, false)?;
         refuse_risky_mint(&ctx.accounts.mint_y, true)?;
         require_keys_eq!(pair.token_x_mint, ctx.accounts.mint_x.key(), BondError::WrongMint);
@@ -180,6 +185,7 @@ pub mod morph_bond {
         placing(&ctx.accounts.bond)?;
         let pair = read_pair(&ctx.accounts.lb_pair)?;
         check_position(&ctx.accounts.position, &ctx.accounts.bond.key(), &ctx.accounts.lb_pair.key())?;
+        check_pool(&pair)?;
         check_price(pair.active_id, pair.v_parameters.index_reference, pair.bin_step)?;
         check_side(&params, pair.active_id)?;
         let a = &ctx.accounts;
@@ -408,6 +414,24 @@ pub fn check_position(info: &AccountInfo, bond: &Pubkey, lb_pair: &Pubkey) -> Re
     );
     require!(data[8..40] == lb_pair.to_bytes(), BondError::NotBondPosition);
     require!(data[40..72] == bond.to_bytes(), BondError::NotBondPosition);
+    Ok(())
+}
+
+/// Only pools nobody can pause, already open to everyone, with a price reference that needs
+/// at least MIN_FILTER_PERIOD quiet seconds to move. A creator who could switch a pool off, or
+/// a pool only one address can trade yet, would let a pumped price be held with no one able
+/// to sell into it.
+fn check_pool(pair: &dlmm::accounts::LbPair) -> Result<()> {
+    require!(pair.status == 0, BondError::PoolNotOpen); // PairStatus::Enabled
+    require!(pair.creator_pool_on_off_control == 0, BondError::PoolNotOpen);
+    let clock = Clock::get()?;
+    let now = match pair.activation_type {
+        0 => clock.slot,
+        1 => clock.unix_timestamp.max(0) as u64,
+        _ => return err!(BondError::PoolNotOpen),
+    };
+    require!(now >= pair.activation_point, BondError::PoolNotOpen);
+    require!(pair.parameters.filter_period >= MIN_FILTER_PERIOD, BondError::PoolNotOpen);
     Ok(())
 }
 
@@ -763,6 +787,8 @@ pub enum BondError {
     RiskyMint,
     #[msg("Math overflow")]
     Math,
-    #[msg("The price just moved: wait for it to settle, or make a small swap first so Meteora resets its reference")]
+    #[msg("The price is too far from where the pool's current run of trades began; wait for a quiet stretch (no trade crossing a price step for the pool's filter period), then try again")]
     PriceMoved,
+    #[msg("This pool can be paused by its creator, isn't open to everyone yet, or resets its price reference too quickly")]
+    PoolNotOpen,
 }
