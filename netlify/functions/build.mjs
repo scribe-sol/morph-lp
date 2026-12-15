@@ -5,7 +5,7 @@
 // Without them, each tx is partially signed here by a fresh position keypair (older clients). Nothing here can move funds without the user signing.
 // guardian: true adds "make Morph Guardian this position's operator" to the same transaction, so protection costs no
 // extra approval. If that would make a transaction too big, it's left out and the position is listed in guardianLater.
-import { Keypair, PublicKey } from "@solana/web3.js";
+import { ComputeBudgetProgram, Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
 import BN from "bn.js";
 import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority } from "../lib/dlmm.mjs";
 import { creatorOf, requireDev } from "../lib/creator.mjs";
@@ -14,6 +14,15 @@ import { referCoin } from "../lib/referral.mjs";
 import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
 
 const toUnits = (v, d) => new BN(BigInt(Math.floor(v * 10 ** d)).toString());
+const CB = ComputeBudgetProgram.programId;
+// test-run a transaction the way a wallet would before showing it (no signatures needed)
+async function simulatesCleanly(conn, tx) {
+  try {
+    const v = new VersionedTransaction(tx.compileMessage());
+    const r = await conn.simulateTransaction(v, { sigVerify: false, replaceRecentBlockhash: true });
+    return !r.value.err;
+  } catch { return false; }
+}
 
 export default handle(async (req) => {
   if (req.method !== "POST") throw new HttpError(405, "POST only");
@@ -33,7 +42,8 @@ export default handle(async (req) => {
   const slippage = Math.min(10, Math.max(2.5, Number(body.slippagePct) || 2.5));
 
   const { dlmm } = await loadPool(body.pool);
-  await requireDev(await connection(), dlmm.tokenX.publicKey, dlmm.tokenY.publicKey, user);
+  const conn = await connection();
+  await requireDev(conn, dlmm.tokenX.publicKey, dlmm.tokenY.publicKey, user);
   const active = await dlmm.getActiveBin();
   const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
 
@@ -63,10 +73,18 @@ export default handle(async (req) => {
     withPriority(tx);
     tx.feePayer = user;
     if (wantGuardian) {
+      // The SDK sizes the compute limit to the deposit alone, so the extra instruction gets its own headroom. Then the
+      // whole transaction is test-run here: wallets (Phantom) flag a transaction they can't simulate cleanly as
+      // "could be malicious", so a deposit with Guardian must simulate cleanly or Guardian is left out of it.
       const op = await dlmm.program.methods.updatePositionOperator(new PublicKey(GUARDIAN_PUBKEY)).accountsPartial({ position: positionPubKey, owner: user }).instruction();
+      const cu = tx.instructions.find((ix) => ix.programId.equals(CB) && ix.data[0] === 2);
+      const units = cu ? cu.data.readUInt32LE(1) : null;
+      if (cu) cu.data.writeUInt32LE(Math.min(1_400_000, units + 60_000), 1);
       tx.add(op);
-      try { tx.serialize({ requireAllSignatures: false, verifySignatures: false }); }
-      catch { tx.instructions.pop(); guardianLater.push(positionPubKey.toBase58()); }
+      let ok = true;
+      try { tx.serialize({ requireAllSignatures: false, verifySignatures: false }); } catch { ok = false; }
+      if (ok) ok = await simulatesCleanly(conn, tx);
+      if (!ok) { tx.instructions.pop(); if (cu) cu.data.writeUInt32LE(units, 1); guardianLater.push(positionPubKey.toBase58()); }
     }
     if (position) tx.partialSign(position);
     txs.push(tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"));
