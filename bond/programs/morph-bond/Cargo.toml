@@ -2,7 +2,7 @@
 name = "morph-bond"
 version = "0.1.0"
 edition = "2021"
-description = "Morph Liquidity Bond: locked DLMM liquidity the keeper can still reshape"
+description = "Morph Liquidity Bond: a simple lock for Meteora DLMM liquidity"
 license = "MIT"
 
 [lib]
