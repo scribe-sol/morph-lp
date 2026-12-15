@@ -725,6 +725,8 @@ async function signAndSend(txs: any[], label: (i: number) => string, log: (h: st
 // are shown in plain words. Nothing here blocks a deploy except a confirm on real red flags.
 type CoinRead = { lines: string[]; risk: number; flags: string[] };
 async function readCoin(token: string, solIn: number): Promise<CoinRead> {
+  // Rug Radar (/api/radar) reads the pool's liquidity from chain: who holds it, what's locked, slow withdrawals
+  const radarP: Promise<any> = pool ? Promise.race([fetch(`/api/radar?pool=${pool.address}`).then((r) => (r.ok ? r.json() : null)), sleep(9000).then(() => null)]).catch(() => null) : Promise.resolve(null);
   const [info, tok] = await Promise.all([gt(`networks/solana/tokens/${token}/info`).catch(soft(null)), gt(`networks/solana/tokens/${token}`).catch(soft(null))]);
   const a = info?.data?.attributes || {}, t = tok?.data?.attributes || {};
   const lines: string[] = [], flags: string[] = [];
@@ -755,6 +757,13 @@ async function readCoin(token: string, solIn: number): Promise<CoinRead> {
   const pSol = pool && pool.price > 0 ? (pool.mintY === SOL ? pool.price : 1 / pool.price) : 0; // SOL per coin
   const solUsd = Number(t.price_usd) > 0 && pSol > 0 ? Number(t.price_usd) / pSol : 0;
   if (solUsd > 0 && liq > 0 && solIn * solUsd > liq * 0.5) lines.push(`your ${solIn} SOL would be a big share of this pool, so expect price to move through your bins often`);
+  const radar = await radarP;
+  if (radar && !radar.error) {
+    const authority = /authority is live/;
+    const gtSaw = (a.mint_authority === "yes" || a.mint_authority === "no") && (a.freeze_authority === "yes" || a.freeze_authority === "no"); // price site already reported both
+    for (const f of radar.flags || []) if (!(gtSaw && authority.test(f))) { flags.push(f); risk += 0.2; }
+    for (const n of radar.notes || []) lines.push(n);
+  }
   risk = Math.round(Math.max(0, Math.min(1.5, risk)) * 10) / 10;
   return { lines, risk, flags };
 }

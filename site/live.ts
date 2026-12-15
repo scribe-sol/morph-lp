@@ -109,6 +109,20 @@ const WHAT: Record<string, string> = {
   fees: "Creator fees claimed into liquidity",
 };
 const ago = (t: number) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? `${Math.round(s)}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : new Date(t * 1000).toLocaleDateString(); };
+// the keeper's signed report lists the transactions it sent and what it was doing at the time (its "tape")
+const why = new Map<string, string>();
+async function radar() {
+  try {
+    const r = await j(`/api/radar?pool=${poolAddr}`);
+    if (r.error) throw new Error(r.error);
+    const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
+    const top = (r.top || []).map((o: any) => `<tr><td><a href="https://solscan.io/account/${esc(o.owner)}" target="_blank" rel="noopener">${esc(short(o.owner))}</a>${o.dev ? " <small>(launched the coin)</small>" : ""}</td><td>${fmt(o.valueSol)} SOL</td><td>${o.sharePct}%</td><td>${o.lockedSol > 0 ? `${fmt(o.lockedSol)} SOL` : "none"}</td></tr>`).join("");
+    $("radar").innerHTML = `${(r.flags || []).map((f: string) => `<p style="color:#b3261e;margin:4px 0">⚠ ${esc(f)}</p>`).join("")}${(r.notes || []).map((n: string) => `<p style="margin:4px 0">${esc(n)}</p>`).join("")}
+      ${!(r.flags || []).length ? `<p style="margin:4px 0">No red flags right now.</p>` : ""}
+      <p class="mute" style="margin:4px 0">${fmt(r.totalSol)} SOL of liquidity in ${r.positions} positions from ${r.wallets} wallet${r.wallets === 1 ? "" : "s"}. Mint authority ${r.mintAuthority ? "live" : "revoked"}, freeze authority ${r.freezeAuthority ? "live" : "revoked"}.${r.watchingSince ? ` Watching for slow withdrawals since ${esc(r.watchingSince)}.` : ""}</p>
+      ${top ? `<table class="pos" style="margin-top:8px"><thead><tr><th>Wallet</th><th>Liquidity</th><th>Share</th><th>Locked</th></tr></thead><tbody>${top}</tbody></table>` : ""}`;
+  } catch { $("radar").textContent = "Couldn't read the pool right now. It retries in a few minutes."; }
+}
 async function history() {
   try {
     const h = await j(`/api/history?pool=${poolAddr}&owner=${dev}`);
@@ -117,8 +131,8 @@ async function history() {
     j(`/api/creator-fees?creator=${dev}`).then((c) => { $("s-cf").textContent = `${fmt(c.claimable)} SOL`; }).catch(() => {});
     const rows = h.rows.filter((r: any) => WHAT[r.kind]);
     $("htable").innerHTML = rows.length ? rows.map((r: any) =>
-      `<tr><td>${ago(r.time)}</td><td>${WHAT[r.kind]}</td><td><a href="https://solscan.io/tx/${esc(r.sig)}" target="_blank" rel="noopener">${esc(r.sig.slice(0, 6))}…${esc(r.sig.slice(-4))}</a></td></tr>`).join("")
-      : `<tr><td colspan="3" class="mute">Nothing yet.</td></tr>`;
+      `<tr><td>${ago(r.time)}</td><td>${WHAT[r.kind]}</td><td class="mute">${esc(why.get(r.sig) || "")}</td><td><a href="https://solscan.io/tx/${esc(r.sig)}" target="_blank" rel="noopener">${esc(r.sig.slice(0, 6))}…${esc(r.sig.slice(-4))}</a></td></tr>`).join("")
+      : `<tr><td colspan="4" class="mute">Nothing yet.</td></tr>`;
   } catch { /* keep the last good log */ }
 }
 
@@ -126,6 +140,7 @@ async function history() {
 async function swarm() {
   try {
     const r = await j(`/api/swarm?pool=${poolAddr}&owner=${dev}`);
+    for (const t of r.tape || []) if (t && t.sig) why.set(String(t.sig), String(t.why || ""));
     if (r.none || !r.agents) return noKeeper();
     keeperPanel(r);
     armor(r.armor);
@@ -286,7 +301,7 @@ function memory(m: any) {
   $("memory").innerHTML = stats + lessons + (rows ? `<table class="pos"><thead><tr><th>Shape</th><th>Lived</th><th>Scalper / Flank width</th><th>Fees</th><th>Per SOL/hr</th><th>In band</th><th>Ended by</th></tr></thead><tbody>${rows}</tbody></table>` : "");
 }
 setInterval(() => { $("s-upd").textContent = lastOk ? `${Math.round((Date.now() - lastOk) / 1000)}s ago` : "—"; }, 1000);
-setup().then(() => { tick(); history(); swarm(); setInterval(tick, 15000); setInterval(history, 60000); setInterval(swarm, 30000); addEventListener("resize", () => tick()); })
+setup().then(() => { tick(); swarm().then(history); radar(); setInterval(tick, 15000); setInterval(history, 60000); setInterval(swarm, 30000); setInterval(radar, 300000); addEventListener("resize", () => tick()); })
   .catch((e) => { $("sub").textContent = String(e?.message ?? e); $("live").className = "dot off"; });
 
 // ---- badge for the coin's community ----

@@ -85,7 +85,7 @@ table.pos th{color:var(--mute);font-weight:500}
     <div class="stat"><small>Last update</small><b id="s-upd">—</b></div>
   </div>
   <nav class="tabs" role="tablist" aria-label="Dashboard">
-    <button role="tab" data-tab="liquidity" aria-selected="true">Liquidity</button><button role="tab" data-tab="swarm" aria-selected="false">Swarm</button><button role="tab" data-tab="armor" aria-selected="false">Armor</button><button role="tab" data-tab="keeper" aria-selected="false">Keeper</button><button role="tab" data-tab="activity" aria-selected="false">Activity</button>
+    <button role="tab" data-tab="liquidity" aria-selected="true">Liquidity</button><button role="tab" data-tab="swarm" aria-selected="false">Swarm</button><button role="tab" data-tab="armor" aria-selected="false">Armor</button><button role="tab" data-tab="keeper" aria-selected="false">Keeper</button><button role="tab" data-tab="activity" aria-selected="false">Proof tape</button>
   </nav>
   <section class="tabp" data-panel="liquidity">
   <div class="chartbox">
@@ -125,9 +125,12 @@ table.pos th{color:var(--mute);font-weight:500}
   <textarea id="badgecode" readonly rows="2" style="width:100%;font:13px ui-monospace,monospace;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--card)"></textarea>
   </section>
   <section class="tabp" data-panel="activity" hidden>
-  <h3>Re-morph log</h3>
-  <p class="mute" style="margin:-4px 0 10px">Every move the dev wallet made on this coin's pool, straight from Solana. <a href="/replay">Watch them replayed →</a></p>
-  <table class="pos"><thead><tr><th>When</th><th>What happened</th><th>Transaction</th></tr></thead><tbody id="htable"><tr><td colspan="3" class="mute">Loading…</td></tr></tbody></table>
+  <h3>Proof tape</h3>
+  <p class="mute" style="margin:-4px 0 10px">Every move the dev wallet made on this coin's pool, read straight from Solana, each with its transaction. Where the keeper sent it, its signed report says why. <a href="/replay">Watch them replayed →</a></p>
+  <table class="pos"><thead><tr><th>When</th><th>What happened</th><th>Why (from the keeper)</th><th>Transaction</th></tr></thead><tbody id="htable"><tr><td colspan="4" class="mute">Loading…</td></tr></tbody></table>
+  <h3 id="radarh">Rug Radar</h3>
+  <p class="mute" style="margin:-4px 0 10px">Who holds this pool's liquidity, what's locked, and anything an LP should know, read from Solana every few minutes.</p>
+  <div id="radar" class="mute">Loading…</div>
   </section>
   <div class="links" id="links"></div>
 </main>
