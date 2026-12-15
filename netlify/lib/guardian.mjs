@@ -1,0 +1,29 @@
+// Morph Guardian: shared constants for the hosted guardian (guardian-src/) and its API (functions/guardian.mjs).
+//
+// The guardian is a small program on a server that watches positions whose owners made it their position "operator".
+// Meteora's program lets an operator pull a position's liquidity, but only back into the OWNER's own token accounts:
+// an attempt to withdraw anywhere else fails with "Withdraw to wrong token account" (tested on mainnet by simulation).
+// So the guardian can protect a position in a dump, and can never take the funds.
+
+// The guardian's public key. Its private key is made on the guardian server at install and never leaves it.
+// Empty until the server is set up: the site then hides the guardian panel.
+export const GUARDIAN_PUBKEY = "";
+
+// Byte offset of `operator` in a DLMM PositionV2 account (8-byte discriminator, then lb_pair, owner, liquidity_shares,
+// reward_infos, fee_infos, bin ids, timestamps, claimed amounts). Worked out from the program's IDL.
+export const OP_OFFSET = 7960;
+export const OWNER_OFFSET = 40;
+
+export const DEFAULTS = { drop: 20, window: 15 };
+export const DROPS = [10, 15, 20, 25, 30, 40];
+export const WINDOWS = [5, 15, 30, 60];
+
+export function cleanSettings(s) {
+  const drop = Number(s?.drop), window = Number(s?.window);
+  return { drop: DROPS.includes(drop) ? drop : DEFAULTS.drop, window: WINDOWS.includes(window) ? window : DEFAULTS.window };
+}
+
+// What a wallet signs to change its guardian rule. Signing a message costs nothing and moves nothing.
+export function settingsMessage(owner, s, at) {
+  return `Morph Guardian rule\nwallet: ${owner}\npull if price falls ${s.drop}% within ${s.window} minutes\ntime: ${at}`;
+}
