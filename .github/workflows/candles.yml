@@ -1,0 +1,22 @@
+name: Backtest data
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  candles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node scripts/fetch-candles.mjs
+      - name: Commit the data
+        run: |
+          git config user.name "morph-data"
+          git config user.email "morph-data@users.noreply.github.com"
+          git add data/candles
+          git commit -m "Backtest data: 30-minute candles [skip ci]" || echo "no changes"
+          git push
