@@ -47,6 +47,12 @@ export default handle(async (req) => {
   if (!q) throw new HttpError(400, "bad json");
   if (q.action === "programs") return { devnet: B.BOND_PROGRAMS.devnet || null, mainnet: B.BOND_PROGRAMS["mainnet-beta"] || null };
   const { cluster, conn, program } = await clusterOf(q.cluster);
+  if (q.action === "status") {
+    // the page polls here on mainnet: the public RPC refuses browser requests
+    const sigs = (Array.isArray(q.sigs) ? q.sigs : []).slice(0, 10).map(String);
+    const r = await conn.getSignatureStatuses(sigs);
+    return { statuses: r.value.map((s) => (s ? { err: s.err, confirmationStatus: s.confirmationStatus } : null)) };
+  }
 
   if (q.action === "create") {
     const dev = pubkey(q.dev, "dev wallet"), poolKey = pubkey(q.pool, "pool");
