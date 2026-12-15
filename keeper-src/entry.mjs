@@ -100,8 +100,11 @@ async function main() {
     let p = Math.max(0, Number(f.pool) || 0), o = Math.max(0, Number(f.owner) || 0), t = Math.max(0, Number(f.treasury) || 0);
     const tw = typeof f.treasuryWallet === "string" && B58.test(f.treasuryWallet) && f.treasuryWallet !== me ? f.treasuryWallet : null;
     if (!tw) { o += t; t = 0; } // no treasury wallet set: its share stays with the owner
+    // Referral: whoever referred this keeper gets part of the treasury's share (never more than it, never from the owner's)
+    const rw = tw && typeof f.referrer === "string" && B58.test(f.referrer) && f.referrer !== me && f.referrer !== tw ? f.referrer : null;
+    const r = rw ? Math.min(t, Math.max(0, Number(f.referral) || 0)) : 0;
     const sum = p + o + t; if (!(sum > 0)) return null;
-    return { pool: p / sum, owner: o / sum, treasury: t / sum, treasuryWallet: tw };
+    return { pool: p / sum, owner: o / sum, treasury: (t - r) / sum, treasuryWallet: tw, referral: r / sum, referrer: r > 0 ? rw : null };
   })();
   const pctS = (x) => `${Math.round(x * 1000) / 10}%`;
   const trigger = Number(cfg.trigger) || 0.6, every = Math.max(30, Number(cfg.checkEverySeconds) || 60), cap = Number(cfg.maxReMorphsPerDay) || 24;
@@ -117,7 +120,7 @@ async function main() {
   say(`Morph Keeper running for ${me}`);
   say(`Instinct: agents are scored on fees minus what price moves take from them${cfg.swarm?.netFitness === false ? " (off in settings: fees only)" : ""}.`);
   if (aOpt.enabled) say(`Armor: Range Rescue ${aOpt.rescue ? "on" : "off"}, auto-compound ${aOpt.compound ? `at ${aOpt.compoundAtSol} SOL of fees` : "off"}, Truth Card on${aOpt.telegram ? ", Telegram alerts on" : ""}.`);
-  if (split) say(`Fee split: ${pctS(split.pool)} of LP fees back into your shape, ${pctS(split.owner)} to your wallet${split.treasury ? `, ${pctS(split.treasury)} to the Morph treasury ${split.treasuryWallet}` : ""}.`);
+  if (split) say(`Fee split: ${pctS(split.pool)} of LP fees back into your shape, ${pctS(split.owner)} to your wallet${split.treasury ? `, ${pctS(split.treasury)} to the Morph treasury ${split.treasuryWallet}` : ""}${split.referrer ? `, ${pctS(split.referral)} to the wallet that referred you ${split.referrer}` : ""}.`);
   if (cfg.backstopPool?.enabled === true) say(`Fee Ladder: ${ldOpt.enabled ? `on. The share in the Backstop's higher-fee pool follows volatility (${Math.round(ldOpt.minShare * 100)}–${Math.round(ldOpt.maxShare * 100)}%), moved at most every ${ldOpt.everyMin} min` : "off in settings"}.`);
   say(`Regime: ${rgOpt.enabled ? `on. Reads the pool's 5-minute candles every ${rgOpt.everyMin} min; when the market switches between chop, trend, pump, dump and quiet, the Swarm evolves early` : "off in settings"}.`);
   say(`Launch Armor: ${laOpt.enabled ? `on for a pool's first ${laOpt.hours}h (wider shape, ${laOpt.minMinutesBetween} min between price re-morphs, ${laOpt.slippagePct}% slippage${laOpt.pauseMarketMaker ? ", no market-maker top-ups" : ""})` : "off in settings"}. JIT Watch: on.`);
@@ -154,24 +157,31 @@ async function main() {
   // account for this coin (created if missing) and coin into exactly that account. Nothing else, nothing more.
   const splitOnly = (tx, treasury, maxLamports, maxCoin) => treasuryTxOk(tx, { me, mint: cfg.coin || COIN, treasury, maxLamports, maxCoin });
   // send the treasury what it's owed once it adds up to something worth a transaction (smaller bits wait)
-  async function payTreasury(price) {
-    const sp = state.split; if (!split?.treasuryWallet || !sp) return;
-    const sol = sp.owedSol || 0, coin = sp.owedCoin || 0;
+  // send the treasury (and the referrer, if any) what they're owed once it adds up to something worth a transaction
+  async function payOne(price, wallet, k, label) {
+    const sp = state.split || {};
+    const sol = sp[`owed${k}Sol`] || 0, coin = sp[`owed${k}Coin`] || 0;
     const sendSol = sol >= 0.002 ? sol : 0, sendCoin = coin * price >= 0.002 ? coin : 0;
     if (!sendSol && !sendCoin) return;
     try {
-      const f = await api("/api/fee-split", { owner: me, treasury: split.treasuryWallet, mint: cfg.coin || COIN, sol: sendSol, coin: sendCoin });
+      const f = await api("/api/fee-split", { owner: me, treasury: wallet, mint: cfg.coin || COIN, sol: sendSol, coin: sendCoin });
       const tx = Transaction.from(Buffer.from(f.tx, "base64"));
-      if (!splitOnly(tx, split.treasuryWallet, BigInt(Math.floor(sendSol * 1e9)), sendCoin)) throw new Error("treasury transaction has unexpected instructions, refusing to sign");
+      if (!splitOnly(tx, wallet, BigInt(Math.floor(sendSol * 1e9)), sendCoin)) throw new Error(`${label} transaction has unexpected instructions, refusing to sign`);
       tx.partialSign(key);
       const sig = await sendSigned(tx.serialize().toString("base64"));
-      state.split = { ...sp, owedSol: sol - sendSol, owedCoin: coin - sendCoin, paidSol: (sp.paidSol || 0) + sendSol, paidCoin: (sp.paidCoin || 0) + sendCoin, lastPaid: Date.now() };
+      const cur = state.split || {};
+      state.split = { ...cur, [`owed${k}Sol`]: sol - sendSol, [`owed${k}Coin`]: coin - sendCoin, [`paid${k}Sol`]: (cur[`paid${k}Sol`] || 0) + sendSol, [`paid${k}Coin`]: (cur[`paid${k}Coin`] || 0) + sendCoin, [`last${k}Paid`]: Date.now() };
       saveState(state);
-      say(`  treasury share sent: ${sendSol.toFixed(4)} SOL${sendCoin ? ` + ${Math.round(sendCoin).toLocaleString()} coin` : ""}  https://solscan.io/tx/${sig}`);
-    } catch (e) { say(`  treasury share not sent yet (${e.message}); it stays in your wallet and is tried again next re-morph.`); }
+      say(`  ${label} share sent: ${sendSol.toFixed(4)} SOL${sendCoin ? ` + ${Math.round(sendCoin).toLocaleString()} coin` : ""}  https://solscan.io/tx/${sig}`);
+    } catch (e) { say(`  ${label} share not sent yet (${e.message}); it stays in your wallet and is tried again next re-morph.`); }
+  }
+  async function payTreasury(price) {
+    if (split?.treasuryWallet) await payOne(price, split.treasuryWallet, "", "treasury");
+    if (split?.referrer) await payOne(price, split.referrer, "Ref", "referrer");
   }
   const splitReport = () => split ? { pool: split.pool, owner: split.owner, treasury: split.treasury, treasuryWallet: split.treasuryWallet,
-    toPool: state.split?.toPool || 0, toOwner: state.split?.toOwner || 0, toTreasury: (state.split?.paidSol || 0), treasuryCoin: state.split?.paidCoin || 0, owedSol: state.split?.owedSol || 0 } : null;
+    toPool: state.split?.toPool || 0, toOwner: state.split?.toOwner || 0, toTreasury: (state.split?.paidSol || 0), treasuryCoin: state.split?.paidCoin || 0, owedSol: state.split?.owedSol || 0,
+    referral: split.referral || 0, referrer: split.referrer || null, toReferrer: state.split?.paidRefSol || 0, referrerCoin: state.split?.paidRefCoin || 0, owedRefSol: state.split?.owedRefSol || 0 } : null;
   // Instinct summary for the report: fees vs what price moves took, all time and this generation, and the outside price gap
   function instinctReport() {
     const g = state.swarm; if (!g) return null;
@@ -687,9 +697,10 @@ async function main() {
               const fx = Number(r.before.feeX) || 0, fy = Number(r.before.feeY) || 0, px = Number(r.price) || pos.price, v = fy + fx * px;
               const sp = state.split || {};
               state.split = { ...sp, toPool: (sp.toPool || 0) + v * split.pool, toOwner: (sp.toOwner || 0) + v * split.owner,
-                owedSol: (sp.owedSol || 0) + fy * split.treasury, owedCoin: (sp.owedCoin || 0) + fx * split.treasury };
+                owedSol: (sp.owedSol || 0) + fy * split.treasury, owedCoin: (sp.owedCoin || 0) + fx * split.treasury,
+                owedRefSol: (sp.owedRefSol || 0) + fy * (split.referral || 0), owedRefCoin: (sp.owedRefCoin || 0) + fx * (split.referral || 0) };
               saveState(state);
-              if (v > 0) say(`  fee split: ${(v * split.pool).toFixed(4)} SOL back in, ${(v * split.owner).toFixed(4)} SOL to you${split.treasury ? `, ${(v * split.treasury).toFixed(4)} SOL owed to the treasury` : ""} (worth, at today's price).`);
+              if (v > 0) say(`  fee split: ${(v * split.pool).toFixed(4)} SOL back in, ${(v * split.owner).toFixed(4)} SOL to you${split.treasury ? `, ${(v * split.treasury).toFixed(4)} SOL owed to the treasury` : ""}${split.referral ? `, ${(v * split.referral).toFixed(4)} SOL owed to your referrer` : ""} (worth, at today's price).`);
               await payTreasury(px);
             }
             if (r.volatility?.factor) { state = { ...state, lastVolFactor: r.volatility.factor }; saveState(state); }
