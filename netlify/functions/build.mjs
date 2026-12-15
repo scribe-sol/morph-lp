@@ -7,7 +7,7 @@
 // extra approval. If that would make a transaction too big, it's left out and the position is listed in guardianLater.
 import { ComputeBudgetProgram, Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
 import BN from "bn.js";
-import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority } from "../lib/dlmm.mjs";
+import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority, livePriority, capCompute } from "../lib/dlmm.mjs";
 import { creatorOf, requireDev } from "../lib/creator.mjs";
 import { registerCoin } from "../lib/registry.mjs";
 import { referCoin } from "../lib/referral.mjs";
@@ -47,6 +47,7 @@ export default handle(async (req) => {
   const active = await dlmm.getActiveBin();
   const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
 
+  const micro = await livePriority(conn, [dlmm.pubkey]);
   const keys = Array.isArray(body.positionKeys) ? body.positionKeys.slice(0, legs.length).map((k) => pubkey(k, "position key")) : null;
   const txs = [], positions = [], legIndex = [], guardianLater = [];
   const wantGuardian = body.guardian === true && !!GUARDIAN_PUBKEY;
@@ -70,7 +71,8 @@ export default handle(async (req) => {
       },
       slippage,
     });
-    withPriority(tx);
+    capCompute(tx, 400_000); // the SDK falls back to 1.4M units when it can't simulate
+    withPriority(tx, micro);
     tx.feePayer = user;
     if (wantGuardian) {
       // The SDK sizes the compute limit to the deposit alone, so the extra instruction gets its own headroom. Then the
