@@ -60,6 +60,11 @@ export default handleCached(15, async (req) => {
       positions, morph: morph.has(pool) || pool === "9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG", keeper,
     });
   }
+  // a keeper's Fee Ladder pool (the 2% "Backstop" pool) is run by the keeper reporting for the main pool
+  for (const p of pools) if (!p.keeper) {
+    const main = pools.find((m) => m.keeper?.backstopPool === p.pool);
+    if (main) p.keeper = { at: main.keeper.at, backstopOf: main.pool };
+  }
   pools.sort((a, b) => Number(b.morph) - Number(a.morph) || (b.valueSol ?? 0) - (a.valueSol ?? 0));
   const tot = (k) => pools.reduce((t, p) => t + (p[k] ?? 0), 0);
   return { owner: me, pools, totalValueSol: tot("valueSol"), totalFeesSol: tot("feesSol") };
