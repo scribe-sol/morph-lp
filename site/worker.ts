@@ -1,7 +1,7 @@
 // Runs evolution off the main thread so the app stays smooth.
 import { decode } from "../src/core/genome.js";
 import { Candles, MarketPath, mirrorPath, synthPath, REGIMES, windowsFromCandles } from "../src/core/market.js";
-import { presetGrid } from "../src/core/presets.js";
+import { presetGrid, bidAskSol, SOL_DEPTHS } from "../src/core/presets.js";
 import { makeRng } from "../src/core/rng.js";
 import { DEFAULT_SIM, score, SimParams } from "../src/core/sim.js";
 import { evolve, GenerationReport } from "../src/core/evolve.js";
@@ -80,6 +80,11 @@ onmessage = (e: MessageEvent) => {
     const sc = score(decode(p.genes), test, sim, risk);
     const f = p.name.split("-")[0];
     if (!fam.has(f) || fam.get(f)!.s.fitness < sc.fitness) fam.set(f, { name: p.name, s: sc, genes: Array.from(p.genes) });
+  }
+  // One-sided SOL Bid-Ask ladders, placed once: judged against simply holding the SOL.
+  for (const d of SOL_DEPTHS) {
+    const shape = bidAskSol(d, sim.binStep);
+    fam.set(`solbid${d}`, { name: `solbid-${d}`, s: score(shape, test, sim, risk), genes: undefined as any, shape } as any);
   }
   postMessage({ type: "presets", rows: [...fam.values()] });
   gen = evolve(train, { population: s.pop, generations: s.gens, seed: s.seed, riskAversion: risk, immigrants: 3, sim });

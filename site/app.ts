@@ -1,6 +1,6 @@
 import { connectWallet, toast } from "./wallet";
 import { getRef } from "./ref";
-import { decode, encode, render, Genes } from "../src/core/genome.js";
+import { decode, encode, render, Genes, Shape } from "../src/core/genome.js";
 import { spot } from "../src/core/presets.js";
 import type { Candles } from "../src/core/market.js";
 import type { Score } from "../src/core/sim.js";
@@ -29,9 +29,15 @@ let GENS = 50;
 let history: { best: number; mean: number }[] = [];
 let ghosts: Genes[] = [];
 let lastKey = "";
-let champ: { genes: Genes; test: Score } | null = null;
+let champ: { genes: Genes; test: Score; shape?: Shape; label?: string } | null = null;
 let top: { genes: Genes; fitness: number; origin: string }[] = [];
-let presets: { name: string; s: Score; genes?: number[] }[] = [];
+let presets: { name: string; s: Score; genes?: number[]; shape?: Shape }[] = [];
+// the shape on show and on deploy: the evolved one, or a SOL-only Bid-Ask ladder when that tested better
+const champShape = (): Shape => champ!.shape ?? decode(champ!.genes);
+// a SOL-only ladder sits below the price, which holds SOL only when SOL is the pool's quote token (Y)
+const solLadders = () => (pool && pool.mintY !== SOL ? [] : presets.filter((p) => p.shape));
+const meteoraPresets = () => presets.filter((p) => p.genes);
+const presetLabel = (name: string) => name.startsWith("solbid-") ? `Bid-Ask, SOL only, ${name.slice(7)}% deep, placed once` : `Meteora ${name.replace("-R", " ±")} bins`;
 let doneResolve: ((ok: boolean) => void) | null = null;
 let shortCap = 0;
 let wallet: any = null;
@@ -291,7 +297,7 @@ function onWorker(e: MessageEvent) {
   const m = e.data;
   if (m.type === "error") { status(m.message, true); running = false; syncButtons(); doneResolve?.(false); doneResolve = null; return; }
   if (m.type === "presets") { presets = m.rows; return; }
-  if (m.type === "done") { running = false; finished = true; syncButtons(); drawAll(); doneResolve?.(true); doneResolve = null; return; }
+  if (m.type === "done") { running = false; finished = true; pickChampion(); syncButtons(); drawAll(); doneResolve?.(true); doneResolve = null; return; }
   if (m.type === "gen") {
     history.push({ best: m.best.score.fitness, mean: m.mean });
     const key = m.best.genes.join();
@@ -332,7 +338,7 @@ function drawHero() {
     if (b % 30 === 0 && b !== 0) s += `<text x="${x}" y="${H - 16}" class="tl" text-anchor="middle">${b > 0 ? "+" : ""}${b} bins</text>`;
   }
   if (champ) {
-    const best = render(decode(champ.genes));
+    const best = render(champShape());
     const all = [best, ...ghosts.map((g) => render(decode(g)))];
     const max = Math.max(...all.map((w) => Math.max(...w))) * 1.05;
     ghosts.forEach((g, i) => { s += `<path d="${shapePath(render(decode(g)), W, H, MB, max)}" class="ghost" style="opacity:${0.08 + (i / ghosts.length) * 0.22}"/>`; });
@@ -340,6 +346,13 @@ function drawHero() {
   }
   s += `<line x1="${W / 2}" x2="${W / 2}" y1="0" y2="${H}" class="ptr"/><text x="${W / 2 + 6}" y="14" class="pl">price now</text>`;
   svg.innerHTML = s;
+}
+
+// Once the search ends, a one-sided SOL ladder takes the deploy slot if it scored better on the held-out test data.
+function pickChampion() {
+  if (!champ) return;
+  const best = solLadders().reduce<(typeof presets)[number] | null>((a, b) => (!a || b.s.fitness > a.s.fitness ? b : a), null);
+  if (best && best.shape && best.s.fitness > champ.test.fitness) champ = { genes: champ.genes, test: best.s, shape: best.shape, label: presetLabel(best.name) };
 }
 
 function drawChart() {
@@ -366,13 +379,13 @@ function drawPop() {
 
 function drawBoard() {
   if (!champ || !presets.length) { $("board").innerHTML = ""; for (const k of ["k-score", "k-edge", "k-vs"]) $(k).textContent = "—"; return; }
-  const rows = [{ name: "Morph evolved", s: champ.test, me: true }, ...presets.map((p) => ({ name: `Meteora ${p.name.replace("-R", " ±")} bins`, s: p.s, me: false }))];
+  const rows = [{ name: champ.label ? `Picked: ${champ.label}` : "Morph evolved", s: champ.test, me: true }, ...[...meteoraPresets(), ...solLadders().filter((p) => p.s !== champ!.test)].map((p) => ({ name: presetLabel(p.name), s: p.s, me: false }))];
   const lo = Math.min(...rows.map((r) => r.s.fitness), 0), hi = Math.max(...rows.map((r) => r.s.fitness), 0), span = hi - lo || 1;
   $("board").innerHTML = rows.sort((a, b) => b.s.fitness - a.s.fitness).map((r) => {
     const left = ((Math.min(r.s.fitness, 0) - lo) / span) * 100, width = (Math.abs(r.s.fitness) / span) * 100;
     return `<div class="row${r.me ? " me" : ""}"><span class="nm">${esc(r.name)}</span><span class="track"><i style="left:${left}%;width:${Math.max(width, 0.5)}%"></i><b style="left:${(-lo / span) * 100}%"></b></span><span class="v">${pct(r.s.fitness)}</span><span class="sub">return ${pct(r.s.meanExcess)} · σ ${pct(r.s.stdExcess)} · worst ${pct(r.s.worst)} · fees ${pct(r.s.meanFees)}</span></div>`;
   }).join("");
-  const bp = presets.reduce((a, b) => (a.s.fitness > b.s.fitness ? a : b));
+  const bp = (meteoraPresets().length ? meteoraPresets() : presets).reduce((a, b) => (a.s.fitness > b.s.fitness ? a : b));
   $("k-score").textContent = pct(champ.test.fitness);
   $("k-edge").textContent = pct(champ.test.meanExcess);
   $("k-vs").textContent = pct(champ.test.fitness - bp.s.fitness);
@@ -381,7 +394,7 @@ function drawBoard() {
 
 function currentLegs() {
   if (!champ) return null;
-  const plan = planSegments(decode(champ.genes), 6);
+  const plan = planSegments(champShape(), 6);
   const budget = Number(($("budget") as HTMLInputElement).value) || 0;
   const legs = pool ? amountsFor(plan, budget, pool.price) : plan.segments.map((s) => ({ ...s, amountX: 0, amountY: 0 }));
   return { plan, legs };
@@ -498,17 +511,17 @@ function loadStrategy(poolAddr: string, owner: string): Strategy | null {
 function storeStrategy(st: Strategy) { try { localStorage.setItem(stratKey(st.pool, st.owner), JSON.stringify(st)); } catch { /* storage unavailable */ } }
 function strategyFromChampion(owner: string, positions: string[]): Strategy | null {
   if (!pool || !champ) return null;
-  const shape = decode(champ.genes);
+  const shape = champShape();
   const plan = planSegments(shape, 6);
   return {
     pool: pool.address, owner, positions, slippagePct: 1, savedAt: new Date().toISOString(),
     legs: plan.segments.map((g) => ({ fromOffset: g.fromOffset, toOffset: g.toOffset, xValueShare: g.xValueShare, yValueShare: g.yValueShare, valueShare: g.valueShare })),
-    halfWidth: shape.halfWidth, trigger: shape.rebalanceTrigger, genes: Array.from(champ.genes),
+    halfWidth: shape.halfWidth, trigger: shape.rebalanceTrigger, genes: champ.shape ? [] : Array.from(champ.genes),
   };
 }
-function strategyFromGenes(owner: string, positions: string[], genes: Genes | number[], maxSeg = 6): Strategy | null {
+function strategyFromGenes(owner: string, positions: string[], genes: Genes | number[], maxSeg = 6, given?: Shape): Strategy | null {
   if (!pool) return null;
-  const shape = decode(genes as Genes);
+  const shape = given ?? decode(genes as Genes);
   const plan = planSegments(shape, maxSeg);
   return {
     pool: pool.address, owner, positions, slippagePct: 1, savedAt: new Date().toISOString(),
@@ -754,6 +767,13 @@ async function readCoin(token: string, solIn: number): Promise<CoinRead> {
   }
   const ageH = a.launchpad_details?.completed_at ? (Date.now() - Date.parse(a.launchpad_details.completed_at)) / 3_600_000 : NaN;
   if (Number.isFinite(ageH) && ageH < 24) { lines.push(`graduated ${ageH < 1 ? "under an hour" : Math.round(ageH) + "h"} ago`); risk += 0.2; }
+  // Entry check: the riskiest times to start an LP are the first day and a half of a coin's life and right after a
+  // sharp drop. Neither blocks the deploy; both ask first.
+  if (Number.isFinite(ageH) && ageH < 36) flags.push(`the coin graduated only ${ageH < 1 ? "under an hour" : Math.round(ageH) + " hours"} ago: new coins often fall hard in their first day or two, and liquidity below the price buys all the way down`);
+  if (c.length > 73) {
+    const ch = c.at(-1)! / c.at(-73)!, coinMove = pool && pool.mintY !== SOL ? 1 / ch - 1 : ch - 1; // last 6h of 5-minute candles, in SOL per coin
+    if (Number.isFinite(coinMove) && coinMove <= -0.2) flags.push(`the coin is down ${Math.round(-coinMove * 100)}% in the last 6 hours: starting into a fall means the SOL side keeps buying as it drops`);
+  }
   const pSol = pool && pool.price > 0 ? (pool.mintY === SOL ? pool.price : 1 / pool.price) : 0; // SOL per coin
   const solUsd = Number(t.price_usd) > 0 && pSol > 0 ? Number(t.price_usd) / pSol : 0;
   if (solUsd > 0 && liq > 0 && solIn * solUsd > liq * 0.5) lines.push(`your ${solIn} SOL would be a big share of this pool, so expect price to move through your bins often`);
@@ -854,16 +874,17 @@ async function morphIt() {
       sleep(20000).then(() => false),
     ]);
     if (!finishedOk) { doneResolve = null; worker?.terminate(); worker = null; running = false; syncButtons(); }
-    const cands: { name: string; fit: number; genes: number[] }[] = [
-      ...(champ ? [{ name: "Morph's evolved shape", fit: champ.test.fitness, genes: champ.genes as unknown as number[] }] : []),
-      ...presets.filter((p) => p.genes).map((p) => ({ name: `Meteora ${p.name.replace("-R", " ±")} bins`, fit: p.s.fitness, genes: p.genes! }))];
+    const cands: { name: string; fit: number; genes: number[]; shape?: Shape }[] = [
+      ...(champ && !champ.shape ? [{ name: "Morph's evolved shape", fit: champ.test.fitness, genes: champ.genes as unknown as number[] }] : []),
+      ...meteoraPresets().map((p) => ({ name: presetLabel(p.name), fit: p.s.fitness, genes: p.genes! })),
+      ...solLadders().map((p) => ({ name: presetLabel(p.name), fit: p.s.fitness, genes: [] as number[], shape: p.shape }))];
     if (!cands.length) cands.push({ name: "Meteora spot ±34 bins", fit: 0, genes: Array.from(encode(spot(34, 1.0))) });
     const win = cands.reduce((a, b) => (b.fit > a.fit ? b : a));
-    S.done(win.name.startsWith("Morph") ? "Morph's evolved shape won" : `a standard ${esc(win.name.split(" ")[1] ?? "")} shape won this time`);
+    S.done(win.name.startsWith("Morph") ? "Morph's evolved shape won" : win.shape ? `a SOL-only Bid-Ask ladder won this time (${esc(win.name.split(", ")[2] ?? "")}): no swap, it only buys below today's price` : `a standard ${esc(win.name.split(" ")[1] ?? "")} shape won this time`);
 
     // 4) size it to the SOL you put in (plus any of the coin you already hold) and deploy
     S.step("Deploying your liquidity");
-    const plan = planSegments(decode(win.genes as unknown as Genes), 3);
+    const plan = planSegments(win.shape ?? decode(win.genes as unknown as Genes), 3);
     const bal = await (await fetch(`/api/balance?owner=${owner}&mint=${token}`)).json();
     const solIsY = pool!.mintY === SOL, price = pool!.price; // Y per X
     const xs = plan.segments.reduce((a, g) => a + g.xValueShare, 0), ys = plan.segments.reduce((a, g) => a + g.yValueShare, 0);
@@ -883,7 +904,7 @@ async function morphIt() {
     const ok = await confirmBox(`Open ${legs.length} Meteora positions in the shape Morph picked, with <b>${fmt(solIsY ? Y : X)} SOL</b>${coinAmt > 0 ? ` and <b>${fmt(coinAmt)} ${symC}</b>` : ` (SOL only: you hold none of the coin, so liquidity goes below the price)`}? Meteora also holds about ${(legs.length * RENT_POSITION).toFixed(2)} SOL as a refundable deposit${newArrays ? `, plus about ${(newArrays * RENT_BINARRAY).toFixed(2)} SOL one-time price storage for the new pool` : ""}. Your wallet will show every transaction.`);
     if (!ok) throw new Error("Stopped before depositing.");
     const opened = await openLegs(owner, legs, (h) => S.note(h));
-    const st = strategyFromGenes(owner, opened, win.genes, 3); if (st) storeStrategy(st);
+    const st = strategyFromGenes(owner, opened, win.genes, 3, win.shape); if (st) storeStrategy(st);
     S.done();
 
     // 5) keep re-morphing as the chart moves
