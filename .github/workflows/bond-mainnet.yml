@@ -71,9 +71,12 @@ jobs:
           done
           echo "not funded in time"; exit 1
       - name: Deploy (immutable)
+        # Sent straight to the validators (not through the public RPC, which rate-limits a 400-transaction upload).
+        # If it can't finish in 25 minutes it stops, and the next step sends everything back.
+        timeout-minutes: 25
         run: |
           solana program deploy target/deploy/morph_bond.so --program-id /tmp/program.json --keypair /tmp/deployer.json \
-            --final --max-sign-attempts 50 --with-compute-unit-price 200000 --use-rpc
+            --final --max-sign-attempts 50 --with-compute-unit-price 200000
           solana program show $PROGRAM --keypair /tmp/deployer.json || true
       - name: Send everything left back
         if: always()
