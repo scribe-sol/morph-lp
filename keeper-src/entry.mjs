@@ -14,6 +14,7 @@ import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport, sleepGenom
 import { treasuryTxOk } from "./feesplit.mjs";
 import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJarvis } from "./jarvis.mjs";
 import { ladderOpts, ladderTarget, ladderPlan, initLadder, recordLadder, ladderReport } from "./ladder.mjs";
+import { regimeOpts, readRegime, tickRegime, regimeReport } from "./regime.mjs";
 import { launchOpts, launchPhase, launchHold, launchReport } from "./launch.mjs";
 import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport } from "./armor.mjs";
 
@@ -107,7 +108,7 @@ async function main() {
   const qOpt = quietOpts(cfg);
   const jOpt = jarvisOpts(cfg);
   const aOpt = armorOpts(cfg);
-  const ldOpt = ladderOpts(cfg), laOpt = launchOpts(cfg);
+  const ldOpt = ladderOpts(cfg), laOpt = launchOpts(cfg), rgOpt = regimeOpts(cfg);
   // Armor alerts: a line in the log, an entry in the public feed on /live, and a Telegram message if one is set up
   const alert = (kind, text) => {
     say(text);
@@ -118,6 +119,7 @@ async function main() {
   if (aOpt.enabled) say(`Armor: Range Rescue ${aOpt.rescue ? "on" : "off"}, auto-compound ${aOpt.compound ? `at ${aOpt.compoundAtSol} SOL of fees` : "off"}, Truth Card on${aOpt.telegram ? ", Telegram alerts on" : ""}.`);
   if (split) say(`Fee split: ${pctS(split.pool)} of LP fees back into your shape, ${pctS(split.owner)} to your wallet${split.treasury ? `, ${pctS(split.treasury)} to the Morph treasury ${split.treasuryWallet}` : ""}.`);
   if (cfg.backstopPool?.enabled === true) say(`Fee Ladder: ${ldOpt.enabled ? `on. The share in the Backstop's higher-fee pool follows volatility (${Math.round(ldOpt.minShare * 100)}–${Math.round(ldOpt.maxShare * 100)}%), moved at most every ${ldOpt.everyMin} min` : "off in settings"}.`);
+  say(`Regime: ${rgOpt.enabled ? `on. Reads the pool's 5-minute candles every ${rgOpt.everyMin} min; when the market switches between chop, trend, pump, dump and quiet, the Swarm evolves early` : "off in settings"}.`);
   say(`Launch Armor: ${laOpt.enabled ? `on for a pool's first ${laOpt.hours}h (wider shape, ${laOpt.minMinutesBetween} min between price re-morphs, ${laOpt.slippagePct}% slippage${laOpt.pauseMarketMaker ? ", no market-maker top-ups" : ""})` : "off in settings"}. JIT Watch: on.`);
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
   let legs = null; const done = [];
@@ -185,7 +187,8 @@ async function main() {
         armor: aOpt.enabled ? armorReport(state, state.truthCard || null) : undefined,
         ladder: bpOn() && state.bpMigrated ? ladderReport(state.ladder, state.ladderNow?.plan, state.ladderNow?.t) : undefined,
         launch: state.launchPhase ? launchReport(state.launchPhase, laOpt) : undefined,
-        jit: state.jit || undefined });
+        jit: state.jit || undefined,
+        regime: regimeReport(state.regime) || undefined });
       const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(text), key.secretKey.slice(0, 32)));
       await api("/api/swarm", { report: text, sig }); lastReport = Date.now();
     } catch (e) { if (Date.now() - lastReport > 30 * 60_000) say(`(couldn't publish the swarm report: ${e.message})`); }
@@ -390,13 +393,32 @@ async function main() {
           // Sleep mode: an hour that ran asleep isn't judged, so nothing evolves and Jarvis gives no strikes
           const asleepNow = qOpt.enabled !== false && qOpt.sleep !== false && !!state.quiet?.sleep;
           if (asleepNow && restGeneration(state.swarm, swarmMinutes)) say(`Asleep: generation ${state.swarm.generation} restarts its clock. A dead hour isn't counted, so no evolution and no strikes from Jarvis.`);
-          const ev = asleepNow ? null : evolve(state.swarm, swarmMinutes, Math.random, (agent, w) => {
+          // Regime: when the market changes character (chop → pump, trend → quiet...), evolve early instead of waiting out the hour
+          let regimeShift = null;
+          if (rgOpt.enabled && Date.now() - (state.regime?.at || 0) > rgOpt.everyMin * 60_000) {
+            try {
+              const t1 = Math.floor(Date.now() / 1000), t0 = t1 - 2 * 3600;
+              const j = await (await fetch(`https://dlmm.datapi.meteora.ag/pools/${cfg.pool}/ohlcv?timeframe=5m&start_time=${t0}&end_time=${t1}`)).json();
+              const rt = tickRegime(state.regime, readRegime(j.data || []), rgOpt);
+              state = { ...state, regime: rt.r };
+              if (rt.changed) {
+                regimeShift = rt.changed;
+                const l = rt.r.last;
+                alert("regime", `Market regime: ${rt.changed.from} → ${rt.changed.to} (last hour ${l.movePct > 0 ? "+" : ""}${l.movePct}%, volume ${l.volumeRatio}× the hour before). ${asleepNow ? "Asleep, so the Swarm waits." : `The Swarm evolves now instead of at the end of the hour${Date.now() - state.swarm.startedAt < rgOpt.minGenMinutes * 60_000 ? ` (once the generation is ${rgOpt.minGenMinutes} min old)` : ""}.`}`);
+              }
+            } catch { state = { ...state, regime: { ...(state.regime || {}), at: Date.now() } }; }
+            saveState(state);
+          }
+          if (regimeShift) state = { ...state, regimeEvolve: true };
+          const genMin = state.regimeEvolve ? Math.min(swarmMinutes, rgOpt.minGenMinutes) : swarmMinutes;
+          const ev = asleepNow ? null : evolve(state.swarm, genMin, Math.random, (agent, w) => {
             const p = pickWidth(state.memory, agent, w);
             if (p.why === "memory") say(`Memory: ${agent} width ${w} → ${p.width}, the width remembered shapes earned most at.`);
             return p.width;
           });
           if (!ev && !asleepNow) { const n = nudge(state.memory, state.swarm); if (n) { say(`Memory: ${n}`); swarmDue = true; state = { ...state, swarmPending: true }; legs = legsOf(state.swarm); if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop"); } }
           if (ev) {
+            if (state.regimeEvolve) { ev.entry.regime = state.regime?.name || null; state = { ...state, regimeEvolve: false }; }
             const a = ev.entry.weightsAfter, f = ev.entry.fees;
             say(`Swarm evolved to generation ${state.swarm.generation}. Fees last generation: Scalper ${f.scalper.toFixed(4)}, Flank ${f.flank.toFixed(4)}, Backstop ${f.backstop.toFixed(4)} SOL. New split: Scalper ${Math.round(a.scalper * 100)}%, Flank ${Math.round(a.flank * 100)}%, Backstop ${Math.round(a.backstop * 100)}%.`);
             legs = legsOf(state.swarm);
