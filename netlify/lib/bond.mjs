@@ -17,12 +17,14 @@ export const MEMO_ID = new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcH
 export const TOKEN_ID = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 export const TOKEN22_ID = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 // Where the Bond program lives. Mainnet stays empty until an outside audit passes.
+// The first devnet program (6PuQ…) has the bug the AI review found (audit C-01). Kept only to read it.
+export const BOND_LOCK_PAUSED = { devnet: true };
 export const BOND_PROGRAMS = {
   devnet: "6PuQGaJnyR68DGFKrPVqjEHRhtmzikGvL3uM9v6NyBvP",
   "mainnet-beta": process.env.MORPH_BOND_PROGRAM || "",
 };
 // Same numbers as the program (lib.rs)
-export const ANCHOR_BAND_BPS = 1500, ANCHOR_SPEED_BPS_PER_HOUR = 2000, MIN_LOCK_DAYS = 1, MAX_LOCK_DAYS = 3650;
+export const ANCHOR_BAND_BPS = 1500, ANCHOR_SPEED_BPS_PER_HOUR = 2000, ANCHOR_MAX_BANK_SECS = 3600, ANCHOR_MIN_AGE = 300, MIN_LOCK_DAYS = 1, MAX_LOCK_DAYS = 3650;
 const SPOT_IMBALANCED = 6; // on-chain StrategyType index
 
 const sha = (s) => createHash("sha256").update(s).digest();
@@ -65,6 +67,7 @@ export function decodeBond(data) {
     id: d.readBigUInt64LE(232), lockDays: d.readUInt16LE(240), createdAt: Number(d.readBigInt64LE(242)), unlockAt: Number(d.readBigInt64LE(250)),
     anchorBin: d.readInt32LE(258), anchorAt: Number(d.readBigInt64LE(262)),
     depositedX: d.readBigUInt64LE(270), depositedY: d.readBigUInt64LE(278), bump: d[286],
+    refBin: d.length >= 299 ? d.readInt32LE(287) : d.readInt32LE(258), movedAt: d.length >= 299 ? Number(d.readBigInt64LE(291)) : Number(d.readBigInt64LE(262)),
   };
 }
 export async function readBond(conn, program, bond) {
@@ -76,17 +79,36 @@ export async function readBond(conn, program, bond) {
 }
 
 // The program's price fence, computed the same way, so the keeper never removes liquidity it can't put back.
+/** One anchor step: follows the active bin at ANCHOR_SPEED_BPS_PER_HOUR, at most an hour banked. */
 export function nextAnchor(anchor, anchorAt, active, binStep, now) {
-  const elapsed = Math.max(0, now - anchorAt);
-  const step = Math.floor(Math.floor((ANCHOR_SPEED_BPS_PER_HOUR * elapsed) / 3600) / Math.max(1, binStep));
+  const start = Math.max(anchorAt, now - ANCHOR_MAX_BANK_SECS);
+  const elapsed = Math.max(0, now - start), bs = Math.max(1, binStep);
+  const step = Math.floor(Math.floor((ANCHOR_SPEED_BPS_PER_HOUR * elapsed) / 3600) / bs);
   const gap = active - anchor;
-  return anchor + Math.max(-step, Math.min(step, gap));
+  if (Math.abs(gap) <= step) return { anchor: active, at: now };
+  const moved = Math.max(-step, Math.min(step, gap));
+  const cost = Math.ceil((Math.abs(moved) * bs * 3600) / ANCHOR_SPEED_BPS_PER_HOUR);
+  return { anchor: anchor + moved, at: Math.min(now, start + cost) };
 }
+/** Bond::follow: the anchor moves at most once per ANCHOR_MIN_AGE seconds. */
+export function follow(b, active, binStep, now) {
+  const s = { anchorBin: b.anchorBin, anchorAt: b.anchorAt, refBin: b.refBin ?? b.anchorBin, movedAt: b.movedAt ?? b.anchorAt };
+  if (now - s.movedAt < ANCHOR_MIN_AGE) return s;
+  const n = nextAnchor(s.anchorBin, s.anchorAt, active, binStep, now);
+  if (n.anchor !== s.anchorBin) { s.refBin = s.anchorBin; s.anchorBin = n.anchor; s.movedAt = now; }
+  s.anchorAt = n.at;
+  return s;
+}
+/** Bond::reference: the anchor as it stood at least ANCHOR_MIN_AGE seconds ago. */
+export const reference = (s, now) => (now - s.movedAt >= ANCHOR_MIN_AGE ? s.anchorBin : s.refBin);
+/** Can liquidity be added right now, and which side? (SOL only at or below the reference, coin only at or above.) */
 export function fenceOk(bond, active, binStep, now = Math.floor(Date.now() / 1000)) {
-  const anchor = nextAnchor(bond.anchorBin, bond.anchorAt, active, binStep, now);
+  const s = follow(bond, active, binStep, now), ref = reference(s, now);
   const band = Math.max(1, Math.floor(ANCHOR_BAND_BPS / Math.max(1, binStep)));
-  return { ok: Math.abs(active - anchor) <= band, anchor, band, gap: active - anchor };
+  const ok = Math.abs(active - ref) <= band;
+  return { ok, anchor: s.anchorBin, reference: ref, band, gap: active - ref, allowX: ok && active >= ref, allowY: ok && active <= ref, moves: s.anchorBin !== bond.anchorBin };
 }
+
 
 // ---------------------------------------------------------------- instructions
 const m = (pubkey, isWritable = false, isSigner = false) => ({ pubkey: new PublicKey(pubkey), isWritable, isSigner });
@@ -147,6 +169,9 @@ export function claimFeesIx({ b, pair, operator, position, lo, hi, devX, devY, t
   ], Buffer.concat([ixDisc("claim_fees"), i32(lo), i32(hi)]));
 }
 
+export function pokeAnchorIx({ b, operator }) {
+  return ix(b.program, [m(operator, true), m(b.address, true), m(b.lbPair)], ixDisc("poke_anchor"));
+}
 export function closePositionIx({ b, operator, position }) {
   return ix(b.program, [m(operator, true, true), m(b.address), m(position, true), m(eventAuthority()), m(DLMM_ID)], ixDisc("close_position"));
 }
@@ -171,8 +196,18 @@ export async function buildBondReshape({ conn, dlmm, b, operator, legs, centerBi
   const pair = dlmm.lbPair, active = pair.activeId, binStep = pair.binStep;
   // removing is never fenced; only putting liquidity back is (legs = [] just unwinds into the vault)
   const fence = fenceOk(b, active, binStep);
-  if (legs.length && !fence.ok) return { skipped: `price moved too fast for the Bond's fence (${fence.gap} bins from its anchor, band ${fence.band}); it waits for the anchor to catch up`, fence };
   const tx = (ixs, units = 400_000) => { const t = new Transaction(); t.add(...cu(units), ...ixs); return t; };
+  const stamp = (list) => getLatest().then(({ blockhash, lastValidBlockHeight }) => { list.forEach((t) => { t.feePayer = operator; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight; }); return list; });
+  const getLatest = () => conn.getLatestBlockhash("confirmed");
+  // Reshaping takes everything out first. Only do it when both sides can go back in; otherwise
+  // just let the anchor follow the price (a cheap poke) and wait.
+  if (legs.length && !(fence.allowX && fence.allowY)) {
+    const why = !fence.ok
+      ? `price is ${fence.gap} bins from the Bond's reference price (band ${fence.band})`
+      : `price is ${fence.gap > 0 ? "above" : "below"} the Bond's reference price, so only one side could go back in`;
+    const txs = fence.moves ? await stamp([tx([pokeAnchorIx({ b, operator })], 50_000)]) : [];
+    return { skipped: `${why}; waiting for the reference to catch up (it follows at most 20% an hour, checked against where it stood 5 minutes earlier)`, fence, txs, kinds: txs.map(() => "poke") };
+  }
   const txs = [], kinds = [], signers = [];
   const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
   const tokenXProgram = dlmm.tokenX.owner ?? TOKEN_ID, tokenYProgram = dlmm.tokenY.owner ?? TOKEN_ID;
