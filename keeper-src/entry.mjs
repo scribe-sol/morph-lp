@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync, existsSync, appendFileSync } from "node:fs
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
+import { checkTx } from "./txguard.mjs";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
 import { initialGenome, legsOf, creditFees, evolve, report, restGeneration, markout } from "./swarm.mjs";
@@ -100,6 +101,11 @@ async function sendSigned(b64) {
 async function main() {
   const key = loadKey();
   const me = key.publicKey.toBase58();
+  // Every transaction the website builds is checked instruction by instruction before this keeper signs it
+  // (keeper-src/txguard.mjs): only Meteora pool moves into and out of this wallet's own accounts, wrapping its
+  // own SOL, its own creator-fee claims, Morph Guardian as operator, and a priority fee under the cap.
+  const GUARDIAN = "D7GP66tVcLhSwTAhwcGYfFeE3dgmkhwHhC8veSvXc4mf";
+  const guardOpts = () => ({ me, guardian: GUARDIAN, maxPrioritySol: Number(cfg.maxPrioritySol) > 0 ? Number(cfg.maxPrioritySol) : 0.002 });
   if (cfg.devWallet && me !== cfg.devWallet) throw new Error(`dev-key.txt is the key for ${me}, but this keeper is set up for the wallet ${cfg.devWallet}. Paste that wallet's key.`);
   // Fee split (community keepers): the LP fees claimed on each re-morph go part back into the shape, part stays with
   // the owner, part goes to the Morph treasury. Not set = 100% back into the shape, as before.
@@ -260,7 +266,7 @@ async function main() {
     const b = await api("/api/build", { pool: cfg.pool, user: me, slippagePct: 2, legs: legsAmt });
     for (const t of b.txs) {
       const tx = Transaction.from(Buffer.from(t, "base64"));
-      if (tx.feePayer?.toBase58() !== me) throw new Error("refusing to sign: transaction is not paid by your wallet");
+      { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
       tx.partialSign(key);
       const sig = await sendSigned(tx.serialize().toString("base64"));
       say(`  open done  https://solscan.io/tx/${sig}`);
@@ -281,7 +287,7 @@ async function main() {
   const signAndSend = async (b64s, kinds) => {
     for (let i = 0; i < b64s.length; i++) {
       const tx = Transaction.from(Buffer.from(b64s[i], "base64"));
-      if (tx.feePayer?.toBase58() !== me) throw new Error("refusing to sign: transaction is not paid by your wallet");
+      { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
       tx.partialSign(key);
       const sig = await sendSigned(tx.serialize().toString("base64"));
       say(`  ${kinds?.[i] || "tx"} done  https://solscan.io/tx/${sig}`);
@@ -727,7 +733,7 @@ async function main() {
           let ok = true;
           for (let i = 0; i < r.txs.length; i++) {
             const tx = Transaction.from(Buffer.from(r.txs[i], "base64"));
-            if (tx.feePayer?.toBase58() !== me) throw new Error("refusing to sign: transaction is not paid by your wallet");
+            { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
             tx.partialSign(key);
             try { const sig = await sendSigned(tx.serialize().toString("base64")); say(`  ${r.kinds[i]} done  https://solscan.io/tx/${sig}`); }
             catch (e) { say(`  ${r.kinds[i]} failed: ${e.message}`); ok = false; break; }
