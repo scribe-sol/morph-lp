@@ -127,6 +127,7 @@
     <p><b>Range Rescue.</b> Out-of-range liquidity earns nothing on DLMM. The keeper already re-morphs before price reaches the edge; if price still gets out after the daily re-morph limit is used up, Range Rescue rebuilds anyway, up to 6 times a day. The dashboard tracks time in range over 24 hours, 7 days and 30 days.</p>
     <p><b>Auto-compound.</b> DLMM fees don't compound on their own. Once unclaimed LP fees reach 0.03 SOL and nothing has re-morphed for 3 hours, the keeper claims them and puts them back into the shape (community LPs: the part their fee split sends back). Change it with <code>"armor": { "compoundAtSol": 0.05, "compoundEveryHours": 6 }</code>, or turn it off with <code>"autoCompound": false</code>.</p>
     <p><b>Truth Card.</b> From the moment a keeper with Armor starts, it tracks what sat in the pool and everything added since: SOL and coin from the wallet, creator fees. It compares today's value (including unclaimed fees, the Backstop's pool, and anything taken out through a fee split) with simply holding all of that at today's price. The result shows on the dashboard's Armor tab, losses included, and downloads as an image.</p>
+    <p><b>vs holding 50/50.</b> The Truth Card also compares Morph against the simplest thing an LP could do instead: take each deposit, keep half as SOL and half as the coin at that moment's price, and never touch it. Morph's side is the liquidity's value now plus everything taken out. Earning fees isn't the same as beating holding, so this number shows whether Morph actually did, gains and losses alike. On a card that existed before this was added, the starting deposit counts from the start and anything added later counts from the day the number appeared.</p>
     <p><b>Alerts.</b> Out of range, back in range, Jarvis retirements and rollbacks, sleep and wake, Last Stand burns and failed re-morphs show in the Armor tab. To get them on Telegram, make a bot with @BotFather, message it once, and add <code>"telegram": { "botToken": "…", "chatId": "…" }</code> under <code>"armor"</code> (or fill both fields on the keeper page). The token stays in settings.json on your computer.</p>
 
     <h2 id="instinct">Instinct</h2>
@@ -193,7 +194,7 @@
     <ul>
       <li><b>Liquidity</b>: price, liquidity, whether it's in range, unclaimed fees, the shape on a chart, and each position.</li>
       <li><b>Swarm</b>: each agent's share, width and fees, the generation, and the Memory.</li>
-      <li><b>Armor</b>: the Truth Card (value vs holding), time in range, and alerts.</li>
+      <li><b>Armor</b>: the Truth Card (value vs holding, and vs holding 50/50), time in range, and alerts.</li>
       <li><b>Keeper</b>: online or offline, last check-in, running since, Jarvis, and the extras that are on. The keeper checks in at least every 5 minutes with a report signed by its wallet, so nobody else can post one.</li>
       <li><b>Activity</b>: every move the wallet made on this coin's pool, with its transaction.</li>
     </ul>
