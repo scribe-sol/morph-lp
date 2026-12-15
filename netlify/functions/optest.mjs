@@ -35,6 +35,7 @@ export default handle(async (req) => {
   const ataT = [getAssociatedTokenAddressSync(mx, T, true, px), getAssociatedTokenAddressSync(my, T, true, py)];
   const ataO = [getAssociatedTokenAddressSync(mx, DEV, true, px), getAssociatedTokenAddressSync(my, DEV, true, py)];
   const mkAta = [createAssociatedTokenAccountIdempotentInstruction(DEV, ataT[0], T, mx, px), createAssociatedTokenAccountIdempotentInstruction(DEV, ataT[1], T, my, py)];
+  const mkAtaO = [createAssociatedTokenAccountIdempotentInstruction(DEV, ataO[0], DEV, mx, px), createAssociatedTokenAccountIdempotentInstruction(DEV, ataO[1], DEV, my, py)];
   const d = p.positionData;
   const built = await dlmm.removeLiquidity({ user: T, position: p.publicKey, fromBinId: d.lowerBinId, toBinId: d.upperBinId, bps: new BN(10000), shouldClaimAndClose: false });
   const rmTx = [built].flat()[0];
@@ -44,10 +45,11 @@ export default handle(async (req) => {
   // control: the same removal with no operator set (T is a stranger) should fail
   const [A, B, C] = await Promise.all([
     sim(conn, [...mkAta, setOp, ...rm], DEV),
-    sim(conn, [setOp, ...toOwner], DEV),
+    sim(conn, [...mkAtaO, setOp, ...toOwner], DEV),
     sim(conn, [...mkAta, ...rm], DEV),
   ]);
   return { position: p.publicKey.toBase58(), operator: T.toBase58(), rmInstructions: rm.length,
+    dbg: { ataT: ataT.map(String), ataO: ataO.map(String), px: String(px), py: String(py), mx: String(mx), my: String(my), allIx: rmTx.instructions.map((ix) => String(ix.programId)), keys: rm[0] ? rm[0].keys.map((k) => String(k.pubkey).slice(0, 8) + (k.isSigner ? "*" : "") + (k.isWritable ? "w" : "")) : [] },
     A_operator_to_own_wallet: A, B_operator_to_owner_wallet: B, C_stranger_no_operator: C };
 });
 
