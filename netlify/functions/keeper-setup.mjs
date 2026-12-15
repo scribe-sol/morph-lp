@@ -1,4 +1,5 @@
-// GET /api/keeper-setup?mint=<coin>[&pool=<pool>][&owner=<wallet>]
+// GET /api/keeper-setup?mint=<coin>[&pool=<pool>][&owner=<wallet>][&ref=<wallet>]
+// ref: the wallet in the visitor's referral link; saved once for a community keeper (see lib/referral.mjs).
 // owner: set up a keeper for any wallet's own Morph liquidity in the coin's pool (community LPs), not just the dev's.
 // Everything the one-click keeper download needs for a coin: its dev wallet, and the dev's Morph (Meteora DLMM)
 // pool for it — the coin/SOL pool where the dev wallet holds positions. Read-only; no keys involved.
@@ -8,6 +9,7 @@ import { connection, DLMM, handleCached, HttpError, loadPool, pubkey } from "../
 import { positionsOf } from "../lib/rebalance.mjs";
 import { listCoins } from "../lib/registry.mjs";
 import { creatorOf } from "../lib/creator.mjs";
+import { referrerFor, REFERRAL_SHARE, TREASURY } from "../lib/referral.mjs";
 
 const SOL = "So11111111111111111111111111111111111111112";
 
@@ -64,7 +66,10 @@ export default handleCached(30, async (req) => {
     pool: main?.pool || null, pools,
     ready: !!main,
     // community keepers send this wallet 5% of their LP fees (the Morph treasury, which adds liquidity to the main pool)
-    treasury: community ? (process.env.MORPH_TREASURY || "43pSFBi2K8mQMhdS9xxtYuwHkR6WS8S4MtWcAoqMJqA2") : null,
+    treasury: community ? TREASURY : null,
+    // a referrer gets 2 of those 5 points; the LP pays the same 5% either way
+    referrer: community && main ? await referrerFor(mint.toBase58(), dev.toBase58(), u.searchParams.get("ref")) : null,
+    referralShare: REFERRAL_SHARE,
     next: main ? `Download the keeper, paste ${community ? "your wallet's" : "the dev wallet's"} key into dev-key.txt on your own PC, and start it.` :
       `${community ? "This wallet" : "This dev wallet"} has no Morph liquidity for this coin yet. Deploy it first in the Morph app, then come back.`,
   };

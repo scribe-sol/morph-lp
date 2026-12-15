@@ -8,6 +8,7 @@ import BN from "bn.js";
 import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority } from "../lib/dlmm.mjs";
 import { requireDev } from "../lib/creator.mjs";
 import { registerCoin } from "../lib/registry.mjs";
+import { referCoin } from "../lib/referral.mjs";
 
 const toUnits = (v, d) => new BN(BigInt(Math.floor(v * 10 ** d)).toString());
 
@@ -63,6 +64,8 @@ export default handle(async (req) => {
     legIndex.push(i);
   }
   await registerCoin({ pool: dlmm.pubkey.toBase58(), owner: user.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
+  // referral link: remember who brought this coin to Morph (first come, once)
+  if (body.ref) { const SOLM = "So11111111111111111111111111111111111111112", mx = dlmm.tokenX.publicKey.toBase58(); await referCoin(mx === SOLM ? dlmm.tokenY.publicKey.toBase58() : mx, user.toBase58(), String(body.ref)); }
   return { activeBinId: active.binId, txs, positions, legIndex };
 });
 
