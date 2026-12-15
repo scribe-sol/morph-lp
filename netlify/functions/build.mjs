@@ -1,7 +1,8 @@
 // POST /api/build  { pool, user, legs:[{fromOffset,toOffset,amountX,amountY}], slippagePct }
 // → one transaction per leg, each opening a Spot position over that leg's bins.
-// Each tx is partially signed by its fresh position keypair; the user's wallet adds the
-// final signature in the browser. Nothing here can move funds without the user signing.
+// positionKeys (optional, one per leg): position addresses made in the browser. Then nothing is signed here:
+// the wallet signs first and the browser adds the position key's signature after (what Phantom asks for).
+// Without them, each tx is partially signed here by a fresh position keypair (older clients). Nothing here can move funds without the user signing.
 import { Keypair } from "@solana/web3.js";
 import BN from "bn.js";
 import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority } from "../lib/dlmm.mjs";
@@ -32,15 +33,18 @@ export default handle(async (req) => {
   const active = await dlmm.getActiveBin();
   const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
 
+  const keys = Array.isArray(body.positionKeys) ? body.positionKeys.slice(0, legs.length).map((k) => pubkey(k, "position key")) : null;
   const txs = [], positions = [], legIndex = [];
   for (const [i, l] of legs.entries()) {
     // a leg entirely above price holds only X; entirely below holds only Y
     const amountX = l.toOffset < 0 ? 0 : l.amountX;
     const amountY = l.fromOffset > 0 ? 0 : l.amountY;
     if (amountX === 0 && amountY === 0) continue;
-    const position = Keypair.generate();
+    const given = keys?.[i] ?? null;
+    const position = given ? null : Keypair.generate();
+    const positionPubKey = given ?? position.publicKey;
     const tx = await dlmm.initializePositionAndAddLiquidityByStrategy({
-      positionPubKey: position.publicKey,
+      positionPubKey,
       user,
       totalXAmount: toUnits(amountX, decX),
       totalYAmount: toUnits(amountY, decY),
@@ -53,9 +57,9 @@ export default handle(async (req) => {
     });
     withPriority(tx);
     tx.feePayer = user;
-    tx.partialSign(position);
+    if (position) tx.partialSign(position);
     txs.push(tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"));
-    positions.push(position.publicKey.toBase58());
+    positions.push(positionPubKey.toBase58());
     legIndex.push(i);
   }
   await registerCoin({ pool: dlmm.pubkey.toBase58(), owner: user.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
