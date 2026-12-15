@@ -18,7 +18,7 @@ async function sim(conn, ixs, payer) {
   let size = null; try { size = tx.serialize({ requireAllSignatures: false, verifySignatures: false }).length; } catch (e) { size = String(e.message); }
   const r = await conn.simulateTransaction(tx, undefined, false).catch((e) => ({ value: { err: String(e.message), logs: [] } }));
   const v = r.value || {};
-  return { size, err: v.err ?? null, logs: (v.logs || []).filter((l) => /Error|error|failed|Program log: (?!Instruction)|success|AnchorError|constraint|owner|operator/i.test(l)).slice(-12) };
+  return { size, err: v.err ?? null, logs: (v.logs || []).filter((l) => /Error|error|failed|AnchorError|constraint|Instruction: |success/i.test(l)).slice(-14) };
 }
 
 export default handle(async (req) => {
@@ -34,7 +34,7 @@ export default handle(async (req) => {
   const px = dlmm.tokenX.owner, py = dlmm.tokenY.owner; // token programs
   const ataT = [getAssociatedTokenAddressSync(mx, T, true, px), getAssociatedTokenAddressSync(my, T, true, py)];
   const ataO = [getAssociatedTokenAddressSync(mx, DEV, true, px), getAssociatedTokenAddressSync(my, DEV, true, py)];
-  const mkAta = [createAssociatedTokenAccountIdempotentInstruction(T, ataT[0], T, mx, px), createAssociatedTokenAccountIdempotentInstruction(T, ataT[1], T, my, py)];
+  const mkAta = [createAssociatedTokenAccountIdempotentInstruction(DEV, ataT[0], T, mx, px), createAssociatedTokenAccountIdempotentInstruction(DEV, ataT[1], T, my, py)];
   const d = p.positionData;
   const built = await dlmm.removeLiquidity({ user: T, position: p.publicKey, fromBinId: d.lowerBinId, toBinId: d.upperBinId, bps: new BN(10000), shouldClaimAndClose: false });
   const rmTx = [built].flat()[0];
@@ -43,9 +43,9 @@ export default handle(async (req) => {
   const toOwner = rm.map((ix) => ({ ...ix, keys: ix.keys.map((k) => k.pubkey.equals(ataT[0]) ? { ...k, pubkey: ataO[0] } : k.pubkey.equals(ataT[1]) ? { ...k, pubkey: ataO[1] } : k) }));
   // control: the same removal with no operator set (T is a stranger) should fail
   const [A, B, C] = await Promise.all([
-    sim(conn, [...mkAta, setOp, ...rm], T),
-    sim(conn, [setOp, ...toOwner], T),
-    sim(conn, [...mkAta, ...rm], T),
+    sim(conn, [...mkAta, setOp, ...rm], DEV),
+    sim(conn, [setOp, ...toOwner], DEV),
+    sim(conn, [...mkAta, ...rm], DEV),
   ]);
   return { position: p.publicKey.toBase58(), operator: T.toBase58(), rmInstructions: rm.length,
     A_operator_to_own_wallet: A, B_operator_to_owner_wallet: B, C_stranger_no_operator: C };
