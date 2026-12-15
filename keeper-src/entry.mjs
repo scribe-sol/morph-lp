@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync, existsSync, appendFileSync } from "node:fs
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
-import { checkTx } from "./txguard.mjs";
+import { checkTx, txCostSol } from "./txguard.mjs";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
 import { initialGenome, legsOf, creditFees, evolve, report, restGeneration, markout } from "./swarm.mjs";
@@ -82,8 +82,11 @@ function legsFrom(pos) {
     });
 }
 
+// network fees paid since the Truth Card last took them in (5,000 lamports a signature + priority fee)
+let FEES_PAID = 0;
 async function sendSigned(b64) {
   const r = await api("/api/send", { txs: [b64] });
+  if (r.results?.[0]?.ok) FEES_PAID += txCostSol(b64);
   const x = r.results?.[0];
   if (!x?.ok) throw new Error(x?.err ? String(typeof x.err === "string" ? x.err : JSON.stringify(x.err)) : "send failed");
   if (x.pending) {
@@ -561,6 +564,7 @@ async function main() {
           const feesTotal = state.swarm?.total ? Object.values(state.swarm.total).reduce((a, b) => a + (Number(b) || 0), 0) : 0;
           if (!state.truth && pos.price > 0) { state = { ...state, truth: initTruth(null, { sol, coin, price: pos.price, feesTotal, now }) }; say(`Truth Card: tracking from now. ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin in the pool${bs ? "s" : ""}.`); }
           if (state.truth && state.truth.h50Sol == null) state = { ...state, truth: truth50(state.truth, pos.price, now) };
+          if (state.truth && FEES_PAID > 0) { state.truth.networkFeesSol = (state.truth.networkFeesSol || 0) + FEES_PAID; FEES_PAID = 0; }
           state = { ...state, truthCard: truthCard(state.truth, { sol, coin, price: pos.price, feesTotal, now }) };
           if (!state.lastRemorphAt) state = { ...state, lastRemorphAt: now };
           unclaimed = s.feeY + s.feeX * pos.price;
@@ -656,10 +660,19 @@ async function main() {
         }
         if (ladderUp && (restoring || migrate || state.sleepShape)) ladderUp = null;
         const due = drifted || topUp || addCoin > 0 || restoring || sweep || swarmDue || migrate || quietDue || compound || outOfRange || !!ladderUp;
+        // Optional re-morphs (a new Swarm split, quiet/sleep shape, compounding, the fee ladder, adding creator fees,
+        // idle SOL or market-maker coin) wait until `optionalRemorphHours` (default 6) after the last re-morph: every
+        // re-morph pays network fees and locks in what price moves did to the position. Price passing the trigger or
+        // leaving the range, putting funds back, and moving the Backstop never wait.
+        const gapH = cfg.optionalRemorphHours == null ? 6 : Math.max(0, Number(cfg.optionalRemorphHours) || 0);
+        const must = drifted || outOfRange || restoring || migrate;
+        const sinceLast = Date.now() - (state.lastRemorphAt || 0);
+        const tooSoon = due && !must && gapH > 0 && !!state.lastRemorphAt && sinceLast < gapH * 3_600_000;
         const today = done.filter((t) => Date.now() - t < 86_400_000).length;
         // Range Rescue: past the daily cap, still allowed a few re-morphs a day, only to get back in range
         const rescue = today >= cap && outOfRange && rescueAllowed(state.range, aOpt);
         if (!due) say(`${state.sleepShape ? "Asleep, in shape" : "In shape"}. Price is ${Math.abs(s.drift)} bins from centre (re-morph at ${Math.ceil(trigger * s.halfWidth)}). Creator fees waiting: ${waiting.toFixed(4)} SOL.`);
+        else if (tooSoon) say(`In shape. An optional re-morph (${[swarmDue && "new Swarm split", quietDue && "quiet/sleep shape", compound && "compounding", ladderUp && "fee ladder", topUp && "creator fees", sweep && "idle SOL", addCoin > 0 && "coin top-up"].filter(Boolean).join(", ")}) waits until ${gapH}h after the last one (${(sinceLast / 3_600_000).toFixed(1)}h so far). Price is ${Math.abs(s.drift)} bins from centre (re-morph at ${Math.ceil(trigger * s.halfWidth)}).`);
         else if (today >= cap && !rescue) say(`Re-morph due, but already did ${today} in 24h (limit ${cap}). Skipping.`);
         else {
           if (rescue) { state = { ...state, range: recordRescue(state.range) }; saveState(state); say(`Range Rescue: price is outside the shape and the daily limit is used up. Rebuilding anyway (rescue ${state.range.rescueTimes.length} of ${aOpt.rescuePerDay} today).`); }

@@ -8,7 +8,7 @@
 //   wrapping SOL into this wallet's own wrapped-SOL account, closing that account back to this wallet,
 //   creating this wallet's own token accounts, memos, and claiming this wallet's own pump.fun creator fees.
 // Operators: a position's operator may only be set to Morph Guardian or to the wallet itself.
-import { PublicKey } from "@solana/web3.js";
+import { PublicKey, VersionedTransaction } from "@solana/web3.js";
 
 export const PROGRAMS = {
   CB: "ComputeBudget111111111111111111111111111111",
@@ -87,6 +87,19 @@ export function priorityLamports(ixs) {
     if (d[0] === 2) limit = BigInt(d.readUInt32LE(1));
   }
   return Number((price * limit) / 1_000_000n);
+}
+
+/**
+ * What sending a signed transaction (base64, legacy or versioned) costs the wallet in network fees, in SOL:
+ * 5,000 lamports per signature plus the priority fee it asks for. Rent for new accounts isn't counted (it comes back).
+ */
+export function txCostSol(b64) {
+  try {
+    const vtx = VersionedTransaction.deserialize(Buffer.from(b64, "base64"));
+    const m = vtx.message, keys = m.staticAccountKeys;
+    const ixs = m.compiledInstructions.map((ix) => ({ programId: keys[ix.programIdIndex], data: ix.data }));
+    return (5000 * m.header.numRequiredSignatures + priorityLamports(ixs)) / 1e9;
+  } catch { return 0; }
 }
 
 /**

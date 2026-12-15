@@ -108,11 +108,13 @@ export function truthCard(t, { sol, coin, price, feesTotal, now = Date.now() }) 
   const inSol = t.baseSol + t.addedSol + t.creatorFeesSol, inCoin = t.baseCoin + t.addedCoin;
   const hold = inSol + inCoin * price;
   const value = sol + coin * price;
-  const total = value + t.outSol;
+  // network fees come out of the wallet, not the pool, so they're taken off here: the card shows the result after every cost
+  const costs = Math.max(0, t.networkFeesSol || 0);
+  const total = value + t.outSol - costs;
   const r = (x, d = 4) => Math.round(x * 10 ** d) / 10 ** d;
   return {
     since: t.startAt, days: r((now - t.startAt) / 86_400_000, 2),
-    valueSol: r(value), holdSol: r(hold), outSol: r(t.outSol),
+    valueSol: r(value), holdSol: r(hold), outSol: r(t.outSol), networkFeesSol: r(costs, 6),
     vsHoldSol: r(total - hold), vsHoldPct: hold > 0 ? r(((total - hold) / hold) * 100, 2) : null,
     feesSol: r(Math.max(0, (feesTotal || 0) - t.feesAtStart)),
     putInSol: r(t.addedSol), putInCoin: Math.round(t.addedCoin), creatorFeesSol: r(t.creatorFeesSol),
