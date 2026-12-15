@@ -17,6 +17,10 @@ const LB = new PublicKey(LBCLMM_PROGRAM_IDS["mainnet-beta"]);
 const POS_DISC = "LgkNAEYaVX3"; // base58 of the positionV2 account discriminator [117,176,212,199,245,180,133,182]
 const SOL = "So11111111111111111111111111111111111111112";
 const DAY = 86_400_000;
+// Morph Liquidity Bond program (bond/ in this repo). Unset until it passes an outside audit and is on mainnet;
+// until then no wallet is read as bonded.
+const BOND_PROGRAM = process.env.MORPH_BOND_PROGRAM || "";
+const BOND_DISC = [224, 128, 48, 251, 182, 246, 111, 196]; // sha256("account:Bond")[0..8]
 const num = (v) => Number(v?.toString?.() ?? v ?? 0);
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
 
@@ -69,6 +73,12 @@ export default handleCached(300, async (req) => {
       const locked = isLocked(p);
       return { address: p.address, owner: p.owner, valueSol: toSol(x, y), locked, unlock: locked ? unlockAt(p) : null };
     }).filter((p) => p.valueSol > 1e-9);
+  }
+  // 2b) positions owned by a Morph Liquidity Bond are locked until the bond's unlock date, whatever the position says
+  const bonds = await readBonds(conn, [...new Set(positions.map((p) => p.owner))], pool);
+  for (const p of positions) {
+    const b = bonds.get(p.owner);
+    if (b && b.unlockAt > Date.now()) { p.locked = true; p.unlock = Math.min(p.unlock || Infinity, b.unlockAt); p.bond = true; }
   }
   const total = positions.reduce((t, p) => t + p.valueSol, 0);
   const owners = new Map();
@@ -131,9 +141,37 @@ export default handleCached(300, async (req) => {
     top: ranked.slice(0, 5).map((o) => ({ owner: o.owner, valueSol: r4(o.valueSol), sharePct: share(o.valueSol), lockedSol: r4(o.lockedSol), positions: o.positions, dev: o.owner === dev })),
     lockedSol: r4(lockedSol), lockedPct: share(lockedSol), nextUnlock,
     mintAuthority: mintLive, freezeAuthority: freezeLive,
+    bonds: [...bonds.values()].filter((b) => b.unlockAt > Date.now()).map((b) => ({
+      ...b, valueSol: r4(positions.filter((p) => p.owner === b.bond).reduce((t, p) => t + p.valueSol, 0)),
+    })),
     drains, watchingSince: history[0]?.day || null,
     flags, notes,
   };
 });
+
+// A bond account: 8-byte discriminator, then dev, keeper, lb_pair, mint_x, mint_y, vault_x, vault_y (32 each),
+// id u64, lock_days u16, created_at i64, unlock_at i64 (see bond/programs/morph-bond/src/lib.rs)
+async function readBonds(conn, owners, pool) {
+  const out = new Map();
+  if (!BOND_PROGRAM || !owners.length) return out;
+  for (let i = 0; i < owners.length; i += 100) {
+    const keys = owners.slice(i, i + 100);
+    const infos = await conn.getMultipleAccountsInfo(keys.map((k) => new PublicKey(k))).catch(() => []);
+    infos.forEach((a, j) => {
+      if (!a || a.owner.toBase58() !== BOND_PROGRAM || a.data.length < 258) return;
+      const d = a.data;
+      if (BOND_DISC.some((v, k) => d[k] !== v)) return;
+      if (new PublicKey(d.subarray(72, 104)).toBase58() !== pool) return;
+      out.set(keys[j], {
+        bond: keys[j],
+        dev: new PublicKey(d.subarray(8, 40)).toBase58(),
+        lockDays: d.readUInt16LE(240),
+        lockedAt: Number(d.readBigInt64LE(242)) * 1000,
+        unlockAt: Number(d.readBigInt64LE(250)) * 1000,
+      });
+    });
+  }
+  return out;
+}
 
 export const config = { path: "/api/radar" };
