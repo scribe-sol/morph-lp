@@ -3,10 +3,10 @@
 // positionKeys (optional, one per leg): position addresses made in the browser. Then nothing is signed here:
 // the wallet signs first and the browser adds the position key's signature after (what Phantom asks for).
 // Without them, each tx is partially signed here by a fresh position keypair (older clients). Nothing here can move funds without the user signing.
-import { Keypair } from "@solana/web3.js";
+import { Keypair, PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
 import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority } from "../lib/dlmm.mjs";
-import { requireDev } from "../lib/creator.mjs";
+import { creatorOf, requireDev } from "../lib/creator.mjs";
 import { registerCoin } from "../lib/registry.mjs";
 import { referCoin } from "../lib/referral.mjs";
 
@@ -65,7 +65,12 @@ export default handle(async (req) => {
   }
   await registerCoin({ pool: dlmm.pubkey.toBase58(), owner: user.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
   // referral link: remember who brought this coin to Morph (first come, once)
-  if (body.ref) { const SOLM = "So11111111111111111111111111111111111111112", mx = dlmm.tokenX.publicKey.toBase58(); await referCoin(mx === SOLM ? dlmm.tokenY.publicKey.toBase58() : mx, user.toBase58(), String(body.ref)); }
+  // only the coin's own dev can bring it in through a link, so nobody can claim a coin's referral by building for it
+  if (body.ref) {
+    const SOLM = "So11111111111111111111111111111111111111112", mx = dlmm.tokenX.publicKey.toBase58(), coin = mx === SOLM ? dlmm.tokenY.publicKey.toBase58() : mx;
+    const { creator } = await creatorOf(await connection(), new PublicKey(coin)).catch(() => ({}));
+    if (creator && creator === user.toBase58()) await referCoin(coin, user.toBase58(), String(body.ref));
+  }
   return { activeBinId: active.binId, txs, positions, legIndex };
 });
 

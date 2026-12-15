@@ -4,7 +4,8 @@
 import { getStore } from "@netlify/blobs";
 import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
-import { handle, HttpError } from "../lib/dlmm.mjs";
+import { handle, HttpError, loadPool } from "../lib/dlmm.mjs";
+import { saveLpRef, TREASURY } from "../lib/referral.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
@@ -28,6 +29,15 @@ export default handle(async (req) => {
   const prev = await store.get(key, { type: "json" }).catch(() => null);
   if (prev && Number(prev.at) > Number(r.at)) return { ok: true, ignored: "older than stored" };
   await store.setJSON(key, r);
+  // a community keeper's referrer is saved from its first signed report (see lib/referral.mjs)
+  const ref = r.feeSplit?.referrer;
+  if (typeof ref === "string" && B58.test(ref) && ref !== r.owner && ref !== TREASURY && !prev?.feeSplit?.referrer) {
+    try {
+      const { dlmm } = await loadPool(r.pool);
+      const SOLM = "So11111111111111111111111111111111111111112", mx = dlmm.tokenX.publicKey.toBase58();
+      await saveLpRef(mx === SOLM ? dlmm.tokenY.publicKey.toBase58() : mx, r.owner, ref);
+    } catch { /* best effort */ }
+  }
   // one snapshot per pool per day (the day's last report), so /stats can show daily and weekly numbers
   try {
     const fees = Number(r.instinct?.feesTotal) || (r.agents || []).reduce((t, a) => t + (Number(a.feesTotal) || 0), 0);
