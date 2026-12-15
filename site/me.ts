@@ -32,7 +32,7 @@ function card(p: any, i: number) {
   const coinSym = p.mintX === "So11111111111111111111111111111111111111112" ? p.symY : p.symX;
   const range = p.inRange ? `<span class="tag ok">In range</span>` : `<span class="tag warn">Out of range by ${p.binsOut} bins</span>`;
   const keeper = p.keeper?.at
-    ? (Date.now() - p.keeper.at < 15 * 60000 ? `Keeper running · last check ${ago(p.keeper.at)}` : `Keeper last seen ${ago(p.keeper.at)} (not running now)`)
+    ? (p.keeper.backstopOf ? "Your keeper's Fee Ladder pool · " : "") + (Date.now() - p.keeper.at < 15 * 60000 ? `Keeper running · last check ${ago(p.keeper.at)}` : `Keeper last seen ${ago(p.keeper.at)} (not running now)`)
     : "No keeper running. It only moves when you press Rebalance.";
   const mine = wallet?.address === shown;
   return `<div class="coin" data-i="${i}">
