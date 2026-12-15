@@ -1,0 +1,69 @@
+name: Liquidity Bond devnet deploy
+# Deploys the Bond to Solana DEVNET (test network, no real money). A throwaway deploy key is made inside this run,
+# used once, and discarded with the runner; it only ever holds devnet SOL. The program is deployed immutable
+# (--final), so nothing outlives the run but the program and bond/devnet.json.
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: bond
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bond
+      - name: Solana toolchain
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> $GITHUB_PATH
+      - name: Throwaway devnet keys
+        run: |
+          solana config set --url https://api.devnet.solana.com
+          solana-keygen new --no-bip39-passphrase --silent -o /tmp/deployer.json
+          solana-keygen new --no-bip39-passphrase --silent -o /tmp/program.json
+          echo "DEPLOYER=$(solana-keygen pubkey /tmp/deployer.json)" >> $GITHUB_ENV
+          echo "PROGRAM=$(solana-keygen pubkey /tmp/program.json)" >> $GITHUB_ENV
+      - name: Build with the devnet program id
+        run: |
+          bash fetch-deps.sh
+          sed -i "s/declare_id!(\"[^\"]*\")/declare_id!(\"$PROGRAM\")/" programs/morph-bond/src/lib.rs
+          grep -n declare_id programs/morph-bond/src/lib.rs
+          cargo build-sbf --manifest-path programs/morph-bond/Cargo.toml
+          ls -la target/deploy/morph_bond.so
+      - name: Fund the deploy key (faucet, or send devnet SOL to the address printed here)
+        run: |
+          SIZE=$(stat -c %s target/deploy/morph_bond.so)
+          NEED=$(solana rent $((SIZE * 2)) --lamports | awk '{print $2}')
+          NEED=$((NEED + 200000000))
+          echo "::notice title=Send devnet SOL here::$DEPLOYER needs $(echo "scale=2; $NEED/1000000000" | bc) devnet SOL"
+          echo "DEVNET DEPLOY ADDRESS: $DEPLOYER   NEEDS: $NEED lamports"
+          for i in $(seq 1 160); do
+            BAL=$(solana balance $DEPLOYER --lamports 2>/dev/null | awk '{print $1}'); BAL=${BAL:-0}
+            echo "balance $BAL / $NEED"
+            if [ "$BAL" -ge "$NEED" ]; then exit 0; fi
+            if [ $((i % 10)) -eq 1 ]; then solana airdrop 2 $DEPLOYER || true; fi
+            sleep 30
+          done
+          echo "not funded in time"; exit 1
+      - name: Deploy (immutable)
+        run: |
+          solana program deploy target/deploy/morph_bond.so --program-id /tmp/program.json --keypair /tmp/deployer.json --final --max-sign-attempts 30
+          solana program show $PROGRAM
+      - name: Record it
+        run: |
+          SHA=$(sha256sum target/deploy/morph_bond.so | cut -d' ' -f1)
+          printf '{\n  "cluster": "devnet",\n  "programId": "%s",\n  "deployedAt": "%s",\n  "commit": "%s",\n  "sha256": "%s",\n  "upgradeable": false,\n  "note": "Test network only. Not audited. Not on mainnet."\n}\n' "$PROGRAM" "$(date -u +%FT%TZ)" "$GITHUB_SHA" "$SHA" > devnet.json
+          cat devnet.json
+          git checkout programs/morph-bond/src/lib.rs
+          git config user.name "morph-bond"
+          git config user.email "morph-bond@users.noreply.github.com"
+          git add devnet.json
+          git commit -m "Liquidity Bond on devnet: $PROGRAM [skip ci]"
+          git push
