@@ -56,6 +56,15 @@ ARMOR (in settings.json, "armor")
 - Truth Card: your liquidity's value against simply holding what went in, on your dashboard (Armor tab).
 - Telegram alerts (optional): put a bot token and chat id in "armor.telegram". The token stays on this computer.
 
+PHASE 2
+- Instinct ("swarm.netFitness"): agents are scored on fees minus what price moves took from their positions.
+- Fee Ladder ("feeLadder"): with the Backstop's own pool on, more liquidity sits in the 2% pool when the market is
+  wild and less when it's calm. It moves at most once an hour, at most half of a pool per move.
+- Launch Armor ("launchArmor"): for a pool's first 6 hours, a wider shape easing back to normal, 3 minutes between
+  price re-morphs (out of range still rebuilds straight away), 3% slippage and no market-maker top-ups.
+- JIT Watch: reads the pool's recent transactions and counts wallets that add liquidity right before swaps and pull
+  it out seconds later. Shown on the dashboard; nothing to set.
+
 RISK
 - LP can lose money compared with just holding when the price moves a lot. Fees don't always make up for it.
 - Only add what you can afford to lose. Not financial advice.
@@ -124,6 +133,15 @@ ARMOR (in settings.json, "armor")
 - Truth Card: the liquidity's value against simply holding what went in, on the coin's dashboard (Armor tab).
 - Telegram alerts (optional): put a bot token and chat id in "armor.telegram". The token stays on this computer.
 
+PHASE 2
+- Instinct ("swarm.netFitness"): agents are scored on fees minus what price moves took from their positions.
+- Fee Ladder ("feeLadder"): with the Backstop's own pool on, more liquidity sits in the 2% pool when the market is
+  wild and less when it's calm. It moves at most once an hour, at most half of a pool per move.
+- Launch Armor ("launchArmor"): for a pool's first 6 hours, a wider shape easing back to normal, 3 minutes between
+  price re-morphs (out of range still rebuilds straight away), 3% slippage and no market-maker top-ups.
+- JIT Watch: reads the pool's recent transactions and counts wallets that add liquidity right before swaps and pull
+  it out seconds later. Shown on the dashboard; nothing to set.
+
 SAFETY
 - Your private key never leaves this computer. Morph builds the transactions; this program signs them here.
 - It only signs transactions paid by your own dev wallet, and refuses any other key.
@@ -191,6 +209,8 @@ function renderKS() {
     h += `<div class="ksg">${num({ id: "ks-comp-at", label: "…once fees waiting reach", def: 0.03, min: 0.005, max: 5, step: 0.005, unit: "SOL" })}${num({ id: "ks-comp-h", label: "…and nothing re-morphed for", def: 3, min: 0.5, max: 48, step: 0.5, unit: "hours" })}</div>`;
     h += `<div class="ksg"><div class="ksf"><label for="ks-tg-token">Telegram alerts: bot token <span class="mute">(optional)</span></label><input id="ks-tg-token" type="text" autocomplete="off" spellcheck="false" placeholder="123456:ABC…"><small>Make a bot with @BotFather. The token only goes into settings.json on your computer.</small></div>
       <div class="ksf"><label for="ks-tg-chat">Telegram chat id</label><input id="ks-tg-chat" type="text" autocomplete="off" spellcheck="false" placeholder="your chat id"><small>Message your bot once, then get the id from @userinfobot.</small></div></div>`;
+    h += chk({ id: "ks-launch", label: "Launch Armor", def: true, help: "For a pool's first 6 hours: a wider shape easing back to normal, 3 minutes between price re-morphs, 3% slippage, no market-maker top-ups." });
+    h += chk({ id: "ks-ladder", label: "Fee Ladder", def: true, help: "With the Backstop's own pool on: more liquidity in the 2% pool when the market is wild, less when it's calm. Moves at most once an hour." });
     h += `<h4>Extras <span class="mute">(off unless you turn them on)</span></h4>`;
     h += extra("ks-mm", "Market maker", "Adds coin from your wallet above price, so the coin side keeps up with the SOL side.", [
       { id: "ks-mm-share", label: "Max share of your wallet's coin per top-up", def: 25, min: 1, max: 25, step: 1, unit: "%" },
@@ -232,7 +252,8 @@ function kArmor() {
   const tok = ((document.getElementById("ks-tg-token") as HTMLInputElement | null)?.value || "").trim();
   const chat = ((document.getElementById("ks-tg-chat") as HTMLInputElement | null)?.value || "").trim();
   return { armor: { enabled: true, rangeRescue: kc("ks-rescue", true), rescuePerDay: 6, autoCompound: kc("ks-comp", true), compoundAtSol: kv("ks-comp-at", 0.03), compoundEveryHours: kv("ks-comp-h", 3),
-    telegram: tok && chat ? { botToken: tok, chatId: chat } : undefined } };
+    telegram: tok && chat ? { botToken: tok, chatId: chat } : undefined },
+    launchArmor: { enabled: kc("ks-launch", true) }, feeLadder: { enabled: kc("ks-ladder", true) } };
 }
 function kExtras() {
   const mm = kc("ks-mm", false), bp = kc("ks-bp", false), ls = kc("ks-ls", false);
