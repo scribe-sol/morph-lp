@@ -763,6 +763,7 @@ async function readCoin(token: string, solIn: number): Promise<CoinRead> {
     const gtSaw = (a.mint_authority === "yes" || a.mint_authority === "no") && (a.freeze_authority === "yes" || a.freeze_authority === "no"); // price site already reported both
     for (const f of radar.flags || []) if (!(gtSaw && authority.test(f))) { flags.push(f); risk += 0.2; }
     for (const n of radar.notes || []) lines.push(n);
+    for (const b of radar.bonds || []) lines.push(`Bonded: ${b.valueSol} SOL locked in a Morph Liquidity Bond for ${b.lockDays} days, unlocks ${new Date(b.unlockAt).toISOString().slice(0, 10)}`);
   }
   risk = Math.round(Math.max(0, Math.min(1.5, risk)) * 10) / 10;
   return { lines, risk, flags };

@@ -117,7 +117,9 @@ async function radar() {
     if (r.error) throw new Error(r.error);
     const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
     const top = (r.top || []).map((o: any) => `<tr><td><a href="https://solscan.io/account/${esc(o.owner)}" target="_blank" rel="noopener">${esc(short(o.owner))}</a>${o.dev ? " <small>(launched the coin)</small>" : ""}</td><td>${fmt(o.valueSol)} SOL</td><td>${o.sharePct}%</td><td>${o.lockedSol > 0 ? `${fmt(o.lockedSol)} SOL` : "none"}</td></tr>`).join("");
-    $("radar").innerHTML = `${(r.flags || []).map((f: string) => `<p style="color:#b3261e;margin:4px 0">⚠ ${esc(f)}</p>`).join("")}${(r.notes || []).map((n: string) => `<p style="margin:4px 0">${esc(n)}</p>`).join("")}
+    const bonded = (r.bonds || []).map((b: any) => `<p style="margin:4px 0"><b style="background:#2e7d32;color:#fff;padding:1px 8px;border-radius:9px">Bonded</b> ${fmt(b.valueSol)} SOL locked for ${b.lockDays} days, unlocks ${esc(new Date(b.unlockAt).toISOString().slice(0, 10))}. Nobody can withdraw it before then; the keeper can still reshape it.</p>`).join("");
+    const tb = document.getElementById("truthbond"); if (tb) tb.innerHTML = bonded;
+    $("radar").innerHTML = `${bonded}${(r.flags || []).map((f: string) => `<p style="color:#b3261e;margin:4px 0">⚠ ${esc(f)}</p>`).join("")}${(r.notes || []).map((n: string) => `<p style="margin:4px 0">${esc(n)}</p>`).join("")}
       ${!(r.flags || []).length ? `<p style="margin:4px 0">No red flags right now.</p>` : ""}
       <p class="mute" style="margin:4px 0">${fmt(r.totalSol)} SOL of liquidity in ${r.positions} positions from ${r.wallets} wallet${r.wallets === 1 ? "" : "s"}. Mint authority ${r.mintAuthority ? "live" : "revoked"}, freeze authority ${r.freezeAuthority ? "live" : "revoked"}.${r.watchingSince ? ` Watching for slow withdrawals since ${esc(r.watchingSince)}.` : ""}</p>
       ${top ? `<table class="pos" style="margin-top:8px"><thead><tr><th>Wallet</th><th>Liquidity</th><th>Share</th><th>Locked</th></tr></thead><tbody>${top}</tbody></table>` : ""}`;
