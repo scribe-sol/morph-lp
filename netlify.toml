@@ -54,6 +54,11 @@
   status = 200
 
 [[redirects]]
+  from = "/metrics"
+  to = "/metrics.html"
+  status = 200
+
+[[redirects]]
   from = "/me"
   to = "/me.html"
   status = 200
