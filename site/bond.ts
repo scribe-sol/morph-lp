@@ -4,6 +4,8 @@ import { connectWallet, toast } from "./wallet";
 
 declare const solanaWeb3: any;
 const CLUSTER = "devnet";
+// The first devnet program had a critical bug (found by the AI review). Locking stays off until the fixed one is deployed.
+const LOCK_PAUSED = true;
 const RPC = "https://api.devnet.solana.com";
 const $ = (id: string) => document.getElementById(id)!;
 const esc = (s: any) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" } as any)[c]);
@@ -52,7 +54,7 @@ async function connect() {
   wallet = w.provider; me = w.address;
   $("who").textContent = `Connected: ${short(me)}`;
   ($("keeper") as HTMLInputElement).placeholder = `${me} (you)`;
-  ($("lockbtn") as HTMLButtonElement).disabled = false;
+  ($("lockbtn") as HTMLButtonElement).disabled = LOCK_PAUSED;
   listMine();
 }
 
@@ -66,6 +68,7 @@ function showUnlock() {
 }
 
 async function lock() {
+  if (LOCK_PAUSED) return toast("Locking is paused until the fixed Bond is on devnet.", "err");
   if (!wallet) return connect();
   const d = days();
   if (!d) return toast("Pick a lock length from 1 to 3,650 days.", "err");
@@ -108,7 +111,7 @@ async function view() {
     box.innerHTML = `
       <p><b class="badge">Bonded</b> ${s.unlocked ? "<b>Unlocked.</b> The dev can take it back." : `Locked for ${s.lockDays} days: ${dd} days ${hh} hours left, unlocks ${esc(new Date(s.unlockAt).toLocaleString())}.`}</p>
       <dl class="kv"><dt>Dev</dt><dd>${esc(short(s.dev))}</dd><dt>Keeper</dt><dd>${esc(short(s.keeper))}</dd><dt>Pool</dt><dd><a href="${explorer("address", s.pool)}" target="_blank" rel="noopener">${esc(short(s.pool))}</a></dd>
-      <dt>In the vault</dt><dd>${fmt(s.vault.x)} X · ${fmt(s.vault.y)} Y</dd><dt>Price fence</dt><dd>${s.fence.ok ? "open: the keeper can reshape" : `waiting: price is ${s.fence.gap} bins from the anchor (band ${s.fence.band})`}</dd></dl>
+      <dt>In the vault</dt><dd>${fmt(s.vault.x)} X · ${fmt(s.vault.y)} Y</dd><dt>Price fence</dt><dd>${s.fence.allowX && s.fence.allowY ? "open: the keeper can reshape" : s.fence.ok ? `one side only: price is ${s.fence.gap > 0 ? "above" : "below"} the reference, so the keeper waits` : `waiting: price is ${s.fence.gap} bins from the reference (band ${s.fence.band})`}</dd></dl>
       ${pos ? `<table class="m"><thead><tr><th>Position (owned by the bond)</th><th>Bins</th><th>Token X</th><th>Token Y</th></tr></thead><tbody>${pos}</tbody></table>` : `<p class="mute">No positions in the pool right now; everything is in the vault.</p>`}
       <div class="acts">
         ${isDev ? `<span><input id="extdays" type="number" min="1" max="3650" step="1" placeholder="days" style="width:110px"> <button class="btn" id="extend">Extend the lock</button></span>` : ""}
