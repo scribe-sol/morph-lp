@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Morph metrics: vs holding 50/50 · Morph liquidity</title>
+<meta name="description" content="Does Morph beat holding? Every live Morph pool against holding 50/50, and the Evolution 2 backtest on 13 coins it never trained on, coin by coin.">
+<link rel="icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+.livehead{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;margin:26px 0 6px}
+.livehead h1{font-size:clamp(28px,4.4vw,46px);margin:0}
+.dot{display:inline-flex;align-items:center;gap:8px;font:500 14px Geist,sans-serif;letter-spacing:.06em;color:#fff;background:var(--acc);padding:6px 12px;border-radius:999px}
+.dot i{width:8px;height:8px;border-radius:50%;background:#fff;animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+.totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:18px 0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.stat small{display:block;color:var(--mute);font-size:13px;margin-bottom:4px}
+.stat b{font:500 24px/1.2 Geist,sans-serif;font-variant-numeric:tabular-nums}
+.stat span{display:block;color:var(--mute);font-size:13px;margin-top:4px}
+.tabs{display:flex;gap:6px;margin:6px 0 4px}.tabs button{font:500 14px Geist,sans-serif;padding:7px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);cursor:pointer}.tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+table.m{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0 18px}
+.m th{text-align:left;color:var(--mute);font-weight:400;font-size:12px;padding:8px 6px;border-bottom:1px solid var(--line)}
+.m td{padding:10px 6px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums;vertical-align:top}
+.m td small{color:var(--mute);display:block;font-size:12px}
+.bar{position:relative;height:8px;background:var(--line);border-radius:99px;min-width:90px;margin-top:6px}.bar i{position:absolute;top:0;height:100%;border-radius:99px}.bar em{position:absolute;left:50%;top:-3px;width:1px;height:14px;background:var(--mute)}
+.pos{color:#1d7a46}.neg{color:#b3261e}
+.tw{overflow-x:auto}
+.note{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:10px 0 24px;font-size:15px}
+h2{margin-top:34px}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <div><a class="btn primary" href="/app">Start</a><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
+</nav></header>
+<main class="wrap">
+  <div class="livehead"><h1>Does Morph beat holding?</h1><span class="dot"><i></i>LIVE</span></div>
+  <p class="mute">Earning fees isn't the same as making money. The honest test is the simplest alternative: take the same deposit, keep half in SOL and half in the coin, and never touch it. Every number on this page compares Morph with that, gains and losses alike.</p>
+
+  <h2>Live pools vs holding 50/50</h2>
+  <p class="mute" style="margin-top:-4px">From each keeper's latest signed report. Morph's side is the liquidity's value now plus everything taken out; holding is every deposit kept half SOL, half coin from the moment it went in.</p>
+  <div class="tw"><table class="m"><thead><tr><th>Coin</th><th>Morph (LP + taken out)</th><th>Holding 50/50</th><th>Vs holding 50/50</th><th>Price since start</th><th>LP fees</th><th>Since</th></tr></thead><tbody id="live"><tr><td colspan="7" class="mute">Loading…</td></tr></tbody></table></div>
+
+  <h2>Evolution 2, tested on coins it never saw</h2>
+  <p class="mute" style="margin-top:-4px">The evolution now controls risk too: when to exit to SOL, when to come back, how much coin to hold, and how to act in a pump, a dump or a dead market. It trained on 8 coins and was judged on 13 others, in one-week windows of real 30-minute Meteora data. These are simulations. It goes live only when the median across the unseen coins is positive and it breaks even in at least 8 of 10 windows.</p>
+  <div class="tabs"><button data-m="lp" class="on">Any LP (can sit out)</button><button data-m="coin">Coin's own pool (always in)</button></div>
+  <div class="totals" id="sum"></div>
+  <div class="tw"><table class="m"><thead><tr><th>Coin (unseen)</th><th>Evolution 2 vs holding</th><th>Weeks ≥ holding</th><th>Old Morph vs holding</th><th>Weeks ≥ holding</th><th>Worst week</th><th>Time out of pool</th><th>Typical price move</th></tr></thead><tbody id="bt"><tr><td colspan="8" class="mute">Loading…</td></tr></tbody></table></div>
+  <div class="note" id="verdict"></div>
+  <p class="mute">Raw results: <a href="/metrics/lp.json">lp.json</a> · <a href="/metrics/coin.json">coin.json</a> · <a href="https://github.com/scribe-sol/morph-lp/tree/main/data/candles" target="_blank" rel="noopener">the candles</a> · <a href="https://github.com/scribe-sol/morph-lp/blob/main/src/core/policy.ts" target="_blank" rel="noopener">the simulator</a> · <a href="/docs#evolution2">how it works</a></p>
+</main>
+<footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs">Docs</a></span></div></footer>
+<script src="/metrics.js"></script>
+<script src="/menu.js" defer></script>
+</body>
+</html>

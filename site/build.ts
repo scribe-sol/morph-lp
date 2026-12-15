@@ -4,10 +4,13 @@ import { buildSync } from "esbuild";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 const out = "site/dist";
 mkdirSync(out, { recursive: true });
-for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu"]) {
+for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu", "metrics"]) {
   buildSync({ entryPoints: [`site/${name}.ts`], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${name}.js` });
 }
 for (const f of readdirSync("site")) if (/\.(html|css|png|jpg|webp|svg|txt)$/.test(f)) copyFileSync(`site/${f}`, `${out}/${f}`);
+// the published backtest results, served as-is for /metrics
+mkdirSync(`${out}/metrics`, { recursive: true });
+for (const f of readdirSync("results/evolution2")) if (f.endsWith(".json")) copyFileSync(`results/evolution2/${f}`, `${out}/metrics/${f}`);
 // the downloadable keeper program (keeper-src/), bundled into each dev's keeper folder by /keeper
 mkdirSync(`${out}/keeper`, { recursive: true });
 buildSync({ entryPoints: ["keeper-src/entry.mjs"], bundle: true, platform: "node", format: "esm", target: "node20", outfile: `${out}/keeper/morph-keeper.mjs`, logLevel: "error",

@@ -13,6 +13,7 @@ const GROUPS: [string, [string, string, string][]][] = [
     ["/replay", "Replays", "Every re-morph, rebuilt from chain"],
     ["/coins", "Coins on Morph", "Every coin running Morph"],
     ["/stats", "Stats and proof", "Totals, weekly, signed reports"],
+    ["/metrics", "Metrics", "Morph vs holding 50/50, live and tested"],
   ]],
   ["More", [
     ["/refer", "Refer and earn", "Share a link, earn from LP fees"],
