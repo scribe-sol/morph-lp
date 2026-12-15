@@ -1,3 +1,4 @@
+import { getRef } from "./ref";
 // One-click keeper: paste a coin address, download a ready-to-run keeper folder for it.
 // The folder holds the keeper program, settings filled in for this coin, and an empty dev-key.txt.
 // The dev's private key is only ever typed into that file on their own PC; this page never sees it.
@@ -47,6 +48,7 @@ FEE SPLIT (in settings.json, "feeSplit")
 - Each re-morph claims your LP fees and splits them:
   ${Math.round(split.pool * 100)}% back into your shape, ${Math.round(split.owner * 100)}% stays in your wallet, ${Math.round(split.treasury * 100)}% to the Morph treasury${split.treasuryWallet ? ` (${split.treasuryWallet})` : " (not set yet, so that share stays with you)"}.
 - The treasury adds liquidity to the main Morph pool. Small treasury amounts wait until they add up to 0.002 SOL.
+- If a wallet referred you (feeSplit.referrer), 2 of the treasury's 5 points go to that wallet instead. You pay the same either way.
 - The keeper only signs a treasury transfer to that exact address and for at most what it owes.
 
 ARMOR (in settings.json, "armor")
@@ -322,11 +324,12 @@ async function lookup(e?: Event) {
   if (!mint) return log("Paste your coin's address.", "err");
   log(owner ? "Looking up the coin and your Morph liquidity in its pool…" : "Looking up the coin, its dev wallet and its Morph pool…");
   try {
-    const r = await fetch(`/api/keeper-setup?mint=${encodeURIComponent(mint)}${owner ? `&owner=${encodeURIComponent(owner)}` : ""}`);
+    const ref = getRef(owner || undefined);
+    const r = await fetch(`/api/keeper-setup?mint=${encodeURIComponent(mint)}${owner ? `&owner=${encodeURIComponent(owner)}` : ""}${owner && ref ? `&ref=${ref}` : ""}`);
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || "lookup failed");
     $("log").innerHTML = "";
-    if (j.community) log(`Community LP keeper for your wallet <code>${esc(short(j.wallet))}</code>. Fee split: 50% back into your shape, 45% to you, 5% to the Morph treasury.`);
+    if (j.community) log(`Community LP keeper for your wallet <code>${esc(short(j.wallet))}</code>. Fee split: 50% back into your shape, 45% to you, 5% to Morph${j.referrer ? ` (3% to the treasury, 2% to <code>${esc(short(j.referrer))}</code>, who referred you)` : " (the treasury)"}.`);
     else log(`Dev wallet: <code>${esc(short(j.devWallet))}</code> (the wallet that launched the coin).`);
     if (!j.ready) { log(esc(j.next), "err"); log(`<a href="/app?pool=${esc(j.mint)}">Open it in the Morph app</a> to deploy Morph liquidity first.`); return; }
     const p = j.pools.find((x: any) => x.pool === j.pool) || j.pools[0];
@@ -349,7 +352,8 @@ async function download() {
     const sym = ($("sym").value.trim() || "coin").toUpperCase();
     const lp = !!setup.community;
     const back = kv("ks-back", 50) / 100;
-    const split = { pool: back, owner: Math.round((0.95 - back) * 100) / 100, treasury: 0.05, treasuryWallet: setup.treasury || null };
+    const split: any = { pool: back, owner: Math.round((0.95 - back) * 100) / 100, treasury: 0.05, treasuryWallet: setup.treasury || null };
+    if (setup.referrer && setup.treasury) { split.referrer = setup.referrer; split.referral = setup.referralShare || 0.02; }
     const settings: any = lp ? {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.wallet,
       ...kBase(), creatorFeesToPool: false, topUpAtSol: 0, feeSplit: split, ...kExtras(), ...kArmor(),
