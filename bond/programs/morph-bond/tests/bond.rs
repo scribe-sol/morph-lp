@@ -130,6 +130,16 @@ async fn setup() -> Env {
             1_000_000_000_000,
         )
         .unwrap(),
+        // a real launch revokes the mint authority; the bond refuses coins that keep one
+        spl_token::instruction::set_authority(
+            &spl_token::id(),
+            &MINT_X,
+            None,
+            spl_token::instruction::AuthorityType::MintTokens,
+            &mint_auth.pubkey(),
+            &[],
+        )
+        .unwrap(),
         system_instruction::transfer(&dev.pubkey(), &dev_y, 20 * LAMPORTS_PER_SOL),
         spl_token::instruction::sync_native(&spl_token::id(), &dev_y).unwrap(),
     ];
@@ -229,6 +239,15 @@ fn create_ix(env: &Env, id: u64, days: u16, x: u64, y: u64) -> Instruction {
             amount_y: y,
         }
         .data(),
+    }
+}
+
+fn poke_ix(operator: &Pubkey, bond: Pubkey) -> Instruction {
+    Instruction {
+        program_id: morph_bond::ID,
+        accounts: morph_bond::accounts::Poke { operator: *operator, bond, lb_pair: LB_PAIR }
+            .to_account_metas(None),
+        data: morph_bond::instruction::PokeAnchor {}.data(),
     }
 }
 
@@ -467,6 +486,9 @@ const STILL_LOCKED: u32 = 6001;
 const CANNOT_SHORTEN: u32 = 6002;
 const NOT_OPERATOR: u32 = 6003;
 const PRICE_MOVED: u32 = 6006;
+const NOT_BOND_POSITION: u32 = 6009;
+const WRONG_SIDE: u32 = 6010;
+const LIVE_MINT_AUTHORITY: u32 = 6011;
 const HAS_ONE: u32 = 2001; // anchor ConstraintHasOne
 
 #[tokio::test]
@@ -703,41 +725,109 @@ async fn price_fence_blocks_adds_after_a_fast_move() {
     .await
     .unwrap();
 
-    // pretend the anchor sat 20 bins (50% at this pool's 2.5% bins) below the
-    // current price a moment ago: a fresh pump. Adding must be refused.
+    // pretend the anchor moved to 20 bins (50% at this pool's 2.5% bins) below
+    // the current price a moment ago: a fresh pump. Adding must be refused.
     let mut acct = env.ctx.banks_client.get_account(bond).await.unwrap().unwrap();
     let mut s = bond_state(&mut env.ctx, bond).await;
     let t = now(&mut env.ctx).await;
     s.anchor_bin = active - 20;
+    s.ref_bin = active - 20;
     s.anchor_at = t;
+    s.moved_at = t;
     let mut data = Vec::new();
     anchor_lang::AccountSerialize::try_serialize(&s, &mut data).unwrap();
     acct.data[..data.len()].copy_from_slice(&data);
     env.ctx.set_account(&bond, &acct.clone().into());
+    let both = |k: &Keypair, x, y| add_ix(&k.pubkey(), bond, pos.pubkey(), x, y, active);
 
-    err_has(
-        send(
-            &mut env.ctx,
-            &[add_ix(&keeper.pubkey(), bond, pos.pubkey(), X / 2, Y / 2, active)],
-            &keeper,
-            &[],
-        )
-        .await,
-        PRICE_MOVED,
-    );
+    err_has(send(&mut env.ctx, &[both(&keeper, X / 2, Y / 2)], &keeper, &[]).await, PRICE_MOVED);
 
-    // two hours later the anchor has moved 16 of the 20 bins (8 bins an hour
-    // at 2.5% bins) and the price is inside the 6-bin band again: adding works
+    // two hours idle bank only one hour of speed: the anchor moves 8 bins, not 16
     set_time(&mut env.ctx, t + 2 * 3600).await;
-    send(
-        &mut env.ctx,
-        &[add_ix(&keeper.pubkey(), bond, pos.pubkey(), X / 2, Y / 2, active)],
-        &keeper,
-        &[],
-    )
-    .await
-    .unwrap();
+    send(&mut env.ctx, &[poke_ix(&keeper.pubkey(), bond)], &keeper, &[]).await.unwrap();
+    assert_eq!(bond_state(&mut env.ctx, bond).await.anchor_bin, active - 12);
+    // still 12 bins off, outside the 6-bin band
+    set_time(&mut env.ctx, t + 2 * 3600 + 300).await;
+    err_has(send(&mut env.ctx, &[both(&keeper, X / 2, Y / 2)], &keeper, &[]).await, PRICE_MOVED);
+
+    // another hour: 8 more bins, 4 off. Right after the move, adds are still
+    // checked against the older anchor (12 off)
+    set_time(&mut env.ctx, t + 3 * 3600 + 300).await;
+    send(&mut env.ctx, &[poke_ix(&keeper.pubkey(), bond)], &keeper, &[]).await.unwrap();
     assert_eq!(bond_state(&mut env.ctx, bond).await.anchor_bin, active - 4);
+    err_has(send(&mut env.ctx, &[both(&keeper, 0, Y / 2)], &keeper, &[]).await, PRICE_MOVED);
+
+    // five minutes on, the price is inside the band. It sits above the
+    // reference, so the vault may sell coin but not buy it
+    set_time(&mut env.ctx, t + 3 * 3600 + 600).await;
+    err_has(send(&mut env.ctx, &[both(&keeper, X / 2, Y / 2)], &keeper, &[]).await, WRONG_SIDE);
+    err_has(send(&mut env.ctx, &[both(&keeper, 0, Y / 2)], &keeper, &[]).await, WRONG_SIDE);
+    send(&mut env.ctx, &[both(&keeper, X / 2, 0)], &keeper, &[]).await.unwrap();
+    // a stranger can't poke
+    let stranger = Keypair::new();
+    err_has(send(&mut env.ctx, &[poke_ix(&stranger.pubkey(), bond)], &keeper, &[&stranger]).await, NOT_OPERATOR);
+}
+
+/// Audit C-01: a position someone else owns can't receive vault tokens, even
+/// with the bond set as its DLMM operator. Audit M-01: coins whose mint
+/// authority is still live are refused.
+#[tokio::test]
+async fn refuses_foreign_positions_and_live_mints() {
+    let mut env = setup().await;
+    let dev = env.dev.insecure_clone();
+    let ix = create_ix(&env, 4, 3650, X, Y);
+    send(&mut env.ctx, &[ix], &dev, &[]).await.unwrap();
+    let bond = bond_pda(&dev.pubkey(), 4);
+    let active = active_id(&mut env.ctx).await;
+    let p = Keypair::new();
+    let init = Instruction {
+        program_id: dlmm::ID,
+        accounts: dlmm::client::accounts::InitializePosition {
+            payer: dev.pubkey(), position: p.pubkey(), lb_pair: LB_PAIR, owner: dev.pubkey(),
+            system_program: solana_sdk::system_program::id(), rent: solana_sdk::sysvar::rent::id(),
+            event_authority: event_authority(), program: dlmm::ID,
+        }.to_account_metas(None),
+        data: dlmm::client::args::InitializePosition { lower_bin_id: active - 35, width: 70 }.data(),
+    };
+    let op = Instruction {
+        program_id: dlmm::ID,
+        accounts: dlmm::client::accounts::UpdatePositionOperator {
+            position: p.pubkey(), owner: dev.pubkey(), event_authority: event_authority(), program: dlmm::ID,
+        }.to_account_metas(None),
+        data: dlmm::client::args::UpdatePositionOperator { operator: bond }.data(),
+    };
+    send(&mut env.ctx, &[init, op], &dev, &[&p]).await.unwrap();
+    // the exact attack from the audit: add the vault into the dev's own position
+    err_has(
+        send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, p.pubkey(), X, Y, active)], &dev, &[]).await,
+        NOT_BOND_POSITION,
+    );
+    // and the bond's own pair account is not a position either
+    err_has(
+        send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, LB_PAIR, X, Y, active)], &dev, &[]).await,
+        NOT_BOND_POSITION,
+    );
+    assert_eq!(balance(&mut env.ctx, vault(&bond, &MINT_X)).await, X);
+    assert_eq!(balance(&mut env.ctx, vault(&bond, &mint_y())).await, Y);
+
+    // a fresh coin whose dev still holds the mint authority
+    let m = Keypair::new();
+    let rent = env.ctx.banks_client.get_rent().await.unwrap().minimum_balance(82);
+    let dm = ata(&dev.pubkey(), &m.pubkey());
+    send(&mut env.ctx, &[
+        system_instruction::create_account(&dev.pubkey(), &m.pubkey(), rent, 82, &spl_token::id()),
+        spl_token::instruction::initialize_mint2(&spl_token::id(), &m.pubkey(), &dev.pubkey(), None, 6).unwrap(),
+        spl_associated_token_account::instruction::create_associated_token_account(&dev.pubkey(), &dev.pubkey(), &m.pubkey(), &spl_token::id()),
+        spl_token::instruction::mint_to(&spl_token::id(), &m.pubkey(), &dm, &dev.pubkey(), &[], 1_000).unwrap(),
+    ], &dev, &[&m]).await.unwrap();
+    let bond5 = bond_pda(&dev.pubkey(), 5);
+    let mut ix = create_ix(&env, 5, 30, 10, 0);
+    for a in ix.accounts.iter_mut() {
+        if a.pubkey == MINT_X { a.pubkey = m.pubkey(); }
+        if a.pubkey == vault(&bond5, &MINT_X) { a.pubkey = vault(&bond5, &m.pubkey()); }
+        if a.pubkey == env.dev_x { a.pubkey = dm; }
+    }
+    err_has(send(&mut env.ctx, &[ix], &dev, &[]).await, LIVE_MINT_AUTHORITY);
 }
 
 #[test]
@@ -746,11 +836,16 @@ fn anchor_math() {
     // bin step 100 (1%): band 15 bins, speed 20 bins/hour
     assert!(within_band(0, 15, 100));
     assert!(!within_band(0, 16, 100));
-    assert_eq!(next_anchor(0, 0, 100, 100, 0), 0);
-    assert_eq!(next_anchor(0, 0, 100, 100, 1800), 10);
-    assert_eq!(next_anchor(0, 0, 100, 100, 3600), 20);
-    assert_eq!(next_anchor(0, 0, -100, 100, 3600), -20);
-    assert_eq!(next_anchor(0, 0, 5, 100, 3600), 5);
+    assert_eq!(next_anchor(0, 0, 100, 100, 0), (0, 0));
+    assert_eq!(next_anchor(0, 0, 100, 100, 1800), (10, 1800));
+    assert_eq!(next_anchor(0, 0, 100, 100, 3600), (20, 3600));
+    assert_eq!(next_anchor(0, 0, -100, 100, 3600), (-20, 3600));
+    assert_eq!(next_anchor(0, 0, 5, 100, 3600), (5, 3600));
+    // a day idle still banks only an hour
+    assert_eq!(next_anchor(0, 0, 1000, 100, 86_400), (20, 86_400));
+    // too little time for one bin: the clock is not reset, so it can't freeze
+    assert_eq!(next_anchor(0, 0, 50, 250, 300), (0, 0));
+    assert_eq!(next_anchor(0, 0, 50, 250, 600), (1, 450));
     // a big bin step never yields a zero-width band
     assert!(within_band(0, 1, 10_000));
 }
@@ -770,6 +865,7 @@ fn encoding_vectors() {
         ("remove_liquidity", morph_bond::instruction::RemoveLiquidity { from_bin_id: -30, to_bin_id: 39, bps_to_remove: 10_000 }.data()),
         ("claim_fees", morph_bond::instruction::ClaimFees { min_bin_id: -30, max_bin_id: 39 }.data()),
         ("close_position", morph_bond::instruction::ClosePosition {}.data()),
+        ("poke_anchor", morph_bond::instruction::PokeAnchor {}.data()),
         ("withdraw", morph_bond::instruction::Withdraw { amount_x: 7, amount_y: 8 }.data()),
     ];
     let bond = morph_bond::Bond {
@@ -777,7 +873,7 @@ fn encoding_vectors() {
         mint_x: Pubkey::new_from_array([4u8; 32]), mint_y: Pubkey::new_from_array([5u8; 32]),
         vault_x: Pubkey::new_from_array([6u8; 32]), vault_y: Pubkey::new_from_array([8u8; 32]),
         id: 9, lock_days: 45, created_at: 1_765_800_000, unlock_at: 1_769_688_000, anchor_bin: -17, anchor_at: 1_765_801_234,
-        deposited_x: 123, deposited_y: 456, bump: 254, _reserved: [0u8; 64],
+        deposited_x: 123, deposited_y: 456, bump: 254, ref_bin: -16, moved_at: 1_765_801_500, _reserved: [0u8; 52],
     };
     let mut acct = Vec::new();
     anchor_lang::AccountSerialize::try_serialize(&bond, &mut acct).unwrap();
