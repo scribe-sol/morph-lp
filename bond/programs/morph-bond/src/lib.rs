@@ -1,6 +1,6 @@
 //! Morph Liquidity Bond
 //!
-//! A dev locks liquidity for 30, 90 or 365 days. The tokens and the Meteora DLMM
+//! A dev locks liquidity for any whole number of days from 1 to 3,650. The tokens and the Meteora DLMM
 //! positions are owned by the bond account (a program address), so nobody holds
 //! a key that can move them. Until the unlock time:
 //!
@@ -33,13 +33,16 @@ pub const ANCHOR_BAND_BPS: u64 = 1_500; // 15%
 /// How fast the anchor may follow the price.
 pub const ANCHOR_SPEED_BPS_PER_HOUR: u64 = 2_000; // 20% per hour
 pub const DAY: i64 = 86_400;
+/// The dev picks the lock length: any whole number of days in this range.
+pub const MIN_LOCK_DAYS: u16 = 1;
+pub const MAX_LOCK_DAYS: u16 = 3_650; // 10 years
 pub const MEMO_ID: Pubkey = pubkey!("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
 
 #[program]
 pub mod morph_bond {
     use super::*;
 
-    /// Lock `amount_x` + `amount_y` for `lock_days` (30, 90 or 365).
+    /// Lock `amount_x` + `amount_y` for `lock_days` (1 to MAX_LOCK_DAYS).
     pub fn create_bond(
         ctx: Context<CreateBond>,
         id: u64,
@@ -49,7 +52,7 @@ pub mod morph_bond {
         amount_y: u64,
     ) -> Result<()> {
         require!(
-            matches!(lock_days, 30 | 90 | 365),
+            (MIN_LOCK_DAYS..=MAX_LOCK_DAYS).contains(&lock_days),
             BondError::BadLockDays
         );
         let pair = read_pair(&ctx.accounts.lb_pair)?;
@@ -133,10 +136,10 @@ pub mod morph_bond {
         Ok(())
     }
 
-    /// Push the unlock time later. It can never move earlier.
+    /// Set the unlock to `lock_days` from now. It can only move later, never earlier.
     pub fn extend_lock(ctx: Context<DevOnly>, lock_days: u16) -> Result<()> {
         require!(
-            matches!(lock_days, 30 | 90 | 365),
+            (MIN_LOCK_DAYS..=MAX_LOCK_DAYS).contains(&lock_days),
             BondError::BadLockDays
         );
         let now = Clock::get()?.unix_timestamp;
@@ -146,7 +149,8 @@ pub mod morph_bond {
             .ok_or(BondError::Math)?;
         require!(new_unlock > bond.unlock_at, BondError::CannotShorten);
         bond.unlock_at = new_unlock;
-        bond.lock_days = lock_days;
+        // lock_days always reads as the full span, creation to unlock
+        bond.lock_days = ((new_unlock - bond.created_at + DAY - 1) / DAY).min(u16::MAX as i64) as u16;
         emit!(BondExtended { bond: bond.key(), unlock_at: new_unlock });
         Ok(())
     }
@@ -734,7 +738,7 @@ pub struct BondWithdrawn {
 
 #[error_code]
 pub enum BondError {
-    #[msg("Lock must be 30, 90 or 365 days")]
+    #[msg("Lock must be 1 to 3650 days")]
     BadLockDays,
     #[msg("Still locked")]
     StillLocked,
