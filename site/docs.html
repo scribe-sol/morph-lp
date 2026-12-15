@@ -90,11 +90,13 @@
         <tr><td>Jarvis</td><td>on</td><td>on / off</td></tr>
         <tr><td>Put creator fees into the pool (dev)</td><td>on, once 0.05 SOL is waiting</td><td>0.01–5 SOL</td></tr>
         <tr><td>Share of LP fees back into your shape (community)</td><td>50%</td><td>0–95%</td></tr>
+        <tr><td>Wallet budget (community): extra SOL the keeper may ever add from your wallet</td><td>0 SOL</td><td>0 and up</td></tr>
         <tr><td>Market maker</td><td>off</td><td>see <a href="#extras">Extras</a></td></tr>
         <tr><td>Backstop's own pool</td><td>off</td><td>pool fee 1–5%</td></tr>
         <tr><td>Last Stand (dev)</td><td>off</td><td>see <a href="#extras">Extras</a></td></tr>
       </tbody>
     </table>
+    <p><b>Wallet budget.</b> A re-morph only puts back what it took out of your position, plus the share of fees you chose. The one way new SOL from your wallet can go in is the idle-SOL sweep, and the budget caps it: at 0 (the default) the keeper never adds new SOL from your wallet, and above 0 it adds at most that much, ever. My positions shows how much of the budget has been used.</p>
     <p>pump.fun pays creator fees to the dev wallet for all of its coins together. If one wallet runs keepers for several coins, turn creator fees on for one of them only.</p>
 
     <h2 id="swarm">The Swarm</h2>

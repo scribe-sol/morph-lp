@@ -36,6 +36,7 @@ function card(p: any, i: number) {
   const keeper = p.keeper?.at
     ? (p.keeper.backstopOf ? "Your keeper's Fee Ladder pool · " : "") + (Date.now() - p.keeper.at < 15 * 60000 ? `Keeper running · last check ${ago(p.keeper.at)}` : `Keeper last seen ${ago(p.keeper.at)} (not running now)`)
     : "No keeper running. It only moves when you press Rebalance.";
+  const budget = p.keeper?.budget ? `<div class="ks">Wallet budget: ${fmt(p.keeper.budget.usedSol)} of ${fmt(p.keeper.budget.limitSol)} SOL extra used${p.keeper.budget.limitSol === 0 ? " (never adds new SOL from your wallet)" : ""}</div>` : "";
   const mine = wallet?.address === shown;
   return `<div class="coin" data-i="${i}">
     <div class="head">${p.image ? `<img src="${esc(p.image)}" alt="" onerror="this.style.visibility='hidden'">` : ""}<div><div class="nm">${pair}${p.morph ? ` <small class="mute">· Morph</small>` : ""}</div><div class="sub"><a href="https://app.meteora.ag/dlmm/${esc(p.pool)}" target="_blank" rel="noopener">${esc(short(p.pool))}</a> · bin step ${p.binStep}</div></div>${range}</div>
@@ -47,7 +48,7 @@ function card(p: any, i: number) {
       <dt>Positions</dt><dd>${p.positions.length}</dd>
       <dt>Range</dt><dd>bins ${p.lowerBinId} to ${p.upperBinId}</dd>
     </dl>
-    <div class="ks">${keeper}</div>
+    <div class="ks">${keeper}</div>${budget}
     <div class="acts">
       <button class="btn" data-act="claim" ${mine && (p.feeX > 0 || p.feeY > 0) ? "" : "disabled"}>Claim fees</button>
       <a class="btn${p.inRange ? "" : " primary"}" href="/app?pool=${esc(p.pool)}#positions">Rebalance</a>

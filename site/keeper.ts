@@ -203,7 +203,8 @@ function renderKS() {
     h += `</div>`;
     if (setup.create) h += chk({ id: "ks-create", label: "Open a v3 pool at the v2 price", def: true, help: "Only after the v2 price holds steady." });
   } else {
-    if (lp) h += `<div class="ksg">${num({ id: "ks-back", label: "Share of your LP fees put back into your shape", def: 50, min: 0, max: 95, step: 5, unit: "%", help: "The rest goes to your wallet. 5% always goes to the Morph treasury." })}</div>`;
+    if (lp) h += `<div class="ksg">${num({ id: "ks-back", label: "Share of your LP fees put back into your shape", def: 50, min: 0, max: 95, step: 5, unit: "%", help: "The rest goes to your wallet. 5% always goes to the Morph treasury." })}
+      ${num({ id: "ks-budget", label: "Wallet budget: extra SOL the keeper may ever add from your wallet", def: 0, min: 0, max: 1000, step: 0.1, unit: "SOL", help: "Re-morphs only put back what they took out of your position, plus fees. At 0 the keeper never adds new SOL from your wallet. Above 0 it may move spare wallet SOL into your shape, up to this total, ever." })}</div>`;
     else h += `${chk({ id: "ks-cfees", label: "Put creator fees into the pool", def: true })}<div class="ksg">${num({ id: "ks-topup", label: "…once this much is waiting", def: 0.05, min: 0.01, max: 5, step: 0.01, unit: "SOL" })}</div>`;
     h += `<h4>Armor</h4>`;
     h += chk({ id: "ks-rescue", label: "Range Rescue", def: true, help: "If price leaves the shape after the daily re-morph limit is used up, rebuild anyway (up to 6 times a day)." });
@@ -366,6 +367,7 @@ async function download() {
     const settings: any = lp ? {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.wallet,
       ...kBase(), creatorFeesToPool: false, topUpAtSol: 0, feeSplit: split, ...kExtras(), ...kArmor(),
+      walletBudgetSol: Math.max(0, kv("ks-budget", 0)), ...(kv("ks-budget", 0) > 0 ? { walletSolReserve: 0.1, sweepMinSol: Math.min(0.2, Math.max(0.01, kv("ks-budget", 0))) } : {}),
     } : {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.devWallet,
       ...kBase(), creatorFeesToPool: kc("ks-cfees", true), topUpAtSol: kv("ks-topup", 0.05), ...kExtras(), ...kArmor(),
