@@ -14,9 +14,10 @@ const RUST = {
   "remove_liquidity": "5055d14818ceb16ce2ffffff270000001027",
   "claim_fees": "52fbe99c0c34b8cae2ffffff27000000",
   "close_position": "7b86510031446262",
+  "poke_anchor": "55be23beb3bd7274",
   "withdraw": "b712469c946da12207000000000000000800000000000000"
 };
-const ACCOUNT = "e08030fbb6f66fc4010101010101010101010101010101010101010101010101010101010101010102020202020202020202020202020202020202020202020202020202020202020303030303030303030303030303030303030303030303030303030303030303040404040404040404040404040404040404040404040404040404040404040405050505050505050505050505050505050505050505050505050505050505050606060606060606060606060606060606060606060606060606060606060606080808080808080808080808080808080808080808080808080808080808080809000000000000002d0040f83f6900000000c04b7b6900000000efffffff12fd3f69000000007b00000000000000c801000000000000fe00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+const ACCOUNT = "e08030fbb6f66fc4010101010101010101010101010101010101010101010101010101010101010102020202020202020202020202020202020202020202020202020202020202020303030303030303030303030303030303030303030303030303030303030303040404040404040404040404040404040404040404040404040404040404040405050505050505050505050505050505050505050505050505050505050505050606060606060606060606060606060606060606060606060606060606060606080808080808080808080808080808080808080808080808080808080808080809000000000000002d0040f83f6900000000c04b7b6900000000efffffff12fd3f69000000007b00000000000000c801000000000000fef0ffffff1cfe3f690000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
 
 let passed = 0;
 const t = (name, f) => { f(); passed++; console.log("  ✓", name); };
@@ -32,6 +33,7 @@ const built = {
   remove_liquidity: B.removeLiquidityIx({ b, pair, operator: z, position: z, lo: -30, hi: 39 }).data,
   claim_fees: B.claimFeesIx({ b, pair, operator: z, position: z, lo: -30, hi: 39, devX: z, devY: z }).data,
   close_position: B.closePositionIx({ b, operator: z, position: z }).data,
+  poke_anchor: B.pokeAnchorIx({ b, operator: z }).data,
   withdraw: B.withdrawIx({ b, dev: z, devX: z, devY: z, amountX: 7, amountY: 8 }).data,
 };
 for (const [name, hex] of Object.entries(RUST)) t(`${name} bytes match the program`, () => assert.equal(Buffer.from(built[name]).toString("hex"), hex));
@@ -41,6 +43,7 @@ t("bond account decodes like the program writes it", () => {
   assert.ok(d);
   assert.equal(d.lockDays, 45); assert.equal(d.createdAt, 1765800000); assert.equal(d.unlockAt, 1769688000);
   assert.equal(d.anchorBin, -17); assert.equal(d.anchorAt, 1765801234); assert.equal(d.bump, 254);
+  assert.equal(d.refBin, -16); assert.equal(d.movedAt, 1765801500);
   assert.equal(d.id, 9n); assert.equal(d.depositedX, 123n); assert.equal(d.depositedY, 456n);
   assert.equal(d.dev.toBuffer()[0], 1); assert.equal(d.keeper.toBuffer()[0], 2); assert.equal(d.lbPair.toBuffer()[0], 3); assert.equal(d.vaultY.toBuffer()[0], 8);
 });
@@ -51,16 +54,30 @@ t("lock length is checked before anything is sent", () => {
 });
 
 t("price fence matches the program's arithmetic", () => {
-  // same cases as the Rust anchor_math test: bin step 100 -> band 15 bins, 20 bins an hour
-  assert.equal(B.nextAnchor(0, 0, 100, 100, 1800), 10);
-  assert.equal(B.nextAnchor(0, 0, 100, 100, 3600), 20);
-  assert.equal(B.nextAnchor(0, 0, -100, 100, 3600), -20);
-  assert.equal(B.nextAnchor(0, 0, 5, 100, 3600), 5);
-  assert.equal(B.fenceOk({ anchorBin: 0, anchorAt: 0 }, 15, 100, 0).ok, true);
-  assert.equal(B.fenceOk({ anchorBin: 0, anchorAt: 0 }, 16, 100, 0).ok, false);
-  // the Rust integration case: 2.5% bins, anchor 20 below, two hours later it is 4 below and inside the 6-bin band
-  const f = B.fenceOk({ anchorBin: -5, anchorAt: 0 }, 15, 250, 7200);
-  assert.equal(f.anchor, 11); assert.equal(f.ok, true);
+  // same cases as the Rust anchor_math test: bin step 100 -> band 15 bins, 20 bins an hour, one hour banked at most
+  const n = (...a) => { const r = B.nextAnchor(...a); return [r.anchor, r.at]; };
+  assert.deepEqual(n(0, 0, 100, 100, 0), [0, 0]);
+  assert.deepEqual(n(0, 0, 100, 100, 1800), [10, 1800]);
+  assert.deepEqual(n(0, 0, 100, 100, 3600), [20, 3600]);
+  assert.deepEqual(n(0, 0, -100, 100, 3600), [-20, 3600]);
+  assert.deepEqual(n(0, 0, 5, 100, 3600), [5, 3600]);
+  assert.deepEqual(n(0, 0, 1000, 100, 86400), [20, 86400]);
+  assert.deepEqual(n(0, 0, 50, 250, 300), [0, 0]);
+  assert.deepEqual(n(0, 0, 50, 250, 600), [1, 450]);
+  const flat = { anchorBin: 0, anchorAt: 0, refBin: 0, movedAt: 0 };
+  assert.equal(B.fenceOk(flat, 0, 100, 10).allowX && B.fenceOk(flat, 0, 100, 10).allowY, true);
+  // the Rust integration case (2.5% bins): a pump 20 bins above the anchor
+  const pumped = { anchorBin: -5, anchorAt: 0, refBin: -5, movedAt: 0 };
+  assert.equal(B.fenceOk(pumped, 15, 250, 60).ok, false); // anchor moved < 5 min ago: no move, reference 20 off
+  let f = B.fenceOk(pumped, 15, 250, 7200); // two hours later: one hour banked, 8 bins, but checked against the old reference
+  assert.equal(f.anchor, 3); assert.equal(f.reference, -5); assert.equal(f.ok, false);
+  const s2 = B.follow(pumped, 15, 250, 7200);
+  f = B.fenceOk(s2, 15, 250, 7200 + 300); // reference now 12 off: still outside the 6-bin band
+  assert.equal(f.reference, 3); assert.equal(f.ok, false);
+  const s3 = B.follow(s2, 15, 250, 7200 + 3600 + 300); // another hour: anchor 4 off
+  assert.equal(s3.anchorBin, 11);
+  f = B.fenceOk(s3, 15, 250, 7200 + 3600 + 600); // inside the band, price above the reference: coin may go in, SOL may not
+  assert.equal(f.ok, true); assert.equal(f.allowX, true); assert.equal(f.allowY, false);
 });
 
 const K = await import("../keeper-src/bond-keeper.mjs");
