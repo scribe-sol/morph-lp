@@ -478,6 +478,7 @@ const WRONG_SIDE: u32 = 6007;
 const LIVE_MINT_AUTHORITY: u32 = 6008;
 const RISKY_MINT: u32 = 6010;
 const PRICE_MOVED: u32 = 6012;
+const POOL_NOT_OPEN: u32 = 6013;
 const HAS_ONE: u32 = 2001; // anchor ConstraintHasOne
 const TOKEN_OWNER: u32 = 2015; // anchor ConstraintTokenOwner
 
@@ -741,6 +742,36 @@ async fn no_placing_after_a_pump_or_after_the_window() {
     let p3 = Keypair::new();
     err_has(send(&mut env.ctx, &[open_ix(&dev.pubkey(), bond, p3.pubkey(), a0 - 20, 20)], &dev, &[&p3]).await, SEALED);
     err_has(send(&mut env.ctx, &[add_ix(&dev.pubkey(), bond, p.pubkey(), 0, Y, a1, a1 - 20, a1 - 1)], &dev, &[]).await, SEALED);
+}
+
+/// Audit 3 re-check R-1: pools whose creator can switch trading off, pools not open to everyone
+/// yet, disabled pools, and pools that reset their price reference too fast can't be bonded.
+#[tokio::test]
+async fn refuses_pools_that_can_be_paused_or_held() {
+    let mut env = setup().await;
+    let dev = env.dev.insecure_clone();
+    let orig = env.ctx.banks_client.get_account(LB_PAIR).await.unwrap().unwrap();
+    let size = std::mem::size_of::<dlmm::accounts::LbPair>();
+    let base: dlmm::accounts::LbPair = bytemuck::pod_read_unaligned(&orig.data[8..8 + size]);
+    let cases: Vec<(&str, Box<dyn Fn(&mut dlmm::accounts::LbPair)>)> = vec![
+        ("creator can switch it off", Box::new(|p| p.creator_pool_on_off_control = 1)),
+        ("disabled", Box::new(|p| p.status = 1)),
+        ("not activated yet", Box::new(|p| { p.activation_type = 1; p.activation_point = u64::MAX; })),
+        ("reference resets too fast", Box::new(|p| p.parameters.filter_period = 10)),
+    ];
+    for (i, (why, f)) in cases.iter().enumerate() {
+        let mut p = base;
+        f(&mut p);
+        let mut acct = orig.clone();
+        acct.data[8..8 + size].copy_from_slice(bytemuck::bytes_of(&p));
+        env.ctx.set_account(&LB_PAIR, &acct.into());
+        let ix = create_ix(&env, 20 + i as u64, 30, X, Y);
+        let r = send(&mut env.ctx, &[ix], &dev, &[]).await;
+        assert!(format!("{r:?}").contains(&format!("Custom({POOL_NOT_OPEN})")), "{why}: {r:?}");
+    }
+    env.ctx.set_account(&LB_PAIR, &orig.into());
+    let ix = create_ix(&env, 30, 30, X, Y);
+    send(&mut env.ctx, &[ix], &dev, &[]).await.unwrap();
 }
 
 #[test]
