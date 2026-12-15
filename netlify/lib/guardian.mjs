@@ -18,12 +18,15 @@ export const DEFAULTS = { drop: 20, window: 15 };
 export const DROPS = [10, 15, 20, 25, 30, 40];
 export const WINDOWS = [5, 15, 30, 60];
 
+// A rule is either { auto: true } (Jarvis picks it per coin from /api/autotune, the default) or a fixed drop/window.
 export function cleanSettings(s) {
+  if (s?.auto === true) return { auto: true };
   const drop = Number(s?.drop), window = Number(s?.window);
   return { drop: DROPS.includes(drop) ? drop : DEFAULTS.drop, window: WINDOWS.includes(window) ? window : DEFAULTS.window };
 }
 
 // What a wallet signs to change its guardian rule. Signing a message costs nothing and moves nothing.
 export function settingsMessage(owner, s, at) {
+  if (s?.auto) return `Morph Guardian rule\nwallet: ${owner}\nauto: Jarvis picks the rule for each coin\ntime: ${at}`;
   return `Morph Guardian rule\nwallet: ${owner}\npull if price falls ${s.drop}% within ${s.window} minutes\ntime: ${at}`;
 }
