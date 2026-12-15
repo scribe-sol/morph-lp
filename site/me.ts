@@ -89,6 +89,8 @@ async function sendOne(tx: any) {
 // A hosted guardian that can pull a position's liquidity back to its owner's wallet when the coin dumps fast.
 // Meteora only lets it withdraw into the owner's own accounts, so it can't take anything.
 let guard: any = null;
+const autoByPool = new Map<string, any>(); // pool -> /api/autotune answer (Jarvis's rule for that coin)
+const ruleText = (r: any) => `pull if price falls ${r.drop}% within ${r.window} min`;
 const pairOf = (pool: string) => { const p = data?.pools?.find((x: any) => x.pool === pool); return p ? `${p.symX} / ${p.symY}` : short(pool); };
 const allPositions = () => (data?.pools || []).flatMap((p: any) => p.positions.map((x: any) => x.address));
 // a running keeper already manages its pool and would put liquidity straight back after a pull, so those are left to it
@@ -102,6 +104,11 @@ async function loadGuardian() {
     const r = await fetch(`/api/guardian?owner=${shown}&positions=${list.join(",")}`); const j = await r.json();
     if (!r.ok || !j.configured) { guard = null; el.innerHTML = ""; return; }
     guard = j;
+    if (j.rule?.auto) await Promise.all((data?.pools || []).map(async (p: any) => {
+      if (autoByPool.has(p.pool)) return;
+      const a = await fetch(`/api/autotune?pool=${p.pool}`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+      if (a?.guardian) autoByPool.set(p.pool, a);
+    }));
     let wsol = 0;
     if (j.events.some((e: any) => e.ok && e.kind === "pull")) {
       const b = await fetch(`/api/balance?owner=${shown}&mint=${SOL_MINT}`).then((x) => x.json()).catch(() => null);
@@ -120,7 +127,7 @@ function renderGuard(list: string[], wsol: number) {
   el.innerHTML = `<div class="guard">
     <div class="gh"><b>Guardian</b> <small class="mute">beta</small>${status}</div>
     <p class="small" style="margin:6px 0 10px">Watches your positions 24/7, nothing to download. If a coin dumps fast, it pulls your liquidity back to <b>your wallet</b> before more of your SOL turns into a falling coin. It can't send your funds anywhere else, add liquidity, or touch the rest of your wallet: Meteora's program blocks that.</p>
-    <div class="small">Watching <b>${on.length} of ${list.length}</b> position${list.length === 1 ? "" : "s"} · Rule: pull if price falls <b>${g.rule.drop}%</b> within <b>${g.rule.window} min</b>${g.ruleSet ? "" : " (default)"}</div>
+    <div class="small">Watching <b>${on.length} of ${list.length}</b> position${list.length === 1 ? "" : "s"} · Rule: ${g.rule.auto ? "<b>Auto</b>, Jarvis picks it for each coin from how it trades" : `pull if price falls <b>${g.rule.drop}%</b> within <b>${g.rule.window} min</b> (yours, for every coin)`}</div>
     ${kp.length ? `<div class="small mute" style="margin-top:4px">${kp.length} position${kp.length === 1 ? " is" : "s are"} run by your keeper, so ${kp.length === 1 ? "it's" : "they're"} left to the keeper.</div>` : ""}
     ${g.guardian.online ? "" : `<p class="small warn" style="margin:8px 0 0">The guardian hasn't checked in for a few minutes. Your positions are as they were; it isn't watching right now.</p>`}
     ${g.guardian.lowBalance ? `<p class="small warn" style="margin:8px 0 0">The guardian is low on SOL for transaction fees.</p>` : ""}
@@ -137,7 +144,9 @@ function renderGuard(list: string[], wsol: number) {
   document.querySelectorAll(".coin[data-i]").forEach((c: any) => {
     const p = data.pools[Number(c.dataset.i)]; const n = p.positions.filter((x: any) => g.guarded.includes(x.address)).length;
     c.querySelector(".gline")?.remove();
-    c.querySelector(".ks")?.insertAdjacentHTML("afterend", `<div class="ks gline">${!n && keeperRuns(p) ? "Guardian off: your keeper runs this pool" : !n ? "Guardian off" : n < p.positions.length ? `Guardian watching ${n} of ${p.positions.length} positions` : p.positions.length === 1 ? "Guardian watching this position" : n === 2 ? "Guardian watching both positions" : `Guardian watching all ${n} positions`}</div>`);
+    const a = autoByPool.get(p.pool), r = g.rule.auto ? a?.guardian : g.rule;
+    const rr = n && r ? ` · ${ruleText(r)}${g.rule.auto ? ` (Jarvis: ${a.profile} coin)` : ""}` : "";
+    c.querySelector(".ks")?.insertAdjacentHTML("afterend", `<div class="ks gline">${!n && keeperRuns(p) ? "Guardian off: your keeper runs this pool" : !n ? "Guardian off" : n < p.positions.length ? `Guardian watching ${n} of ${p.positions.length} positions` : p.positions.length === 1 ? "Guardian watching this position" : n === 2 ? "Guardian watching both positions" : `Guardian watching all ${n} positions`}${rr}</div>`);
   });
 }
 
@@ -152,16 +161,22 @@ async function signAndSend(txB64: string[]) {
   return res.map((x) => x.sig as string);
 }
 
-function ruleBox(cur: any): Promise<{ drop: number; window: number } | null> {
+function ruleBox(cur: any): Promise<any | null> {
   return new Promise((res) => {
     const d = document.createElement("dialog");
     d.style.cssText = "border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);max-width:440px;padding:22px";
-    d.innerHTML = `<p style="margin-top:0"><b>Guardian rule</b><br><span class="small mute">Pull my liquidity back to my wallet if the price falls by</span></p>
-      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><select id="gdrop">${DROPS.map((v) => `<option ${v === cur.drop ? "selected" : ""}>${v}</option>`).join("")}</select> % within <select id="gwin">${WINDOWS.map((v) => `<option ${v === cur.window ? "selected" : ""}>${v}</option>`).join("")}</select> minutes</div>
-      <p class="small mute">Lower numbers pull sooner, but normal swings can trigger them too. Saving asks your wallet to sign a message: it costs nothing and moves nothing.</p>
+    const fixed = cur.auto ? { drop: 20, window: 15 } : cur;
+    d.innerHTML = `<p style="margin-top:0"><b>Guardian rule</b></p>
+      <label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer;margin-bottom:12px"><input type="radio" name="gmode" value="auto" ${cur.auto ? "checked" : ""} style="margin-top:4px"><span><b>Auto</b> (recommended)<small class="mute" style="display:block">Jarvis picks the rule for each coin from how it trades: looser for wild coins so normal swings don't trigger it, tighter for calm ones. Re-checked every hour.</small></span></label>
+      <label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer"><input type="radio" name="gmode" value="fixed" ${cur.auto ? "" : "checked"} style="margin-top:4px"><span><b>My own rule</b>, for every coin<span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">pull if price falls <select id="gdrop">${DROPS.map((v) => `<option ${v === fixed.drop ? "selected" : ""}>${v}</option>`).join("")}</select> % within <select id="gwin">${WINDOWS.map((v) => `<option ${v === fixed.window ? "selected" : ""}>${v}</option>`).join("")}</select> min</span></span></label>
+      <p class="small mute">Saving asks your wallet to sign a message: it costs nothing and moves nothing.</p>
       <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px"><button class="btn" value="no">Cancel</button><button class="btn primary" value="yes">Save</button></div>`;
     document.body.append(d);
-    d.addEventListener("click", (e) => { const v = (e.target as HTMLButtonElement).value; if (v === "yes" || v === "no") { const out = v === "yes" ? { drop: Number((d.querySelector("#gdrop") as any).value), window: Number((d.querySelector("#gwin") as any).value) } : null; d.close(); d.remove(); res(out); } });
+    d.querySelectorAll("select").forEach((el) => el.addEventListener("change", () => { (d.querySelector('input[value="fixed"]') as HTMLInputElement).checked = true; }));
+    d.addEventListener("click", (e) => { const v = (e.target as HTMLButtonElement).value; if (v === "yes" || v === "no") {
+      const auto = (d.querySelector('input[name="gmode"]:checked') as HTMLInputElement)?.value === "auto";
+      const out = v === "yes" ? (auto ? { auto: true } : { drop: Number((d.querySelector("#gdrop") as any).value), window: Number((d.querySelector("#gwin") as any).value) }) : null;
+      d.close(); d.remove(); res(out); } });
     d.addEventListener("cancel", () => { d.remove(); res(null); });
     d.showModal();
   });
@@ -179,13 +194,13 @@ async function guardAct(kind: string, btn: HTMLButtonElement) {
       const sig = bs58.encode(signed.signature ?? signed);
       const s = await fetch("/api/guardian", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "rule", owner: wallet.address, ...r, at, sig }) });
       const j = await s.json(); if (!s.ok) throw new Error(j.error || "couldn't save the rule");
-      toast(`Rule saved: pull if price falls ${r.drop}% within ${r.window} min.`);
+      toast(r.auto ? "Rule saved: Auto. Jarvis picks the rule for each coin." : `Rule saved: ${ruleText(r)}, for every coin.`);
     } else if (kind === "on" || kind === "off") {
       const kp = keeperPositions();
       const list = allPositions().filter((x: string) => kind === "on" ? !guard.guarded.includes(x) && !kp.includes(x) : guard.guarded.includes(x));
       if (!list.length) return;
       const ok = await confirmBox(kind === "on"
-        ? `Turn on Guardian for ${list.length} position${list.length === 1 ? "" : "s"}? It gets permission to pull their liquidity back to your wallet if the price falls ${guard.rule.drop}% within ${guard.rule.window} min. It can't send your funds anywhere else, add liquidity, or touch the rest of your wallet. One approval, about 0.0001 SOL in fees. Positions you open later aren't covered until you turn it on for them too.`
+        ? `Turn on Guardian for ${list.length} position${list.length === 1 ? "" : "s"}? It gets permission to pull their liquidity back to your wallet if the coin dumps fast (${guard.rule.auto ? "Jarvis sets the rule for each coin" : ruleText(guard.rule)}). It can't send your funds anywhere else, add liquidity, or touch the rest of your wallet. One approval, about 0.0001 SOL in fees. Positions you open later aren't covered until you turn it on for them too.`
         : `Turn off Guardian? It loses permission over these positions right away. One approval, about 0.0001 SOL in fees.`);
       if (!ok) return;
       btn.textContent = "Building…";

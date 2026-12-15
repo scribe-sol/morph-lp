@@ -239,7 +239,36 @@ function renderKS() {
     el.addEventListener("change", () => { if (el.value.trim() !== "") el.value = String(kv(el.id, Number(el.value))); });
   });
 }
-const showDl = (v: boolean) => { $("dl").hidden = !v; $("kset").hidden = !v; if (v) renderKS(); };
+// ---- Auto settings: Jarvis reads the coin and fills every setting; Customize overrides any of them ----
+const AUTO_FIELDS: [string, string, number][] = [["ks-trigger", "trigger", 100], ["ks-maxday", "maxReMorphsPerDay", 1], ["ks-gen", "generationMinutes", 1],
+  ["ks-slip", "slippagePct", 1], ["ks-comp-at", "compoundAtSol", 1], ["ks-comp-h", "compoundEveryHours", 1]];
+let auto: any = null; const locked = new Set<string>();
+async function loadAuto() {
+  auto = null; locked.clear();
+  const box = $("kauto"), cust = $("kcust") as HTMLDetailsElement;
+  if (!setup || setup.evm || !setup.pool) { box.innerHTML = ""; cust.open = true; return; }
+  cust.open = false;
+  box.innerHTML = `<div class="ka"><b>Auto</b> <span class="mute small">Jarvis is reading your coin…</span></div>`;
+  try {
+    const r = await fetch(`/api/autotune?pool=${encodeURIComponent(setup.pool)}`); const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "couldn't read the coin");
+    auto = j;
+    for (const [id, key, k] of AUTO_FIELDS) { const el = document.getElementById(id) as HTMLInputElement | null; if (el && j.settings[key] != null) el.value = String(Math.round(j.settings[key] * k * 1000) / 1000); }
+    for (const [id, key] of [["ks-rescue", "rangeRescue"], ["ks-launch", "launchArmor"], ["ks-ladder", "feeLadder"]]) { const el = document.getElementById(id) as HTMLInputElement | null; if (el) el.checked = !!j.settings[key]; }
+    for (const [id, key] of AUTO_FIELDS) document.getElementById(id)?.addEventListener("change", () => { locked.add(key); renderAuto(); });
+    renderAuto();
+  } catch (e: any) {
+    box.innerHTML = `<div class="ka"><b>Auto</b><p class="small mute" style="margin:6px 0 0">Couldn't read the coin right now (${esc(e?.message ?? e)}), so the standard settings are filled in. The keeper re-tunes itself once it's running.</p></div>`;
+  }
+}
+function renderAuto() {
+  if (!auto) return;
+  const why = auto.reasons.map((x: string) => `<li>${esc(x)}</li>`).join("");
+  $("kauto").innerHTML = `<div class="ka"><b>Auto: Jarvis set everything for ${esc(auto.symbol || "this coin")}</b>
+    <p class="small mute" style="margin:6px 0 0">Nothing to fill in. He re-checks the coin every day once the keeper runs and re-tunes it.${locked.size ? ` You changed ${locked.size} setting${locked.size > 1 ? "s" : ""}; ${locked.size > 1 ? "those stay" : "that stays"} the way you set ${locked.size > 1 ? "them" : "it"}.` : ""}</p>
+    <ul>${why}</ul></div>`;
+}
+const showDl = (v: boolean) => { $("dl").hidden = !v; $("kset").hidden = !v; if (v) { renderKS(); loadAuto(); } };
 // a number field clamped to its own min/max; the default when empty
 const kv = (id: string, d: number) => {
   const el = document.getElementById(id) as HTMLInputElement | null; if (!el) return d;
@@ -368,9 +397,11 @@ async function download() {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.wallet,
       ...kBase(), creatorFeesToPool: false, topUpAtSol: 0, feeSplit: split, ...kExtras(), ...kArmor(),
       walletBudgetSol: Math.max(0, kv("ks-budget", 0)), ...(kv("ks-budget", 0) > 0 ? { walletSolReserve: 0.1, sweepMinSol: Math.min(0.2, Math.max(0.01, kv("ks-budget", 0))) } : {}),
+      auto: { enabled: true, locked: [...locked], profile: auto?.profile || null, at: auto?.at || null },
     } : {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.devWallet,
       ...kBase(), creatorFeesToPool: kc("ks-cfees", true), topUpAtSol: kv("ks-topup", 0.05), ...kExtras(), ...kArmor(),
+      auto: { enabled: true, locked: [...locked], profile: auto?.profile || null, at: auto?.at || null },
     };
     const enc = new TextEncoder();
     const dir = `MorphKeeper-${sym}/`;

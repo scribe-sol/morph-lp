@@ -38,6 +38,9 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
 #kset[hidden]{display:none}
 #kset #dl{justify-self:start}
 #ksf{display:grid;gap:14px}
+#kauto .ka{background:var(--bg);border:1px solid var(--acc);border-radius:12px;padding:14px 16px}
+#kauto .ka b{font:500 17px Geist,sans-serif}#kauto ul{margin:8px 0 0;padding-left:18px}#kauto li{margin:4px 0;font-size:14px}
+#kcust>summary{cursor:pointer;font-weight:500}
 #ksf h4{margin:6px 0 0;font:500 16px Geist,sans-serif}
 .ksg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px}
 @media(max-width:560px){.ksg{grid-template-columns:minmax(0,1fr)}}
@@ -69,8 +72,11 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
       <div id="log"></div>
       <div id="kset" hidden>
         <h3>Keeper settings</h3>
-        <p class="small mute" style="margin:2px 0 0">Set these here. They go into the keeper for you, no files to edit.</p>
-        <div id="ksf"></div>
+        <div id="kauto"></div>
+        <details id="kcust"><summary>Customize</summary>
+          <p class="small mute" style="margin:8px 0 12px">Change anything here and it stays the way you set it. Everything you leave alone stays on Auto.</p>
+          <div id="ksf"></div>
+        </details>
         <button class="btn primary" type="button" id="dl" hidden>Download my keeper</button>
       </div>
       <details class="more" id="more"><summary>Not the dev, or another chain?</summary><div>

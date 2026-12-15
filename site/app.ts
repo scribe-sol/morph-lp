@@ -419,6 +419,24 @@ async function connect() {
 const b64ToBytes = (b: string) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
 const bytesToB64 = (u: Uint8Array) => { let s = ""; for (const x of u) s += String.fromCharCode(x); return btoa(s); };
 
+// Guardian: offered on every deposit once it's set up. Normally it rides in the deposit transactions themselves;
+// positions whose transaction had no room get it in one follow-up approval.
+let guardReady = false; const guardLater: string[] = [];
+const guardOn = () => guardReady && ($("guardopt") as HTMLInputElement | null)?.checked === true;
+fetch("/api/guardian?owner=11111111111111111111111111111111").then((r) => r.json()).then((j) => { guardReady = !!j.configured && !!j.guardian?.online; const g = document.getElementById("gopt"); if (g) g.hidden = !guardReady; }).catch(() => {});
+async function guardianFollowUp(owner: string, log: (h: string) => void): Promise<boolean> {
+  const list = guardLater.splice(0);
+  if (!list.length) return true;
+  try {
+    const r = await fetch("/api/guardian", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "op", owner, positions: list, on: true }) });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || "couldn't build it");
+    if (!j.txs.length) return true;
+    log("One more approval: turning on Guardian for the rest of your positions…");
+    await signAndSend(j.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b))), () => "Guardian on", log);
+    return true;
+  } catch (e: any) { log(`Guardian wasn't turned on for ${list.length} position${list.length > 1 ? "s" : ""} (${esc(e?.message ?? e)}). You can turn it on from <a href="/me">My positions</a>.`); return false; }
+}
+
 async function deploy() {
   const c = currentLegs();
   if (!pool || !c) return;
@@ -428,7 +446,8 @@ async function deploy() {
   const log = $("txlog");
   const legs = c.legs.filter((l) => l.amountX > 0 || l.amountY > 0);
   if (!legs.length) { log.textContent = "Set a budget above zero first."; return; }
-  const ok = await confirmBox(`Open ${legs.length} Meteora positions in ${esc(pool.name ?? "this pool")}? Your wallet will ask you to approve ${legs.length} transaction${legs.length > 1 ? "s" : ""}. Review them there before signing.`);
+  const ok = await confirmBox(`Open ${legs.length} Meteora positions in ${esc(pool.name ?? "this pool")}?${guardOn() ? " Guardian protection is included in the same transactions." : ""} Your wallet will ask you to approve ${legs.length} transaction${legs.length > 1 ? "s" : ""}. Review them there before signing.`);
+  guardLater.length = 0;
   if (!ok) return;
   btn.disabled = true;
   try {
@@ -439,6 +458,10 @@ async function deploy() {
     try { opened = await openLegs(user, legs.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset, amountX: l.amountX, amountY: l.amountY })), (h) => { log.innerHTML += `<div>${h}</div>`; }); }
     catch (e: any) { log.innerHTML += `<div class="status err">${esc(e?.message ?? e)}</div>`; }
     if (opened.length) saveStrategy(user, opened);
+    if (opened.length && guardOn()) {
+      if (await guardianFollowUp(user, (h) => { log.innerHTML += `<div>${h}</div>`; }))
+        log.innerHTML += `<div>Guardian is protecting ${opened.length === 1 ? "this position" : "these positions"}. See it on <a href="/me">My positions</a>.</div>`;
+    }
     log.innerHTML += `<div class="mute">Manage your positions on <a href="https://app.meteora.ag/dlmm/${esc(pool.address)}" target="_blank" rel="noopener">Meteora</a>, or keep them in shape below.</div>`;
   } catch (e: any) {
     log.innerHTML += `<div class="status err">${esc(e?.message ?? e)}</div>`;
@@ -648,8 +671,9 @@ async function openLegs(owner: string, legs: any[], log: (h: string) => void): P
   let left = legs, tries = 0;
   for (;;) {
     const keys = newKeys(left.length);
-    const r = await fetch("/api/build", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, slippagePct: tries ? 8 : 5, legs: left, positionKeys: keys.map((k: any) => k.publicKey.toBase58()), ref: getRef(owner) || undefined }) });
+    const r = await fetch("/api/build", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, slippagePct: tries ? 8 : 5, legs: left, positionKeys: keys.map((k: any) => k.publicKey.toBase58()), ref: getRef(owner) || undefined, guardian: guardOn() || undefined }) });
     const built = await r.json(); if (!r.ok) throw new Error(built.error || "could not build the deposit");
+    if (Array.isArray(built.guardianLater)) guardLater.push(...built.guardianLater);
     if (!built.txs.length) return opened;
     const txs = built.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b)));
     const signed = await walletThenKeys(txs, keys);

@@ -182,12 +182,14 @@ details.adv[open]>summary::before{content:"▾ ";}
 .need b{font-weight:500}
 #txlog{font-size:14px;margin-top:10px}
 #txlog div{padding:4px 0}
+.gopt{display:flex;gap:10px;align-items:flex-start;margin:12px 0 4px;cursor:pointer;font-size:15px}.gopt[hidden]{display:none}.gopt input{margin-top:4px}.gopt small{display:block;font-size:13px;line-height:1.35;margin-top:2px}
 .note-box{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:14px;color:var(--mute);margin-top:12px}
 </style>
       <h3>Deploy to Meteora</h3>
       <p class="small mute">The champion, split into Spot positions that stack into its shape. Shape match <b id="fid">—</b>. Amounts use the live pool price.</p>
       <div id="legs"></div>
       <div class="need" id="need"></div>
+      <label class="gopt" id="gopt" hidden><input type="checkbox" id="guardopt" checked> <span>Protect it with Guardian <small class="mute">If the coin dumps fast, Guardian pulls your liquidity back to your wallet. Jarvis sets the rule for this coin. Included in the same approval; turn it off any time on My positions.</small></span></label>
       <div class="runrow"><button class="btn primary" id="deploybtn" disabled>Review &amp; deploy</button></div>
       <div id="txlog"></div>
       <div class="note-box" id="deploynote">Load a real pool and evolve a champion to deploy. You'll need both tokens in your wallet in the amounts shown; every transaction is signed by you.</div>
