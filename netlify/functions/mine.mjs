@@ -50,7 +50,7 @@ export default handleCached(15, async (req) => {
     const toSol = mintY === SOL ? (x, y) => x * price + y : mintX === SOL ? (x, y) => x + (price > 0 ? y / price : 0) : null;
     const lo = Math.min(...positions.map((p) => p.lowerBinId)), hi = Math.max(...positions.map((p) => p.upperBinId));
     let keeper = null;
-    if (swarm) { const r = await swarm.get(`${pool}:${me}`, { type: "json" }).catch(() => null); if (r && !r.none) keeper = { at: Number(r.at) || null, backstopPool: r.backstopPool || null }; }
+    if (swarm) { const r = await swarm.get(`${pool}:${me}`, { type: "json" }).catch(() => null); if (r && !r.none) keeper = { at: Number(r.at) || null, backstopPool: r.backstopPool || null, budget: r.budget && Number.isFinite(Number(r.budget.limitSol)) ? { limitSol: Number(r.budget.limitSol), usedSol: Number(r.budget.usedSol) || 0 } : null }; }
     const [sx, sy] = await Promise.all([symbolOf(conn, mintX), symbolOf(conn, mintY)]);
     pools.push({
       pool, mintX, mintY, symX: sx.symbol, symY: sy.symbol, image: mintX === SOL ? sy.image : sx.image,
