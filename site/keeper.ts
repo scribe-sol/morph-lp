@@ -175,7 +175,8 @@ function renderKS() {
     ${num({ id: "ks-maxday", label: "Max re-morphs per day", def: 24, min: 1, max: 48, step: 1 })}
     ${num({ id: "ks-gen", label: "Swarm evolves every", def: 60, min: 15, max: 240, step: 5, unit: "minutes" })}
     ${num({ id: "ks-slip", label: "Slippage", def: 1, min: 0.5, max: 5, step: 0.5, unit: "%" })}</div>
-    ${chk({ id: "ks-jarvis", label: "Jarvis", def: true, help: "Retires agents that keep failing and rolls back bad changes." })}`;
+    ${chk({ id: "ks-jarvis", label: "Jarvis", def: true, help: "Retires agents that keep failing and rolls back bad changes." })}
+    ${chk({ id: "ks-net", label: "Instinct: score agents net of price moves", def: true, help: "Agents are judged on fees minus what price moves took from their positions, not raw fees." })}`;
   if (evm) {
     h += `<div class="ksg">${num({ id: "ks-gas", label: "Leave this much for gas", def: 0.01, min: 0.001, max: 1, step: 0.001, unit: NET[setup.net].native })}`;
     if (setup.create) h += num({ id: "ks-dev", label: "Don't add liquidity if v3 and v2 prices differ by more than", def: 2, min: 0.5, max: 2, step: 0.5, unit: "%" });
@@ -225,7 +226,7 @@ const kv = (id: string, d: number) => {
 const kc = (id: string, d: boolean) => { const el = document.getElementById(id) as HTMLInputElement | null; return el ? el.checked : d; };
 function kBase() {
   return { checkEverySeconds: 60, trigger: kv("ks-trigger", 60) / 100, maxReMorphsPerDay: Math.round(kv("ks-maxday", 24)), slippagePct: kv("ks-slip", 1),
-    swarm: { enabled: true, generationMinutes: Math.round(kv("ks-gen", 60)) }, jarvis: { enabled: kc("ks-jarvis", true) } };
+    swarm: { enabled: true, generationMinutes: Math.round(kv("ks-gen", 60)), netFitness: kc("ks-net", true) }, jarvis: { enabled: kc("ks-jarvis", true) } };
 }
 function kArmor() {
   const tok = ((document.getElementById("ks-tg-token") as HTMLInputElement | null)?.value || "").trim();

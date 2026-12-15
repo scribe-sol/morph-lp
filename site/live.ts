@@ -137,9 +137,10 @@ async function swarm() {
       return `<div class="agent"><div class="ahead"><b>${esc(a.name)}</b><span class="pct">${Math.round(a.weight * 100)}%</span></div>
         <div class="bar"><i style="width:${Math.round(a.weight * 100)}%"></i></div><small>${esc(a.role)}</small>
         <dl>${a.id === "backstop" && r.backstopPool ? `<dt>Pool</dt><dd><a href="https://app.meteora.ag/dlmm/${esc(r.backstopPool)}" target="_blank" rel="noopener">own 2% fee pool</a></dd>` : ""}<dt>Band width</dt><dd>${a.halfWidth} bins each side</dd><dt>Fees this generation</dt><dd>${fmt(a.feesThisGen)} SOL</dd>
-        <dt>Fees all time</dt><dd>${fmt(a.feesTotal)} SOL</dd><dt>Last evolution</dt><dd>${last ? (d > 0 ? "+" : "") + d + " pts" : "first generation"}</dd></dl></div>`;
+        <dt>Fees all time</dt><dd>${fmt(a.feesTotal)} SOL</dd>${a.lossThisGen != null ? `<dt title="What price moves took from this agent's positions this generation: holding what they had vs what they hold now, both at today's price">Lost to price moves</dt><dd>${fmt(a.lossThisGen)} SOL</dd><dt>Net this generation</dt><dd class="${a.feesThisGen - a.lossThisGen >= 0 ? "ok" : "warn"}">${sgn(a.feesThisGen - a.lossThisGen)} SOL</dd>` : ""}<dt>Last evolution</dt><dd>${last ? (d > 0 ? "+" : "") + d + " pts" : "first generation"}</dd></dl></div>`;
     }).join("");
     memory(r.memory);
+    instinct(r.instinct);
   } catch { /* keep the last report */ }
 }
 // ---- tabs (also from the address: /live?coin=MINT#keeper) ----
@@ -180,6 +181,18 @@ function keeperPanel(r: any) {
   if (r.quiet && "sleep" in r.quiet) card("Sleep mode", r.quiet.sleep ? `<span class="warn">Asleep</span>` : "Awake", r.quiet.sleep ? `Since ${r.quiet.sleepSince ? new Date(r.quiet.sleepSince).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "recently"}. One tight band at price, evolution paused until volume is back over 35% of normal.` : "Winds the shape down when an hour trades under 15% of normal.");
   $("kpanel").innerHTML = `<div class="kgrid">${cards.join("")}</div><p class="mute small" style="margin-top:14px">Want different settings? <a href="${keeperUrl()}">Download the keeper again</a> with new settings and swap the folder (keep your key file).</p>`;
 }
+// ---- Instinct: fees vs what price moves took (markout), and the pool's price vs the wider market ----
+function instinct(x: any) {
+  const el = $("instinct");
+  if (!x) { el.innerHTML = ""; return; }
+  const st = (t: string, v: string, p = "") => `<div class="stat"><small>${t}</small><b>${v}</b>${p ? `<small>${p}</small>` : ""}</div>`;
+  const net = x.feesTotal - x.lossTotal;
+  el.innerHTML = st("Scored on", x.netFitness ? "Fees minus price-move losses" : "Fees only", "Instinct: capital follows what each agent really nets")
+    + st("Fees vs lost to price moves", `${fmt(x.feesTotal)} / ${fmt(x.lossTotal)} SOL`, x.since ? `since ${new Date(x.since).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "")
+    + st("Net", `<span class="${net >= 0 ? "ok" : "warn"}">${sgn(net)} SOL</span>`, x.feesTotal > 0 ? `price moves took ${Math.round((x.lossTotal / x.feesTotal) * 100)}% of fees` : "")
+    + st("Pool vs market price", x.gapPct == null ? "—" : `${x.gapPct > 0 ? "+" : ""}${x.gapPct}%`, "Jupiter's price for the coin; a big gap invites arbitrage");
+}
+
 // ---- Armor: Truth Card, time in range, alerts ----
 const sgn = (x: number, d = 4) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${fmt(Math.abs(Math.round(x * 10 ** d) / 10 ** d))}`;
 function armor(a: any) {
