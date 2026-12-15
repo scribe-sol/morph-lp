@@ -20,12 +20,13 @@ jobs:
   deploy:
     if: ${{ github.event.inputs.confirm == 'MAINNET' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 200
     defaults:
       run:
         working-directory: bond
     env:
-      RPC: https://api.mainnet-beta.solana.com
+      RPC: https://solana-rpc.publicnode.com
+      RPCS: https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com
       REFUND: ${{ github.event.inputs.refund_to }}
     steps:
       - uses: actions/checkout@v4
@@ -79,17 +80,32 @@ jobs:
             --final --max-sign-attempts 50 --with-compute-unit-price 200000
           solana program show $PROGRAM --keypair /tmp/deployer.json || true
       - name: Send everything left back
+        # Must not give up: the deploy keys only live on this runner. Keeps trying, across two RPCs, until the
+        # buffer is closed and the deployer reads back empty. An error from an RPC is never taken as "empty".
         if: always()
+        timeout-minutes: 45
         run: |
           [ -f /tmp/deployer.json ] || exit 0
-          solana program close --buffers --keypair /tmp/deployer.json --recipient $REFUND --bypass-warning || true
-          sleep 5
-          BAL=$(solana balance $DEPLOYER --lamports 2>/dev/null | awk '{print $1}'); BAL=${BAL:-0}
-          echo "left: $BAL lamports"
-          if [ "$BAL" -gt 10000 ]; then
-            solana transfer --keypair /tmp/deployer.json --allow-unfunded-recipient --fee-payer /tmp/deployer.json $REFUND ALL || true
-          fi
-          solana balance $DEPLOYER || true
+          for i in $(seq 1 80); do
+            for U in $RPCS; do
+              solana program close --buffers --keypair /tmp/deployer.json --recipient $REFUND --bypass-warning --url $U >/dev/null 2>&1 || true
+              # buffers still owned by the deployer: only trusted when the RPC actually answered
+              BUF=""
+              if OUT=$(solana program show --buffers --keypair /tmp/deployer.json --url $U 2>/dev/null) && [ -n "$OUT" ]; then
+                BUF=$(printf '%s\n' "$OUT" | grep -cE '^ *[1-9A-HJ-NP-Za-km-z]{32,44} ' || true)
+              fi
+              BAL=$(solana balance $DEPLOYER --lamports --url $U 2>/dev/null | awk '{print $1}')
+              echo "try $i via $U: buffers=${BUF:-?} balance=${BAL:-?}"
+              # the buffer's SOL comes back first; the deployer is emptied only once no buffer is left (closing one costs a fee)
+              if [ "$BUF" = "0" ] && [ -n "$BAL" ] && [ "$BAL" -gt 0 ] 2>/dev/null; then
+                solana transfer --keypair /tmp/deployer.json --allow-unfunded-recipient --fee-payer /tmp/deployer.json --url $U $REFUND ALL || true
+              elif [ "$BAL" = "0" ] && [ "$BUF" = "0" ]; then
+                echo "everything is back at $REFUND"; exit 0
+              fi
+              sleep 10
+            done
+          done
+          echo "::error::could not confirm the refund; the deployer was $DEPLOYER"; exit 1
       - name: Record it
         run: |
           SHA=$(sha256sum target/deploy/morph_bond.so | cut -d' ' -f1)
