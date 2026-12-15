@@ -1,11 +1,15 @@
-// POST /api/bond — Morph Liquidity Bond transactions, built unsigned for whoever must sign them.
-//   { action: "read",    cluster, bond }                                   -> the bond, its positions, vault, price fence
-//   { action: "create",  cluster, dev, pool, keeper, lockDays, coin, sol, id? } -> tx for the dev's wallet
-//   { action: "reshape", cluster, bond, operator, legs, centerBinId? }     -> txs for the keeper (or dev) to sign
-//   { action: "extend",  cluster, bond, dev, lockDays }                    -> tx for the dev's wallet
-//   { action: "unwind",  cluster, bond, operator }                         -> txs: every position back into the vault (keeper or dev)
-//   { action: "withdraw",cluster, bond, dev }                              -> tx for the dev's wallet (works only after unlock; unwind first)
-// cluster: "devnet" or "mainnet-beta". The Bond is not on mainnet until an outside audit passes.
+// POST /api/bond — Morph Liquidity Bond (simple lock) transactions, built unsigned for the wallet that signs them.
+//   { action: "programs" }                                                     -> where the Bond is deployed
+//   { action: "read",     cluster, bond }                                        -> the bond, its positions and vault
+//   { action: "create",   cluster, dev, pool, lockDays, coin, sol, depthPct?, id? } -> txs for the dev's wallet:
+//                                                                                   lock, place the shape, seal
+//   { action: "shape",    cluster, bond, dev, depthPct? }                        -> txs: place what's in the vault and seal
+//                                                                                   (only for a bond not sealed yet)
+//   { action: "extend",   cluster, bond, dev, lockDays }                         -> tx for the dev's wallet
+//   { action: "claim",    cluster, bond, payer }                                 -> txs anyone can send; fees go to the dev
+//   { action: "unwind",   cluster, bond, dev }                                   -> txs after unlock: positions back to the vault
+//   { action: "withdraw", cluster, bond, dev }                                   -> tx after unlock: vault back to the dev
+// cluster: "devnet" or "mainnet-beta".
 import { Connection, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, createSyncNativeInstruction, getAssociatedTokenAddressSync, NATIVE_MINT } from "@solana/spl-token";
 import { connection, DLMM, handle, HttpError, pubkey, withPriority } from "../lib/dlmm.mjs";
@@ -16,7 +20,7 @@ const b64 = (t) => t.serialize({ requireAllSignatures: false, verifySignatures: 
 async function clusterOf(name) {
   const cluster = name === "devnet" ? "devnet" : "mainnet-beta";
   const program = B.BOND_PROGRAMS[cluster];
-  if (!program) throw new HttpError(400, "The Liquidity Bond isn't on mainnet yet: it goes there only after an outside audit passes. Try it on devnet.");
+  if (!program) throw new HttpError(409, `The Liquidity Bond isn't deployed on ${cluster} yet.`);
   const conn = cluster === "devnet" ? new Connection(process.env.SOLANA_DEVNET_RPC_URL || "https://api.devnet.solana.com", "confirmed") : await connection();
   return { cluster, conn, program: new PublicKey(program) };
 }
@@ -31,18 +35,22 @@ async function finish(conn, payer, ixs) {
   return b64(t);
 }
 const ownerTokenAccount = (owner, mint, programId) => getAssociatedTokenAddressSync(mint, owner, true, programId);
+const lockDaysOf = (v) => {
+  const d = Number(v);
+  if (!(Number.isInteger(d) && d >= B.MIN_LOCK_DAYS && d <= B.MAX_LOCK_DAYS)) throw new HttpError(400, `lock must be a whole number of days from ${B.MIN_LOCK_DAYS} to ${B.MAX_LOCK_DAYS}`);
+  return d;
+};
 
 export default handle(async (req) => {
   if (req.method !== "POST") throw new HttpError(405, "POST only");
   const q = await req.json().catch(() => null);
   if (!q) throw new HttpError(400, "bad json");
+  if (q.action === "programs") return { devnet: B.BOND_PROGRAMS.devnet || null, mainnet: B.BOND_PROGRAMS["mainnet-beta"] || null };
   const { cluster, conn, program } = await clusterOf(q.cluster);
 
   if (q.action === "create") {
-    if (B.BOND_LOCK_PAUSED[cluster]) throw new HttpError(409, "Locking is paused: the AI review found a critical bug in the first devnet Bond program. The fixed version goes to devnet next.");
-    const dev = pubkey(q.dev, "dev wallet"), poolKey = pubkey(q.pool, "pool"), keeper = pubkey(q.keeper || q.dev, "keeper");
-    const lockDays = Number(q.lockDays);
-    if (!(Number.isInteger(lockDays) && lockDays >= B.MIN_LOCK_DAYS && lockDays <= B.MAX_LOCK_DAYS)) throw new HttpError(400, `lock must be a whole number of days from ${B.MIN_LOCK_DAYS} to ${B.MAX_LOCK_DAYS}`);
+    const dev = pubkey(q.dev, "dev wallet"), poolKey = pubkey(q.pool, "pool");
+    const lockDays = lockDaysOf(q.lockDays);
     const dlmm = await pool(conn, cluster, poolKey);
     const mintX = dlmm.tokenX.publicKey, mintY = dlmm.tokenY.publicKey, px = dlmm.tokenX.owner, py = dlmm.tokenY.owner;
     const solIsX = mintX.equals(NATIVE_MINT), solIsY = mintY.equals(NATIVE_MINT);
@@ -60,9 +68,14 @@ export default handle(async (req) => {
     // SOL is locked as wrapped SOL: wrap exactly what goes in
     const wsol = solIsX ? devX : devY, lamports = solIsX ? amountX : amountY;
     if (lamports > 0n) ixs.push(SystemProgram.transfer({ fromPubkey: dev, toPubkey: wsol, lamports }), createSyncNativeInstruction(wsol));
-    const { bond, ix } = B.createBondIx({ program, dev, keeper, lbPair: poolKey, mintX, mintY, devX, devY, tokenXProgram: px, tokenYProgram: py, id, lockDays, amountX, amountY });
+    const { bond, ix } = B.createBondIx({ program, dev, lbPair: poolKey, mintX, mintY, devX, devY, tokenXProgram: px, tokenYProgram: py, id, lockDays, amountX, amountY });
     ixs.push(ix);
-    return { cluster, bond: bond.toBase58(), id: id.toString(), unlocksAt: Date.now() + lockDays * 86_400_000, tx: await finish(conn, dev, ixs) };
+    const b = { address: bond, program, lbPair: poolKey, mintX, mintY, vaultX: B.vaultPda(program, bond, mintX), vaultY: B.vaultPda(program, bond, mintY) };
+    const shape = await B.buildShape({ conn, dlmm, b, dev, amountX, amountY, depthPct: q.depthPct });
+    return {
+      cluster, bond: bond.toBase58(), id: id.toString(), unlocksAt: Date.now() + lockDays * 86_400_000,
+      txs: [await finish(conn, dev, ixs), ...shape.txs.map(b64)], kinds: ["lock", ...shape.kinds], placed: shape.placed,
+    };
   }
 
   const bondKey = pubkey(q.bond, "bond");
@@ -70,48 +83,58 @@ export default handle(async (req) => {
   const dlmm = await pool(conn, cluster, b.lbPair);
   const px = dlmm.tokenX.owner, py = dlmm.tokenY.owner;
   const devX = ownerTokenAccount(b.dev, b.mintX, px), devY = ownerTokenAccount(b.dev, b.mintY, py);
+  const now = Math.floor(Date.now() / 1000);
+  const mustBeDev = (k) => { const dev = pubkey(k, "dev wallet"); if (!dev.equals(b.dev)) throw new HttpError(403, "only the bond's dev can do that"); return dev; };
 
   if (q.action === "read" || !q.action) {
     const [{ userPositions }, vx, vy] = await Promise.all([
       dlmm.getPositionsByUserAndLbPair(bondKey), conn.getTokenAccountBalance(b.vaultX), conn.getTokenAccountBalance(b.vaultY),
     ]);
     const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
-    const now = Math.floor(Date.now() / 1000);
     return {
-      cluster, bond: bondKey.toBase58(), dev: b.dev.toBase58(), keeper: b.keeper.toBase58(), pool: b.lbPair.toBase58(),
-      lockDays: b.lockDays, lockedAt: b.createdAt * 1000, unlockAt: b.unlockAt * 1000, unlocked: now >= b.unlockAt,
+      cluster, bond: bondKey.toBase58(), dev: b.dev.toBase58(), pool: b.lbPair.toBase58(), sealed: b.sealed,
+      placeUntil: (b.createdAt + B.PLACE_WINDOW_SECS) * 1000, lockDays: b.lockDays, lockedAt: b.createdAt * 1000, unlockAt: b.unlockAt * 1000, unlocked: now >= b.unlockAt,
       vault: { x: Number(vx.value.uiAmount || 0), y: Number(vy.value.uiAmount || 0) },
       positions: userPositions.map((p) => ({
         address: p.publicKey.toBase58(), lowerBinId: p.positionData.lowerBinId, upperBinId: p.positionData.upperBinId,
         x: Number(p.positionData.totalXAmount) / 10 ** decX, y: Number(p.positionData.totalYAmount) / 10 ** decY,
+        feeX: Number(p.positionData.feeX) / 10 ** decX, feeY: Number(p.positionData.feeY) / 10 ** decY,
       })),
-      activeBinId: dlmm.lbPair.activeId, binStep: dlmm.lbPair.binStep, fence: B.fenceOk(b, dlmm.lbPair.activeId, dlmm.lbPair.binStep),
+      activeBinId: dlmm.lbPair.activeId, binStep: dlmm.lbPair.binStep,
     };
   }
 
-  if (q.action === "reshape" || q.action === "unwind") {
-    const operator = pubkey(q.operator, "operator");
-    if (!operator.equals(b.keeper) && !operator.equals(b.dev)) throw new HttpError(403, "only the bond's keeper or its dev can reshape it");
-    if (q.action === "reshape" && (!Array.isArray(q.legs) || !q.legs.length)) throw new HttpError(400, "no shape");
-    const legs = (q.action === "unwind" ? [] : q.legs).map((l) => ({ fromOffset: Math.round(l.fromOffset), toOffset: Math.round(l.toOffset), xValueShare: Number(l.xValueShare) || 0, yValueShare: Number(l.yValueShare) || 0 }));
-    const r = await B.buildBondReshape({ conn, dlmm, b, operator, legs, centerBinId: Number.isInteger(q.centerBinId) ? q.centerBinId : null, devX, devY });
-    if (r.skipped) return { cluster, skipped: r.skipped, fence: r.fence, txs: (r.txs || []).map(b64), kinds: r.kinds || [] };
-    return { cluster, txs: r.txs.map(b64), kinds: r.kinds, opened: r.opened, activeBinId: r.activeBinId, vault: r.vault };
+  if (q.action === "shape") {
+    const dev = mustBeDev(q.dev);
+    if (b.sealed) throw new HttpError(400, "this bond is sealed (or its 1-hour placement window has closed): its shape can't change");
+    const [vx, vy] = await Promise.all([conn.getTokenAccountBalance(b.vaultX), conn.getTokenAccountBalance(b.vaultY)]);
+    const r = await B.buildShape({ conn, dlmm, b, dev, amountX: BigInt(vx.value.amount), amountY: BigInt(vy.value.amount), depthPct: q.depthPct });
+    return { cluster, txs: r.txs.map(b64), kinds: r.kinds, placed: r.placed };
   }
 
   if (q.action === "extend") {
-    const dev = pubkey(q.dev, "dev wallet");
-    if (!dev.equals(b.dev)) throw new HttpError(403, "only the bond's dev can extend it");
-    const lockDays = Number(q.lockDays);
-    if (!(Number.isInteger(lockDays) && lockDays >= B.MIN_LOCK_DAYS && lockDays <= B.MAX_LOCK_DAYS)) throw new HttpError(400, `lock must be ${B.MIN_LOCK_DAYS} to ${B.MAX_LOCK_DAYS} days from now`);
-    if (Date.now() / 1000 + lockDays * 86_400 <= b.unlockAt) throw new HttpError(400, "that would unlock earlier than now; a Bond's unlock can only move later");
+    const dev = mustBeDev(q.dev);
+    const lockDays = lockDaysOf(q.lockDays);
+    if (now + lockDays * 86_400 <= b.unlockAt) throw new HttpError(400, "that would unlock earlier than now; a Bond's unlock can only move later");
     return { cluster, tx: await finish(conn, dev, [B.extendLockIx({ b, dev, lockDays })]) };
   }
 
+  if (q.action === "claim") {
+    const payer = pubkey(q.payer || q.dev, "payer");
+    const r = await B.buildClaim({ conn, dlmm, b, payer, devX, devY });
+    return { cluster, txs: r.txs.map(b64), kinds: r.kinds };
+  }
+
+  if (q.action === "unwind") {
+    const dev = mustBeDev(q.dev);
+    if (now < b.unlockAt) throw new HttpError(400, `still locked until ${new Date(b.unlockAt * 1000).toISOString()}`);
+    const r = await B.buildUnwind({ conn, dlmm, b, dev, devX, devY });
+    return { cluster, txs: r.txs.map(b64), kinds: r.kinds };
+  }
+
   if (q.action === "withdraw") {
-    const dev = pubkey(q.dev, "dev wallet");
-    if (!dev.equals(b.dev)) throw new HttpError(403, "only the bond's dev can withdraw");
-    if (Date.now() / 1000 < b.unlockAt) throw new HttpError(400, `still locked until ${new Date(b.unlockAt * 1000).toISOString()}`);
+    const dev = mustBeDev(q.dev);
+    if (now < b.unlockAt) throw new HttpError(400, `still locked until ${new Date(b.unlockAt * 1000).toISOString()}`);
     const [vx, vy] = await Promise.all([conn.getTokenAccountBalance(b.vaultX), conn.getTokenAccountBalance(b.vaultY)]);
     return {
       cluster,

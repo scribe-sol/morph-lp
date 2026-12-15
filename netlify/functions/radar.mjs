@@ -149,8 +149,9 @@ export default handleCached(300, async (req) => {
   };
 });
 
-// A bond account: 8-byte discriminator, then dev, keeper, lb_pair, mint_x, mint_y, vault_x, vault_y (32 each),
-// id u64, lock_days u16, created_at i64, unlock_at i64 (see bond/programs/morph-bond/src/lib.rs)
+// A bond account (simple lock): 8-byte discriminator, then dev, lb_pair, mint_x, mint_y, vault_x, vault_y (32 each),
+// id u64, lock_days u16, created_at i64, unlock_at i64, sealed bool (see bond/programs/morph-bond/src/lib.rs).
+// Liquidity in a bond's positions can't be removed before unlock_at, sealed or not; sealed means its shape is final.
 async function readBonds(conn, owners, pool) {
   const out = new Map();
   if (!BOND_PROGRAM || !owners.length) return out;
@@ -158,16 +159,17 @@ async function readBonds(conn, owners, pool) {
     const keys = owners.slice(i, i + 100);
     const infos = await conn.getMultipleAccountsInfo(keys.map((k) => new PublicKey(k))).catch(() => []);
     infos.forEach((a, j) => {
-      if (!a || a.owner.toBase58() !== BOND_PROGRAM || a.data.length < 258) return;
+      if (!a || a.owner.toBase58() !== BOND_PROGRAM || a.data.length < 244) return;
       const d = a.data;
       if (BOND_DISC.some((v, k) => d[k] !== v)) return;
-      if (new PublicKey(d.subarray(72, 104)).toBase58() !== pool) return;
+      if (new PublicKey(d.subarray(40, 72)).toBase58() !== pool) return;
       out.set(keys[j], {
         bond: keys[j],
         dev: new PublicKey(d.subarray(8, 40)).toBase58(),
-        lockDays: d.readUInt16LE(240),
-        lockedAt: Number(d.readBigInt64LE(242)) * 1000,
-        unlockAt: Number(d.readBigInt64LE(250)) * 1000,
+        lockDays: d.readUInt16LE(208),
+        lockedAt: Number(d.readBigInt64LE(210)) * 1000,
+        unlockAt: Number(d.readBigInt64LE(218)) * 1000,
+        sealed: d[226] === 1 || Date.now() >= Number(d.readBigInt64LE(210)) * 1000 + 3_600_000, // placement closes 1h after creation
       });
     });
   }
