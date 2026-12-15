@@ -93,9 +93,18 @@ jobs:
         timeout-minutes: 25
         run: |
           if [ "$FAIL" = yes ]; then
-            # rehearsal of a stuck upload: stop it partway through, then fail, so the refund step has a half-written buffer to recover
-            timeout 25 solana program deploy target/deploy/morph_bond.so --program-id /tmp/program.json --keypair /tmp/deployer.json --final --with-compute-unit-price 200000 || true
-            echo "simulated failure: upload stopped on purpose"; exit 1
+            # rehearsal of a stuck upload: kill it as soon as a half-written buffer exists, so the refund step has
+            # exactly what mainnet left behind. Ends green on purpose; the run only fails if the refund fails.
+            solana program deploy target/deploy/morph_bond.so --program-id /tmp/program.json --keypair /tmp/deployer.json --final --with-compute-unit-price 200000 &
+            PID=$!
+            for i in $(seq 1 240); do
+              if solana program show --buffers --keypair /tmp/deployer.json 2>/dev/null | grep -qE '^ *[1-9A-HJ-NP-Za-km-z]{32,44} '; then echo "half-written buffer exists, stopping the upload"; break; fi
+              sleep 0.25
+            done
+            kill $PID 2>/dev/null; wait $PID 2>/dev/null || true
+            solana program show --buffers --keypair /tmp/deployer.json || true
+            echo "::notice title=Rehearsal::upload stopped halfway on purpose; the next step must get everything back"
+            exit 0
           fi
           solana program deploy target/deploy/morph_bond.so --program-id /tmp/program.json --keypair /tmp/deployer.json \
             --final --max-sign-attempts 50 --with-compute-unit-price 200000
