@@ -14,7 +14,7 @@ import bs58 from "bs58";
 import { ComputeBudgetProgram, PublicKey, Transaction } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, createCloseAccountInstruction } from "@solana/spl-token";
 import { connection, handle, HttpError, loadPool, pubkey, withPriority } from "../lib/dlmm.mjs";
-import { GUARDIAN_PUBKEY, OP_OFFSET, OWNER_OFFSET, DEFAULTS, cleanSettings, settingsMessage } from "../lib/guardian.mjs";
+import { GUARDIAN_PUBKEY, OP_OFFSET, OWNER_OFFSET, cleanSettings, settingsMessage } from "../lib/guardian.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const MAIN_POOL = "9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG";
@@ -54,7 +54,7 @@ export default handle(async (req) => {
     return {
       configured: true,
       guardian: { pubkey: GUARDIAN_PUBKEY, lastBeat: beat?.at || null, online: !!beat && Date.now() - beat.at < ONLINE_MS, lowBalance: !!beat && beat.balanceSol < 0.01, version: beat?.version || null },
-      guarded, rule: { ...DEFAULTS, ...(settings[owner] || {}) }, ruleSet: !!settings[owner], events: events.slice(-20).reverse(),
+      guarded, rule: settings[owner] && !settings[owner].auto ? { drop: settings[owner].drop, window: settings[owner].window } : { auto: true }, ruleSet: !!settings[owner], events: events.slice(-20).reverse(),
     };
   }
   if (req.method !== "POST") throw new HttpError(405, "GET or POST");

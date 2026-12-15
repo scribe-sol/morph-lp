@@ -3,12 +3,15 @@
 // positionKeys (optional, one per leg): position addresses made in the browser. Then nothing is signed here:
 // the wallet signs first and the browser adds the position key's signature after (what Phantom asks for).
 // Without them, each tx is partially signed here by a fresh position keypair (older clients). Nothing here can move funds without the user signing.
+// guardian: true adds "make Morph Guardian this position's operator" to the same transaction, so protection costs no
+// extra approval. If that would make a transaction too big, it's left out and the position is listed in guardianLater.
 import { Keypair, PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
 import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority } from "../lib/dlmm.mjs";
 import { creatorOf, requireDev } from "../lib/creator.mjs";
 import { registerCoin } from "../lib/registry.mjs";
 import { referCoin } from "../lib/referral.mjs";
+import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
 
 const toUnits = (v, d) => new BN(BigInt(Math.floor(v * 10 ** d)).toString());
 
@@ -35,7 +38,8 @@ export default handle(async (req) => {
   const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
 
   const keys = Array.isArray(body.positionKeys) ? body.positionKeys.slice(0, legs.length).map((k) => pubkey(k, "position key")) : null;
-  const txs = [], positions = [], legIndex = [];
+  const txs = [], positions = [], legIndex = [], guardianLater = [];
+  const wantGuardian = body.guardian === true && !!GUARDIAN_PUBKEY;
   for (const [i, l] of legs.entries()) {
     // a leg entirely above price holds only X; entirely below holds only Y
     const amountX = l.toOffset < 0 ? 0 : l.amountX;
@@ -58,6 +62,12 @@ export default handle(async (req) => {
     });
     withPriority(tx);
     tx.feePayer = user;
+    if (wantGuardian) {
+      const op = await dlmm.program.methods.updatePositionOperator(new PublicKey(GUARDIAN_PUBKEY)).accountsPartial({ position: positionPubKey, owner: user }).instruction();
+      tx.add(op);
+      try { tx.serialize({ requireAllSignatures: false, verifySignatures: false }); }
+      catch { tx.instructions.pop(); guardianLater.push(positionPubKey.toBase58()); }
+    }
     if (position) tx.partialSign(position);
     txs.push(tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"));
     positions.push(positionPubKey.toBase58());
@@ -71,7 +81,7 @@ export default handle(async (req) => {
     const { creator } = await creatorOf(await connection(), new PublicKey(coin)).catch(() => ({}));
     if (creator && creator === user.toBase58()) await referCoin(coin, user.toBase58(), String(body.ref));
   }
-  return { activeBinId: active.binId, txs, positions, legIndex };
+  return { activeBinId: active.binId, txs, positions, legIndex, guardian: wantGuardian, guardianLater };
 });
 
 export const config = { path: "/api/build" };
