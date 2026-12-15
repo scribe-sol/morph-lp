@@ -157,7 +157,7 @@
       <li><b>Claim fees</b>: collects the fees into your wallet. Your liquidity stays where it is.</li>
       <li><b>Rebalance</b>: opens the pool in the app to re-morph the shape around today's price.</li>
       <li><b>Run it 24/7</b>: opens the keeper page already set to your wallet and coin.</li>
-      <li><b>Close</b>: withdraws everything, liquidity, fees and the position deposit, back to your wallet. If your keeper is running, stop it first.</li>
+      <li><b>Close</b>: withdraws everything, liquidity, fees and the position deposit, back to your wallet. If your keeper is running, stop it first. Tick <b>Also sell for SOL</b> to swap the coin that comes back into SOL through Jupiter: you see the quote and its price impact first (a warning above 3%), one approval covers the close and the sale, and the sale only goes out after the close has landed. It never sells more than came out of the position, and it fails rather than fill more than 3% worse than quoted. A coin's own dev gets a warning before selling their bag.</li>
       <li><b>PNL card</b>: a picture of how the pool has done for you, to download, copy or post. <b>All time</b> counts every position you ever had in the pool, including the ones a keeper closed and reopened. <b>Open now</b> counts only the positions open right now. Each deposit, withdrawal and fee is valued in SOL when it happened, using Meteora's own numbers. Switch to USD, or show only the %. Your wallet is never on the card.</li>
     </ul>
     <p>Every button builds the transactions and your wallet signs them. Nothing is signed on the server. If one step of a claim or close doesn't go through (for example the approval took too long), the page rebuilds only what's left and asks you to approve once more.</p>

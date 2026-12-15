@@ -17,6 +17,72 @@ let wallet: { provider: any; address: string } | null = null;
 let shown = "";
 let data: any = null;
 
+const SOL_MINT = "So11111111111111111111111111111111111111112";
+const JUP = "https://lite-api.jup.ag/swap/v1";
+const SELL_SLIPPAGE_BPS = 300; // the swap fails rather than fill more than 3% worse than quoted
+// The coin side of a SOL pool: which mint to sell, how many decimals, and how much came out of the position.
+function coinSide(p: any) {
+  if (p.mintY === SOL_MINT && p.mintX !== SOL_MINT) return { mint: p.mintX, dec: p.decX, sym: p.symX, amount: (p.amountX || 0) + (p.feeX || 0) };
+  if (p.mintX === SOL_MINT && p.mintY !== SOL_MINT) return { mint: p.mintY, dec: p.decY, sym: p.symY, amount: (p.amountY || 0) + (p.feeY || 0) };
+  return null;
+}
+async function jupQuote(mint: string, raw: bigint) {
+  const r = await fetch(`${JUP}/quote?inputMint=${mint}&outputMint=${SOL_MINT}&amount=${raw}&slippageBps=${SELL_SLIPPAGE_BPS}&restrictIntermediateTokens=true`);
+  const j = await r.json(); if (!r.ok || !j.outAmount) throw new Error(j.error || "no route to sell this coin right now");
+  return j;
+}
+async function jupSwapTx(quote: any, owner: string) {
+  const r = await fetch(`${JUP}/swap`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ quoteResponse: quote, userPublicKey: owner, wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true, prioritizationFeeLamports: "auto" }) });
+  const j = await r.json(); if (!r.ok || !j.swapTransaction) throw new Error(j.error || "couldn't build the sell");
+  return solanaWeb3.VersionedTransaction.deserialize(b64ToBytes(j.swapTransaction));
+}
+const impactPct = (q: any) => Math.abs(Number(q?.priceImpactPct) || 0) * 100;
+const rawOf = (ui: number, dec: number) => BigInt(Math.floor(ui * 10 ** dec));
+
+// Close dialog with an optional "also sell for SOL" box that shows a live quote and its price impact.
+function closeBox(html: string, p: any): Promise<{ ok: boolean; sell: boolean }> {
+  const side = coinSide(p);
+  return new Promise((res) => {
+    const d = document.createElement("dialog");
+    d.style.cssText = "border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);max-width:460px;padding:22px";
+    const canSell = !!side && side.amount > 0;
+    d.innerHTML = `<p style="margin-top:0">${html}</p>${canSell ? `<label style="display:flex;gap:10px;align-items:flex-start;margin:12px 0 4px;cursor:pointer"><input type="checkbox" id="sellbox" style="margin-top:4px"><span>Also sell the ${esc(side!.sym)} for SOL<small class="mute" style="display:block">Swapped through Jupiter right after the close. Fails instead of filling more than 3% worse than quoted.</small></span></label><div id="sellq" class="small mute" style="min-height:20px;margin-left:26px"></div>${p.dev ? `<p class="small warn" style="margin:6px 0 0 26px">You launched this coin. Selling dumps your own bag into its pool. Only tick this if you mean it.</p>` : ""}` : ""}<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px"><button class="btn" value="no">Cancel</button><button class="btn primary" value="yes">Continue</button></div>`;
+    document.body.append(d);
+    const box = d.querySelector("#sellbox") as HTMLInputElement | null, q = d.querySelector("#sellq") as HTMLElement | null;
+    box?.addEventListener("change", async () => {
+      if (!box.checked || !q || !side) { if (q) q.textContent = ""; return; }
+      q.textContent = "Getting a quote…";
+      try {
+        const qt = await jupQuote(side.mint, rawOf(side.amount * 0.98, side.dec));
+        const imp = impactPct(qt), sol = Number(qt.outAmount) / 1e9;
+        q.innerHTML = `About <b>${fmt(sol)} SOL</b> for ${fmt(side.amount * 0.98)} ${esc(side.sym)} · price impact <b style="color:${imp > 3 ? "#b3261e" : "inherit"}">${imp.toFixed(2)}%</b>${imp > 3 ? `<br><span style="color:#b3261e">That's a big impact: this pool is thin for a sale this size. You'd get noticeably less than the chart price.</span>` : ""}`;
+      } catch (e: any) { q.textContent = `Can't sell right now: ${String(e?.message ?? e)}. You can still close.`; box.checked = false; }
+    });
+    d.addEventListener("click", (e) => { const v = (e.target as HTMLButtonElement).value; if (v === "yes" || v === "no") { d.close(); d.remove(); res({ ok: v === "yes", sell: v === "yes" && !!box?.checked }); } });
+    d.addEventListener("cancel", () => { d.remove(); res({ ok: false, sell: false }); });
+    d.showModal();
+  });
+}
+
+// Wait until a transaction is confirmed (the close must land before the sale can spend what it returned).
+async function confirmed(sig: string, ms = 40000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const r = await fetch(`/api/status?sig=${encodeURIComponent(sig)}`).then((x) => x.json()).catch(() => null);
+    if (r?.state === "confirmed" || r?.state === "finalized") return true;
+    if (r?.state === "failed") return false;
+    await new Promise((ok) => setTimeout(ok, 1500));
+  }
+  return false;
+}
+async function sendOne(tx: any) {
+  const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [bytesToB64(tx.serialize())] }) });
+  const j = await s.json(); const r = (j.results || [])[0];
+  if (!s.ok || !r?.ok) throw new Error(j.error || String(r?.err ?? "the sell didn't go through"));
+  return r.sig as string;
+}
+
 function confirmBox(html: string): Promise<boolean> {
   return new Promise((res) => {
     const d = document.createElement("dialog");
@@ -90,10 +156,14 @@ async function act(i: number, action: "claim" | "close", btn: HTMLButtonElement)
   const p = data?.pools?.[i]; if (!p) return;
   if (!wallet || wallet.address !== shown) { toast("Connect the wallet that holds these positions first."); return; }
   const pair = `${esc(p.symX)} / ${esc(p.symY)}`;
-  const ok = await confirmBox(action === "claim"
-    ? `Claim the fees from your ${pair} positions into your wallet? Your liquidity stays where it is.`
-    : `Close your ${p.positions.length} ${pair} position${p.positions.length > 1 ? "s" : ""}? Everything comes back to your wallet: ${fmt(p.amountX)} ${esc(p.symX)}, ${fmt(p.amountY)} ${esc(p.symY)}, the fees, and the position deposit.${p.keeper?.at && Date.now() - p.keeper.at < 15 * 60000 ? " Your keeper is running: stop it first, or it will just find nothing to manage." : ""}`);
-  if (!ok) return;
+  const closeText = `Close your ${p.positions.length} ${pair} position${p.positions.length > 1 ? "s" : ""}? Everything comes back to your wallet: ${fmt(p.amountX)} ${esc(p.symX)}, ${fmt(p.amountY)} ${esc(p.symY)}, the fees, and the position deposit.${p.keeper?.at && Date.now() - p.keeper.at < 15 * 60000 ? " Your keeper is running: stop it first, or it will just find nothing to manage." : ""}`;
+  const choice = action === "claim"
+    ? { ok: await confirmBox(`Claim the fees from your ${pair} positions into your wallet? Your liquidity stays where it is.`), sell: false }
+    : await closeBox(closeText, p);
+  if (!choice.ok) return;
+  const side = choice.sell ? coinSide(p) : null;
+  // Built up front so one approval covers the close and the sale; sent only after the close has landed.
+  let presigned: any = null, sold = "", sellNote = "";
   const label = btn.textContent; btn.disabled = true; btn.textContent = "Building…";
   try {
     // Build, sign and send. If something fails part way (an expired approval, or a wallet safety check
@@ -107,10 +177,18 @@ async function act(i: number, action: "claim" | "close", btn: HTMLButtonElement)
         if (round && (r.status === 404 || /no fees to claim/i.test(j.error || ""))) break; // the rest already went through
         throw new Error(j.error || "could not build the transactions");
       }
-      const txs = j.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b)));
+      const txs: any[] = j.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b)));
+      let swapAt = -1;
+      if (side && round === 0) {
+        btn.textContent = "Quoting the sell…";
+        try { const qt = await jupQuote(side.mint, rawOf(side.amount * 0.98, side.dec)); txs.push(await jupSwapTx(qt, wallet.address)); swapAt = txs.length - 1; }
+        catch (e: any) { sellNote = `The sell couldn't be prepared (${esc(String(e?.message ?? e))}), so only the close runs.`; }
+      }
       btn.textContent = "Approve in wallet…";
       const w = wallet.provider;
-      const signed = w.signAllTransactions && txs.length > 1 ? await w.signAllTransactions(txs) : await (async () => { const o = []; for (const t of txs) o.push(await w.signTransaction(t)); return o; })();
+      const all = w.signAllTransactions && txs.length > 1 ? await w.signAllTransactions(txs) : await (async () => { const o = []; for (const t of txs) o.push(await w.signTransaction(t)); return o; })();
+      if (swapAt >= 0) presigned = all[swapAt];
+      const signed = swapAt >= 0 ? all.slice(0, swapAt) : all;
       btn.textContent = "Sending…";
       const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: signed.map((t: any) => bytesToB64(t.serialize())) }) });
       const sent = await s.json();
@@ -123,7 +201,26 @@ async function act(i: number, action: "claim" | "close", btn: HTMLButtonElement)
       toast(`One step didn't go through (${esc(why)}). Rebuilding what's left, approve once more.`, "info");
       await new Promise((ok) => setTimeout(ok, 2500));
     }
-    toast(`${action === "claim" ? "Fees claimed" : "Closed. Everything is back in your wallet"}.${last ? ` <a href="https://solscan.io/tx/${last}" target="_blank" rel="noopener">View on Solscan</a>` : ""}`);
+    if (side && !sellNote) {
+      btn.textContent = "Selling…";
+      try {
+        if (last && !(await confirmed(last))) throw new Error("the close hasn't confirmed yet");
+        try { if (!presigned) throw new Error("no signed sell"); sold = await sendOne(presigned); }
+        catch {
+          // The pre-signed sale expired or the amount changed: quote again for what actually came back (never more
+          // than came out of the position, so coins already in the wallet are left alone) and ask once more.
+          const bal = await fetch(`/api/balance?owner=${wallet.address}&mint=${side.mint}`).then((x) => x.json());
+          const amt = Math.min(Number(bal.token) || 0, side.amount);
+          if (!(amt > 0)) throw new Error("no coins came back to sell");
+          const qt = await jupQuote(side.mint, rawOf(amt * 0.999, side.dec));
+          toast(`Close done. Approve the sell once more: about ${fmt(Number(qt.outAmount) / 1e9)} SOL, ${impactPct(qt).toFixed(2)}% price impact.`, "info");
+          const t2 = await wallet.provider.signTransaction(await jupSwapTx(qt, wallet.address));
+          sold = await sendOne(t2);
+        }
+      } catch (e: any) { const m = String(e?.message ?? e); sellNote = /reject|denied|cancel/i.test(m) ? "You skipped the sell, so the coins are in your wallet." : `The sell didn't go through (${esc(m)}). The coins are in your wallet.`; }
+    }
+    const link = (sig: string, t: string) => ` <a href="https://solscan.io/tx/${sig}" target="_blank" rel="noopener">${t}</a>`;
+    toast(`${action === "claim" ? "Fees claimed" : sold ? "Closed and sold for SOL" : "Closed. Everything is back in your wallet"}.${last ? link(last, "Close on Solscan") : ""}${sold ? link(sold, "Sell on Solscan") : ""}${sellNote ? ` ${sellNote}` : ""}`, sellNote && !sold ? "info" : undefined);
     setTimeout(() => show(shown, true), 2500);
   } catch (e: any) {
     const m = String(e?.message ?? e);
