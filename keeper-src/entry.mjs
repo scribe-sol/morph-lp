@@ -110,7 +110,8 @@ async function main() {
     return { pool: p / sum, owner: o / sum, treasury: (t - r) / sum, treasuryWallet: tw, referral: r / sum, referrer: r > 0 ? rw : null };
   })();
   const pctS = (x) => `${Math.round(x * 1000) / 10}%`;
-  const trigger = Number(cfg.trigger) || 0.6, every = Math.max(30, Number(cfg.checkEverySeconds) || 60), cap = Number(cfg.maxReMorphsPerDay) || 24;
+  let trigger = Number(cfg.trigger) || 0.6, cap = Number(cfg.maxReMorphsPerDay) || 24;
+  const every = Math.max(30, Number(cfg.checkEverySeconds) || 60);
   const qOpt = quietOpts(cfg);
   const jOpt = jarvisOpts(cfg);
   const aOpt = armorOpts(cfg);
@@ -130,7 +131,33 @@ async function main() {
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
   let legs = null; const done = [];
   let state = loadState(); // { legs, sol, coin }: the shape and amounts Morph should have in the pool
-  const swarmOn = cfg.swarm?.enabled !== false, swarmMinutes = Math.max(15, Number(cfg.swarm?.generationMinutes) || 60);
+  const swarmOn = cfg.swarm?.enabled !== false;
+  let swarmMinutes = Math.max(15, Number(cfg.swarm?.generationMinutes) || 60);
+  // Auto settings: once a day Jarvis re-reads the coin (/api/autotune) and re-tunes the settings the user didn't change
+  // on the keeper page. Bounded: every value is clamped to the same range the keeper page allows.
+  const autoOn = cfg.auto?.enabled === true, autoLocked = new Set(Array.isArray(cfg.auto?.locked) ? cfg.auto.locked : []);
+  const clampN = (v, lo, hi) => Math.min(hi, Math.max(lo, Number(v)));
+  async function retune() {
+    if (!autoOn || Date.now() - (state.autoAt || 0) < 24 * 3_600_000) return;
+    state = { ...state, autoAt: Date.now() }; saveState(state);
+    try {
+      const j = await (await fetch(`${SITE}/api/autotune?pool=${cfg.pool}`)).json();
+      if (!j?.settings) return;
+      const t = j.settings, was = { trigger, cap, swarmMinutes, slip: cfg.slippagePct, cAt: aOpt.compoundAtSol, cH: aOpt.compoundEveryHours };
+      if (!autoLocked.has("trigger")) trigger = clampN(t.trigger, 0.3, 0.9);
+      if (!autoLocked.has("maxReMorphsPerDay")) cap = Math.round(clampN(t.maxReMorphsPerDay, 1, 48));
+      if (!autoLocked.has("generationMinutes")) swarmMinutes = Math.round(clampN(t.generationMinutes, 15, 240));
+      if (!autoLocked.has("slippagePct")) cfg.slippagePct = clampN(t.slippagePct, 0.5, 5);
+      if (!autoLocked.has("compoundAtSol")) aOpt.compoundAtSol = clampN(t.compoundAtSol, 0.005, 5);
+      if (!autoLocked.has("compoundEveryHours")) aOpt.compoundEveryHours = clampN(t.compoundEveryHours, 0.5, 48);
+      const changed = [was.trigger !== trigger && `re-morph at ${Math.round(trigger * 100)}% to the edge`, was.cap !== cap && `max ${cap} re-morphs a day`,
+        was.swarmMinutes !== swarmMinutes && `evolves every ${swarmMinutes} min`, was.slip !== cfg.slippagePct && `${cfg.slippagePct}% slippage`,
+        (was.cAt !== aOpt.compoundAtSol || was.cH !== aOpt.compoundEveryHours) && `compounds at ${aOpt.compoundAtSol} SOL after ${aOpt.compoundEveryHours}h`].filter(Boolean);
+      state = { ...state, auto: { at: Date.now(), profile: j.profile, reasons: (j.reasons || []).slice(0, 8) } }; saveState(state);
+      if (changed.length) alert("auto", `Jarvis re-tuned the settings (${j.profile} coin): ${changed.join(", ")}.`);
+      else say(`Jarvis checked the coin (${j.profile}): settings still fit, nothing changed.`);
+    } catch (e) { say(`Auto re-tune skipped this time: ${String(e?.message ?? e)}`); }
+  }
   let lastReport = 0;
   // the swarm report is signed with the dev wallet, so the dashboard only shows reports really from this keeper
   const lsOpt = { ...lsDefaults, ...(cfg.lastStand || {}) };
@@ -288,6 +315,7 @@ async function main() {
   }
   for (;;) {
     try {
+      await retune();
       const pos = await api(`/api/positions?pool=${cfg.pool}&owner=${me}`);
       const s = pos.summary;
       if (!s) await redeploy();
