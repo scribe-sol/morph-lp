@@ -685,12 +685,14 @@ async function openLegs(owner: string, legs: any[], log: (h: string) => void): P
       log(`Position ${opened.length} opened · <a href="https://solscan.io/tx/${esc(x.sig)}" target="_blank" rel="noopener">Solscan</a>`);
     }
     if (failed < 0) return opened;
-    const moved = /ExceededBinSlippage|slippage/i.test(err);
-    if (!moved || tries >= 2) throw new Error(`Position ${opened.length + 1} failed: ${err}${sig ? ` (transaction ${sig.slice(0, 10)}…)` : ""}`);
+    // price moved past the slippage limit, or the wallet stayed open past the blockhash's ~60–90s life:
+    // nothing landed for this leg, so rebuild it fresh and ask the wallet again
+    const moved = /ExceededBinSlippage|slippage/i.test(err), expired = /took too long|expired|blockhash/i.test(err);
+    if ((!moved && !expired) || tries >= 2) throw new Error(`Position ${opened.length + 1} failed: ${err}${sig ? ` (transaction ${sig.slice(0, 10)}…)` : ""}`);
     tries++;
     const from = Array.isArray(built.legIndex) ? built.legIndex[failed] : failed;
     left = left.slice(from);
-    log(`Price moved while the wallet was open. Rebuilding the last ${left.length} position${left.length === 1 ? "" : "s"} around the new price (try ${tries + 1} of 3)…`);
+    log(`${expired ? "The approval took a while and the transaction expired." : "Price moved while the wallet was open."} Rebuilding the last ${left.length} position${left.length === 1 ? "" : "s"} around the new price (try ${tries + 1} of 3)…`);
   }
 }
 
