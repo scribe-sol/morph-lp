@@ -57,6 +57,7 @@ export default handleCached(15, async (req) => {
       coin: mintX === SOL ? mintY : mintX, binStep, activeBinId: active, price,
       lowerBinId: lo, upperBinId: hi, inRange: active >= lo && active <= hi, binsOut: active < lo ? lo - active : active > hi ? active - hi : 0,
       ...t, valueSol: toSol ? toSol(t.amountX, t.amountY) : null, feesSol: toSol ? toSol(t.feeX, t.feeY) : null,
+      decX, decY, dev: morph.has(pool),
       positions, morph: morph.has(pool) || pool === "9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG", keeper,
     });
   }
