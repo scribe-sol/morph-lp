@@ -135,3 +135,5 @@ export default handleCached(300, async (req) => {
     flags, notes,
   };
 });
+
+export const config = { path: "/api/radar" };
