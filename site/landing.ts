@@ -1,3 +1,4 @@
+import "./ref";
 // Hero animation: a liquidity shape morphing between Meteora's presets and evolved shapes.
 import { decode, encode, render } from "../src/core/genome.js";
 import { spot, curve, bidAsk } from "../src/core/presets.js";

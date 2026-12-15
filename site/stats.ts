@@ -1,3 +1,4 @@
+import "./ref";
 // /stats (also /proof): the whole project added up, day by day, and per coin with links to check on-chain.
 const $ = (id: string) => document.getElementById(id)!;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);

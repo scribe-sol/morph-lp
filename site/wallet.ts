@@ -1,3 +1,4 @@
+import "./ref";
 // Shared wallet connection for every page: waits for the extension to inject,
 // and always tells the person what happened, right where they're looking.
 const W = () => window as any;
