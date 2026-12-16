@@ -124,9 +124,12 @@ function compute(i) {
   else if (ch24 != null && ch24 >= 25 && ch6 != null && ch6 > 0) regime = "trend-up";
   else if (ch24 != null && ch24 <= -15) regime = "trend-down";
   else if (ch24 != null && turnover != null && turnover >= 0.5) regime = "chop";
+  // little trading, but this position would be a big share of it: the estimate says it still pays, so not "dead"
+  if (regime === "dead" && netDayPct != null && netDayPct >= FLOOR_DAY_PCT) regime = "quiet";
   const tv = turnover != null ? `a day's volume is ${xs(turnover)} its liquidity` : "";
   reasons.push({
     dead: `Dead pool (${vol24 != null && vol24 < 500 ? `only ${usd(vol24 ?? 0)} traded in 24h` : tv}): not worth providing liquidity.`,
+    quiet: `Quiet pool (${vol24 != null && vol24 < 500 ? `only ${usd(vol24 ?? 0)} traded in 24h` : tv}), but a position this size takes a big share of what trading there is.`,
     dump: `Dumping (${ch6 != null && ch6 <= -25 ? `${pct(ch6)} in 6h` : `${pct(ch24)} in 24h`}): liquidity here mostly buys the falling token.`,
     "trend-up": `Trending up (${pct(ch24)} in 24h, ${pct(ch6)} in 6h).`,
     "trend-down": `Trending down (${pct(ch24)} in 24h).`,
