@@ -1,4 +1,4 @@
-import { connectWallet, toast } from "./wallet";
+import { connectWallet, toast, canWalletSend, walletSendOne } from "./wallet";
 import { getRef } from "./ref";
 import { decode, encode, render, Genes, Shape } from "../src/core/genome.js";
 import { spot } from "../src/core/presets.js";
@@ -238,11 +238,14 @@ async function createPool() {
     if (!j.exists) {
       const tx = solanaWeb3.Transaction.from(b64ToBytes(j.tx));
       note.textContent = "Waiting for your wallet…";
-      const signed = await wallet.signTransaction(tx);
-      note.textContent = "Sending…";
-      const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [bytesToB64(signed.serialize())] }) });
-      const sent = await s.json();
-      if (!s.ok || !sent.results?.[0]?.ok) throw new Error(sent.error || JSON.stringify(sent.results?.[0]?.err) || "send failed");
+      if (canWalletSend(wallet, wallet.publicKey.toString(), [tx])) await walletSendOne(wallet, tx, () => (note.textContent = "Confirming…"));
+      else {
+        const signed = await wallet.signTransaction(tx);
+        note.textContent = "Sending…";
+        const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [bytesToB64(signed.serialize())] }) });
+        const sent = await s.json();
+        if (!s.ok || !sent.results?.[0]?.ok) throw new Error(sent.error || JSON.stringify(sent.results?.[0]?.err) || "send failed");
+      }
     }
     note.textContent = j.exists ? "That pool already exists. Opening it…" : "Pool created. Opening it…";
     ($("pool") as HTMLInputElement).value = j.pool;
@@ -730,6 +733,16 @@ async function walletThenKeys(txs: any[], keys: any[]) {
 }
 
 async function signAndSend(txs: any[], label: (i: number) => string, log: (h: string) => void) {
+  // only the wallet signs: let Phantom sign and send it itself (its preferred way), one at a time, each confirmed
+  if (canWalletSend(wallet, wallet.publicKey.toString(), txs)) {
+    const sigs: string[] = [];
+    for (let i = 0; i < txs.length; i++) {
+      try { sigs.push(await walletSendOne(wallet, txs[i])); }
+      catch (e: any) { if (!sigs.length) throw e; throw new Error(`${label(i)} failed: ${e?.message ?? e} (${sigs.length} of ${txs.length} went through)`); }
+      log(`${label(i)} · <a href="https://solscan.io/tx/${esc(sigs[i])}" target="_blank" rel="noopener">Solscan</a>`);
+    }
+    return sigs;
+  }
   const signed = wallet.signAllTransactions && txs.length > 1 ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])];
   const sigs: string[] = [];
   for (let i = 0; i < signed.length; i++) {

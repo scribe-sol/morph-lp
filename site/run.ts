@@ -1,5 +1,5 @@
 // "Run it here": a keeper that runs on Morph Guardian, so nothing needs downloading. See netlify/lib/hosted.mjs.
-import { connectWallet, findProvider, toast } from "./wallet";
+import { connectWallet, findProvider, toast, canWalletSend, walletSendOne } from "./wallet";
 import bs58 from "bs58";
 import { hostedMessage } from "../netlify/lib/hosted.mjs";
 
@@ -66,11 +66,16 @@ async function deposit(pool: string) {
       if (p === okProgs[2] && ix.keys[2]?.pubkey.toBase58() !== j.keeper) throw new Error("unexpected token account; not signing");
     }
     if (tx.feePayer?.toBase58() !== wallet!.address) throw new Error("not paid by your wallet; not signing");
-    const signed = await wallet!.provider.signTransaction(tx);
-    const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [b64(signed.serialize())] }) });
-    const sj = await s.json(); const res = sj.results?.[0];
-    if (!s.ok || !res?.ok) throw new Error(sj.error || String(res?.err ?? "send failed"));
-    toast(`Sent. It goes into the pool within a few minutes. <a href="https://solscan.io/tx/${esc(res.sig)}" target="_blank" rel="noopener">View</a>`);
+    let sig: string;
+    if (canWalletSend(wallet!.provider, wallet!.address, [tx])) sig = await walletSendOne(wallet!.provider, tx); // Phantom signs and sends it itself
+    else {
+      const signed = await wallet!.provider.signTransaction(tx);
+      const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [b64(signed.serialize())] }) });
+      const sj = await s.json(); const res = sj.results?.[0];
+      if (!s.ok || !res?.ok) throw new Error(sj.error || String(res?.err ?? "send failed"));
+      sig = res.sig;
+    }
+    toast(`Sent. It goes into the pool within a few minutes. <a href="https://solscan.io/tx/${esc(sig)}" target="_blank" rel="noopener">View</a>`);
     refresh();
   } catch (e: any) { toast(/reject|denied|cancel/i.test(String(e?.message)) ? "Cancelled in your wallet. Nothing was sent." : esc(e.message), "err"); }
 }

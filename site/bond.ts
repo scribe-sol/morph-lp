@@ -32,11 +32,28 @@ async function api(body: any) {
   return j;
 }
 
-// the wallet signs everything at once; the page sends each transaction in order and waits for it
-async function signAndSend(b64s: string[], say: (s: string) => void) {
+// Phantom wants to sign first: transactions that arrive already signed by another key can't be checked and get
+// flagged. So the keys of new positions (placing the shape) are made here, the server builds with their addresses
+// only, the wallet signs, and these keys add their signatures last. Two: one per side (SOL, coin); one the shape
+// doesn't need is simply not used.
+const newKeys = (n = 2) => Array.from({ length: n }, () => solanaWeb3.Keypair.generate());
+const pubs = (keys: any[]) => keys.map((k: any) => k.publicKey.toBase58());
+
+// the wallet signs everything at once, then the page's own position keys (if any) sign; the page sends each
+// transaction in order and waits for it
+async function signAndSend(b64s: string[], say: (s: string) => void, keys: any[] = [], placed: any[] = []) {
   const conn = new solanaWeb3.Connection(RPC(), "confirmed");
   const txs = b64s.map((b) => solanaWeb3.Transaction.from(b64ToBytes(b)));
+  // before the wallet opens: every signature asked for is the wallet's or one of this page's keys, none is filled
+  // in already, and the positions the server says it placed are this page's keys
+  const byKey = new Map(keys.map((k: any) => [k.publicKey.toBase58(), k]));
+  for (const t of txs) for (const s of t.signatures) {
+    const who = s.publicKey.toBase58();
+    if ((who !== me && !byKey.has(who)) || s.signature) throw new Error("the server sent a transaction signed by (or needing) another key; nothing was signed");
+  }
+  if (placed.some((p: any) => !byKey.has(p.position))) throw new Error("the server placed the shape with a position key this page didn't make; nothing was signed");
   const signed = wallet.signAllTransactions && txs.length > 1 ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])];
+  for (const t of signed) for (const s of t.signatures) { const k = byKey.get(s.publicKey.toBase58()); if (k) t.partialSign(k); }
   const sigs: string[] = [];
   for (const t of signed) {
     const sig = await sendRaw(conn, t.serialize()).catch((e: any) => { throw Object.assign(new Error(`transaction ${sigs.length + 1} of ${signed.length}: ${e?.message ?? e}`), { at: sigs.length }); });
@@ -90,10 +107,11 @@ async function lock() {
   let bond = "";
   try {
     out.textContent = "Building the transactions…";
-    const r = await api({ action: "create", dev: me, pool, lockDays: d, coin, sol, depthPct: Number(($("depth") as HTMLInputElement).value) || 25 });
+    const keys = newKeys();
+    const r = await api({ action: "create", dev: me, pool, lockDays: d, coin, sol, depthPct: Number(($("depth") as HTMLInputElement).value) || 25, positionKeys: pubs(keys) });
     bond = r.bond;
     out.textContent = `Approve ${r.txs.length} transactions in your wallet (lock, place the shape, seal)…`;
-    const sigs = await signAndSend(r.txs, (s) => (out.textContent = s));
+    const sigs = await signAndSend(r.txs, (s) => (out.textContent = s), keys, r.placed || []);
     remember(r.bond);
     out.innerHTML = `Locked and sealed. Bond <a href="${explorer("address", r.bond)}" target="_blank" rel="noopener">${esc(short(r.bond))}</a> · <a href="${explorer("tx", sigs[0])}" target="_blank" rel="noopener">lock transaction</a>.`;
   } catch (e: any) {
@@ -151,10 +169,12 @@ async function act(body: any, label: string) {
   const out = $("bondout");
   try {
     out.textContent = "Building…";
-    const r = await api({ bond: current.bond, ...body });
+    // placing the shape opens new positions: their keys are made here and sign after the wallet
+    const keys = body.action === "shape" ? newKeys() : [];
+    const r = await api({ bond: current.bond, ...body, ...(keys.length ? { positionKeys: pubs(keys) } : {}) });
     if (!(r.txs?.length || r.tx)) { out.textContent = "Nothing to do."; return; }
     out.textContent = "Approve it in your wallet…";
-    await signAndSend(r.txs || [r.tx], (s) => (out.textContent = s));
+    await signAndSend(r.txs || [r.tx], (s) => (out.textContent = s), keys, r.placed || []);
     toast(`${label}.`);
     view();
   } catch (e: any) { out.textContent = ""; toast(esc(e?.message ?? e), "err", 15000); }

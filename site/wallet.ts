@@ -64,3 +64,53 @@ export async function connectWallet(): Promise<{ provider: any; address: string 
     return null;
   }
 }
+
+// ---------- Phantom's preferred signing ----------
+// A transaction that needs only the connected wallet's signature goes through the wallet's own signAndSendTransaction:
+// the wallet runs its own checks and broadcasts it itself (what Phantom asks dApps to do). Anything that needs, or
+// already carries, another signature keeps the wallet-signs-first path in each page.
+const SIG58 = /^[1-9A-HJ-NP-Za-km-z]{60,100}$/;
+const b58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function bs58enc(bytes: Uint8Array) {
+  let n = 0n; for (const b of bytes) n = n * 256n + BigInt(b);
+  let s = ""; while (n > 0n) { s = b58[Number(n % 58n)] + s; n /= 58n; }
+  for (const b of bytes) { if (b !== 0) break; s = "1" + s; }
+  return s;
+}
+/** True when `owner` is the only signer the transaction needs and nothing has signed it yet. */
+export function walletOnly(tx: any, owner: string) {
+  let keys: string[], sigs: any[];
+  if (tx?.message?.staticAccountKeys) {
+    const m = tx.message;
+    keys = m.staticAccountKeys.slice(0, m.header.numRequiredSignatures).map((k: any) => k.toBase58());
+    sigs = tx.signatures;
+  } else {
+    keys = tx.signatures.map((s: any) => s.publicKey.toBase58());
+    sigs = tx.signatures.map((s: any) => s.signature);
+  }
+  return keys.length === 1 && keys[0] === owner && !sigs.some((s: any) => s && Array.from(s as Uint8Array).some((b) => b !== 0));
+}
+export const canWalletSend = (provider: any, owner: string, txs: any[]) =>
+  typeof provider?.signAndSendTransaction === "function" && txs.length > 0 && txs.every((t) => walletOnly(t, owner));
+
+/** Waits for /api/status to confirm a signature. Throws if it failed on chain or hasn't confirmed in time. */
+export async function waitConfirmed(sig: string, ms = 60000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const r = await fetch(`/api/status?sig=${encodeURIComponent(sig)}`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    if (r?.state === "confirmed") return sig;
+    if (r?.state === "failed") throw new Error(`the transaction failed on chain (${typeof r.err === "string" ? r.err : JSON.stringify(r.err)})`);
+    await new Promise((ok) => setTimeout(ok, 1500));
+  }
+  throw new Error(`it was sent but hasn't confirmed after ${Math.round(ms / 1000)} s. Look it up on Solscan before trying again: ${sig}`);
+}
+
+/** The wallet signs and broadcasts one transaction; resolves with its signature once it's confirmed. */
+export async function walletSendOne(provider: any, tx: any, onSent?: (sig: string) => void) {
+  const r = await provider.signAndSendTransaction(tx);
+  const raw = typeof r === "string" ? r : r?.signature;
+  const sig = typeof raw === "string" ? raw : raw instanceof Uint8Array ? bs58enc(raw) : "";
+  if (!SIG58.test(sig)) throw new Error("the wallet didn't return a transaction signature");
+  onSent?.(sig);
+  return waitConfirmed(sig);
+}
