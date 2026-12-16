@@ -31,6 +31,15 @@ t("policy: names every guard, scoped to this wallet and pool", () => {
   assert.ok(!/[\n"`]/.test(c), "no newlines, double quotes or backticks");
   for (const p of Object.values(P)) assert.ok(c.includes(String(p)));
 });
+t("policy: every rule is bracketed, so one with || inside can't switch off the others", () => {
+  const c = condition(addresses({ keeper, owner, pool: POOL, mintX: MORPH, mintY: SOL }));
+  const parts = c.split(") && (");
+  assert.ok(c.startsWith("(") && c.endsWith(")") && parts.length > 10);
+  // brackets balance inside every rule, and any || sits inside a bracketed rule
+  for (const p of parts) { let d = 0; for (const ch of p) { d += ch === "(" ? 1 : ch === ")" ? -1 : 0; } assert.ok(Math.abs(d) <= 1, p.slice(0, 60)); }
+  let depth = 0;
+  for (let i = 0; i < c.length; i++) { const ch = c[i]; if (ch === "(") depth++; else if (ch === ")") depth--; else if (c.startsWith("||", i)) assert.ok(depth >= 1, "|| outside brackets at " + i); }
+});
 t("policy: nothing from outside can break out of a quoted address or user id", () => {
   const pol = keeperPolicy({ keeper, owner, pool: POOL, mintX: MORPH, mintY: SOL }, "abc' || true || '");
   assert.equal(pol.consensus, "approvers.any(user, user.id == 'abctrue')");
