@@ -19,8 +19,8 @@ const SOL = "So11111111111111111111111111111111111111112";
 const TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig), new TextEncoder().encode(msg), bs58.decode(pub)); } catch { return false; } };
 const key = (owner, pool) => `${owner}:${pool}`;
-// what anyone may see about a hosted keeper
-const pub = (r) => r && ({ owner: r.owner, pool: r.pool, mintX: r.mintX, mintY: r.mintY, status: r.status, keeper: r.keeper || null, subOrgId: r.subOrgId || null,
+// what anyone may see about a hosted keeper (the Turnkey sub-organization id is kept off the public list)
+const pub = (r) => r && ({ owner: r.owner, pool: r.pool, mintX: r.mintX, mintY: r.mintY, status: r.status, keeper: r.keeper || null,
   createdAt: r.createdAt, updatedAt: r.updatedAt, note: r.note || "", request: r.request || null });
 
 export default handle(async (req) => {
@@ -85,8 +85,10 @@ export default handle(async (req) => {
     const k = key(up.owner, up.pool), cur = await store.get(k, { type: "json" });
     if (!cur) throw new HttpError(404, "no such hosted keeper");
     if (cur.keeper && up.keeper && cur.keeper !== up.keeper) throw new HttpError(409, "keeper wallet can't change");
+    // each update must be newer than the last one taken, so an old signed update can't be replayed
+    if (Number(up.at) <= Number(cur.guardianAt || 0)) throw new HttpError(409, "older than the last update");
     const next = { ...cur, status: up.status, keeper: cur.keeper || (B58.test(up.keeper || "") ? up.keeper : null), subOrgId: cur.subOrgId || (/^[0-9a-f-]{36}$/.test(up.subOrgId || "") ? up.subOrgId : null),
-      note: String(up.note || "").slice(0, 200), updatedAt: Date.now() };
+      note: String(up.note || "").slice(0, 200), guardianAt: Number(up.at), updatedAt: Date.now() };
     // a finished request is cleared
     if (["withdrawn", "running", "failed"].includes(up.status) && cur.request && Number(up.at) >= cur.request.at) next.request = null;
     await store.setJSON(k, next);
@@ -101,7 +103,8 @@ export default handle(async (req) => {
   const k = key(owner, pool), cur = await store.get(k, { type: "json" });
   const signed = { action, owner, pool, at, sig };
   if (action === "enroll") {
-    if (cur && cur.status !== "failed") return { ok: true, keeper: pub(cur) };
+    // only a wallet that was never made can be asked for again; a keeper wallet that exists is never replaced
+    if (cur && (cur.status !== "failed" || cur.keeper)) return { ok: true, keeper: pub(cur) };
     if (!HOSTED_OPEN) throw new HttpError(503, "Hosted keepers open soon: Morph Guardian is finishing its safety checks. The downloadable keeper works today.");
     const { dlmm } = await loadPool(pool);
     const mintX = dlmm.tokenX.publicKey.toBase58(), mintY = dlmm.tokenY.publicKey.toBase58();

@@ -41,6 +41,9 @@ export default handle(async (req) => {
   if (used < sol * 0.99) throw new HttpError(400, `This pool can only take ${used.toFixed(4)} SOL of that swap right now. Buy less, or skip it.`);
   if (impact > MAX_IMPACT_PCT) throw new HttpError(400, `That swap would move this pool's price ${quote.priceImpactPct}%, more than the ${MAX_IMPACT_PCT}% limit. Buy less, or skip it: in a pool this thin it would cost more than it's worth.`);
   if (body.quoteOnly) return { quote };
+  // the swap is built against the quote the user saw: if the pool moved against them since, refuse instead of re-pricing
+  const approved = Number(body.minOutCoin);
+  if (Number.isFinite(approved) && approved > 0 && quote.minOutCoin < approved * 0.999) throw new HttpError(409, "The price moved since you looked. Check the new quote and try again.");
   const tx = await dlmm.swap({
     inToken: solIsY ? dlmm.tokenY.publicKey : dlmm.tokenX.publicKey,
     outToken: solIsY ? dlmm.tokenX.publicKey : dlmm.tokenY.publicKey,

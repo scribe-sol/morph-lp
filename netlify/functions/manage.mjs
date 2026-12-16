@@ -2,7 +2,7 @@
 //   claim: collect the swap fees your positions have earned, into your wallet. The liquidity stays where it is.
 //   close: withdraw everything (liquidity + fees) back to your wallet and close the positions (their rent comes back too).
 // → unsigned transactions for the owner's wallet to sign, in send order. Nothing is signed here.
-import { connection, handle, HttpError, loadPool, pubkey, withPriority, snapCompute } from "../lib/dlmm.mjs";
+import { connection, handle, HttpError, loadPool, pubkey, withPriority, snapCompute, capCompute } from "../lib/dlmm.mjs";
 import { positionsOf } from "../lib/rebalance.mjs";
 import BN from "bn.js";
 
@@ -36,7 +36,7 @@ export default handle(async (req) => {
     }
   }
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
-  for (const t of txs) { withPriority(t); snapCompute(t); t.feePayer = owner; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight; }
+  for (const t of txs) { capCompute(t, 450_000); withPriority(t); snapCompute(t); t.feePayer = owner; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight; }
   return {
     action, positions: positions.map((p) => p.publicKey.toBase58()),
     txs: txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),

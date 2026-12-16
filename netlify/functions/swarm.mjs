@@ -24,16 +24,17 @@ export default handle(async (req) => {
   if (!B58.test(r.pool || "") || !B58.test(r.owner || "")) throw new HttpError(400, "bad pool or owner");
   // A hosted keeper (run by Morph Guardian from a Turnkey keeper wallet) has no key to sign with here: the guardian signs
   // its report, and it's only taken for a keeper wallet the guardian really runs (listed in the hosted store).
+  if (b.hostedBy && b.hostedBy !== GUARDIAN_PUBKEY) throw new HttpError(401, "not Morph Guardian");
   const signer = b.hostedBy ? GUARDIAN_PUBKEY : r.owner;
+  // the signature and freshness are checked first, so unsigned requests never cause the hosted list to be read
+  const ok = (() => { try { return ed25519.verify(bs58.decode(b.sig), new TextEncoder().encode(b.report), bs58.decode(signer)); } catch { return false; } })();
+  if (!ok) throw new HttpError(401, "signature does not match the owner wallet");
+  if (!(Math.abs(Date.now() - Number(r.at)) < 10 * 60_000)) throw new HttpError(400, "stale report");
   if (b.hostedBy) {
-    if (b.hostedBy !== GUARDIAN_PUBKEY) throw new HttpError(401, "not Morph Guardian");
     const { blobs } = await getStore({ name: "hosted" }).list();
     const recs = await Promise.all(blobs.map((x) => getStore({ name: "hosted" }).get(x.key, { type: "json" })));
     if (!recs.some((h) => h && h.keeper === r.owner && h.pool === r.pool)) throw new HttpError(401, "not a hosted keeper wallet");
   }
-  const ok = (() => { try { return ed25519.verify(bs58.decode(b.sig), new TextEncoder().encode(b.report), bs58.decode(signer)); } catch { return false; } })();
-  if (!ok) throw new HttpError(401, "signature does not match the owner wallet");
-  if (!(Math.abs(Date.now() - Number(r.at)) < 10 * 60_000)) throw new HttpError(400, "stale report");
   // stored per pool AND wallet: the dashboard asks for the coin's dev wallet, so another wallet can't overwrite it
   const key = `${r.pool}:${r.owner}`;
   const prev = await store.get(key, { type: "json" }).catch(() => null);
