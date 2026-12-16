@@ -642,7 +642,21 @@ async function main() {
         // Launch Armor: a price re-morph waits a few minutes after the last one (out of range still goes straight away)
         const held = driftedRaw && inRange && launchHold(state.launchPhase || {}, laOpt, state.lastRemorphAt, Date.now());
         if (held) say(`Launch Armor: price drifted ${Math.abs(s.drift)} bins, waiting until ${laOpt.minMinutesBetween} min after the last re-morph.`);
-        const drifted = driftedRaw && !held;
+        // Re-morph only when it pays. Past the re-morph point but still inside the shape, a re-morph goes ahead only if the
+        // fees it should win back are at least `remorphGain.multiple` (3) × what a re-morph costs in network fees: the fee
+        // rate since the last re-morph, over the next `horizonHours` (6), times how far off-centre the price is (the share of
+        // the shape's earning power that's drifted away). Out of range, putting funds back and moving the Backstop never wait.
+        const gOpt = { on: cfg.remorphGain?.enabled !== false, multiple: Math.max(1, Number(cfg.remorphGain?.multiple) || 3), horizonH: Math.max(1, Number(cfg.remorphGain?.horizonHours) || 6) };
+        const remorphCost = Number(state.remorphCostSol) > 0 ? state.remorphCostSol : 0.003;
+        const sinceHrs = Math.max(0.5, (Date.now() - (state.lastRemorphAt || Date.now())) / 3_600_000);
+        const feeRate = Math.max(0, s.feeY + s.feeX * (Number(pos.price) || 0)) / sinceHrs; // SOL an hour since the last re-morph
+        const remorphGain = feeRate * gOpt.horizonH * Math.min(1, Math.abs(s.drift) / Math.max(1, s.halfWidth));
+        const pays = !gOpt.on || !inRange || remorphGain >= gOpt.multiple * remorphCost;
+        if (driftedRaw && !held && !pays && Date.now() - (state.gainSaidAt || 0) > 30 * 60_000) {
+          say(`Price is ${Math.abs(s.drift)} bins from centre, past the re-morph point but still in range. Waiting: a re-morph should win back about ${remorphGain.toFixed(5)} SOL of fees over ${gOpt.horizonH}h, less than ${gOpt.multiple}× its ${remorphCost.toFixed(4)} SOL cost. It re-morphs when that changes or price leaves the range.`);
+          state = { ...state, gainSaidAt: Date.now() }; saveState(state);
+        }
+        const drifted = driftedRaw && !held && pays;
         // creator fees: when enough has built up, re-morph anyway so it goes into the pool
         const useFees = cfg.creatorFeesToPool !== false;
         // creator fees live on pump.fun by default; settings.creatorFees = "launchlab" for Raydium LaunchLab / StonkFun coins
@@ -734,11 +748,23 @@ async function main() {
         const gapH = cfg.optionalRemorphHours == null ? 6 : Math.max(0, Number(cfg.optionalRemorphHours) || 0);
         const must = drifted || outOfRange || restoring || migrate;
         const sinceLast = Date.now() - (state.lastRemorphAt || 0);
-        const tooSoon = due && !must && gapH > 0 && !!state.lastRemorphAt && sinceLast < gapH * 3_600_000;
+        // Fee guard: while the network fees this keeper has paid are more than the LP fees its liquidity has earned
+        // (Truth Card numbers: fees put back in, fees paid out, fees waiting now), optional re-morphs pause. Alerts once
+        // when it pauses and once when it resumes. Off with "feeGuard": false.
+        const tcd = state.truth;
+        const lpEarned = tcd ? (Number(tcd.compoundedSol) || 0) + (Number(tcd.outSol) || 0) + unclaimed : 0, netPaid = Number(tcd?.networkFeesSol) || 0;
+        const feesPaused = cfg.feeGuard !== false && !!tcd && netPaid > 0.005 && netPaid > lpEarned;
+        if (feesPaused !== !!state.feesPaused) {
+          state = { ...state, feesPaused }; saveState(state);
+          alert("fees", feesPaused ? `Optional re-morphs paused: network fees paid (${netPaid.toFixed(4)} SOL) are more than the LP fees earned (${lpEarned.toFixed(4)} SOL). Re-morphs that price forces still run.`
+            : `Optional re-morphs back on: LP fees earned (${lpEarned.toFixed(4)} SOL) are above the network fees paid (${netPaid.toFixed(4)} SOL).`);
+        }
+        const tooSoon = due && !must && ((gapH > 0 && !!state.lastRemorphAt && sinceLast < gapH * 3_600_000) || feesPaused);
         const today = done.filter((t) => Date.now() - t < 86_400_000).length;
         // Range Rescue: past the daily cap, still allowed a few re-morphs a day, only to get back in range
         const rescue = today >= cap && outOfRange && rescueAllowed(state.range, aOpt);
         if (!due) say(`${state.sleepShape ? "Asleep, in shape" : "In shape"}. Price is ${Math.abs(s.drift)} bins from centre (re-morph at ${Math.ceil(trigger * s.halfWidth)}). Creator fees waiting: ${waiting.toFixed(4)} SOL.`);
+        else if (tooSoon && feesPaused) say(`In shape. Optional re-morphs are paused until LP fees earned (${lpEarned.toFixed(4)} SOL) pass the network fees paid (${netPaid.toFixed(4)} SOL).`);
         else if (tooSoon) say(`In shape. An optional re-morph (${[swarmDue && "new Swarm split", quietDue && "quiet/sleep shape", compound && "compounding", ladderUp && "fee ladder", topUp && "creator fees", sweep && "idle SOL", addCoin > 0 && "coin top-up"].filter(Boolean).join(", ")}) waits until ${gapH}h after the last one (${(sinceLast / 3_600_000).toFixed(1)}h so far). Price is ${Math.abs(s.drift)} bins from centre (re-morph at ${Math.ceil(trigger * s.halfWidth)}).`);
         else if (today >= cap && !rescue) say(`Re-morph due, but already did ${today} in 24h (limit ${cap}). Skipping.`);
         else {
