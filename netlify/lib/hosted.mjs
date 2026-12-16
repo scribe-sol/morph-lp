@@ -5,21 +5,29 @@
 // guardian makes is signed by the guardian key. Both sides check both signatures, so neither the site nor anyone
 // in between can make the guardian create, start or empty a keeper wallet that its owner didn't ask for.
 
+import { normalizeGenome, genomeId, AGENTS } from "./genome.mjs";
+
 // Off until Morph Guardian's Turnkey self-test has passed on the live server; then flipped to true.
 export const HOSTED_OPEN = true;
 
 export const HOSTED_ACTIONS = ["enroll", "withdraw", "resume"];
 export const SIGN_WINDOW_MS = 10 * 60_000; // a signed request is good for 10 minutes
 
-/** What the owner signs. */
-export function hostedMessage(action, { owner, pool, at }) {
+/**
+ * What the owner signs. genome / router: the options chosen with the request (lines only when given).
+ * @param {string} action
+ * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean }} p
+ */
+export function hostedMessage(action, { owner, pool, at, genome, router }) {
   const what = {
     enroll: "Create my Morph keeper wallet for this pool. Morph Guardian may run the keeper in it: Meteora moves in this pool only, money out only to my wallet.",
     withdraw: "Stop my hosted Morph keeper and send everything in its keeper wallet back to my wallet.",
     resume: "Start my hosted Morph keeper again.",
   }[action];
   if (!what) throw new Error("unknown action");
-  return `Morph hosted keeper: ${action}\n${what}\nwallet: ${owner}\npool: ${pool}\ntime: ${at}`;
+  const opts = (genome != null && genome !== "" ? `genome: ${genomeLine(genome)}\n` : "")
+    + (typeof router === "boolean" ? `multi-pool router: ${router ? "on (moves liquidity between this coin's pools)" : "off"}\n` : "");
+  return `Morph hosted keeper: ${action}\n${what}\nwallet: ${owner}\npool: ${pool}\n${opts}time: ${at}`;
 }
 
 /** What the guardian signs when it reports back. */
@@ -29,3 +37,76 @@ export function guardianMessage(update) {
 }
 
 export const STATUSES = ["creating", "ready", "running", "withdrawing", "withdrawn", "failed"];
+
+// ---- Hosted keeper options (phase 4, Species): a Shape Genome to start from, and the opt-in Multi-pool Router ----
+// The owner signs them with the request, so the guardian only ever runs options the owner chose. A request without
+// options signs exactly the message it always did (keepers and guardians from before these options keep working).
+export const GENOME_ID = /^[1-9A-HJ-NP-Za-km-z]{32,44}:[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+export const MAX_GENOME_JSON = 4096;
+
+/**
+ * Check the options from a request. genome: a Copy-Swarm id "<pool>:<owner>" or a genome object (as from a file);
+ * router: true / false. Leaving either out leaves it unchanged. Returns { options, error }.
+ */
+export function cleanHostedOptions(b = {}) {
+  const options = {};
+  const g = b?.genome;
+  if (g != null && g !== "") {
+    if (typeof g === "string") {
+      if (!GENOME_ID.test(g)) return { options: {}, error: "genome must be a Copy-Swarm id (<pool>:<owner>) or a genome file" };
+      options.genome = g;
+    } else if (typeof g === "object" && !Array.isArray(g)) {
+      let size = Infinity; try { size = JSON.stringify(g).length; } catch {}
+      if (size > MAX_GENOME_JSON) return { options: {}, error: "that genome file is too big" };
+      const { genome, problems } = normalizeGenome(g);
+      if (!genome) return { options: {}, error: `not a genome: ${problems.join("; ")}` };
+      options.genome = g; // kept as sent: the signed message describes normalizeGenome() of exactly this
+    } else return { options: {}, error: "genome must be a Copy-Swarm id (<pool>:<owner>) or a genome file" };
+  }
+  if (b?.router != null) {
+    if (typeof b.router !== "boolean") return { options: {}, error: "router must be true or false" };
+    options.router = b.router;
+  }
+  return { options, error: null };
+}
+
+const pc1 = (x) => `${Math.round(x * 1000) / 10}%`;
+/** One line that pins down a genome object's shape exactly (what the keeper gets), for the signed message. */
+export function genomeLine(g) {
+  if (typeof g === "string") return g;
+  const { genome: n } = normalizeGenome(g);
+  if (!n) return "invalid";
+  const parts = [`file "${n.name}"`, AGENTS.map((a) => `${a} ${n.widths[a]} bins ${pc1(n.weights[a])}`).join(", ")];
+  if (n.fee?.backstopShare != null) parts.push(`2% pool share ${pc1(n.fee.backstopShare)}`);
+  if (n.sleep) parts.push(`quiet ${Object.keys(n.sleep).sort().map((k) => `${k} ${n.sleep[k]}`).join(" ")}`);
+  const from = genomeId(n.origin);
+  if (from) parts.push(`copied from ${from}`);
+  return parts.join("; ");
+}
+
+/**
+ * What a hosted keeper gets from a signed genome option: the id as is, or the signed parts of a genome object
+ * (shape, fee preference, quiet thresholds, origin for credit). Anything else in a file is left out.
+ */
+export function hostedGenome(g) {
+  if (typeof g === "string") return GENOME_ID.test(g) ? g : null;
+  const { genome: n } = normalizeGenome(g);
+  if (!n) return null;
+  const out = { kind: n.kind, v: n.v, name: n.name, widths: n.widths, weights: n.weights };
+  if (n.fee) out.fee = n.fee;
+  if (n.sleep) out.sleep = n.sleep;
+  if (n.origin && genomeId(n.origin)) out.origin = { pool: n.origin.pool, owner: n.origin.owner, ...(n.origin.generation != null ? { generation: n.origin.generation } : {}) };
+  return out;
+}
+
+/** A short public summary of a hosted keeper's options (shown on the site; nothing secret). */
+export function hostedSettingsSummary(s = {}) {
+  const out = {};
+  if (s.genome != null) {
+    const g = hostedGenome(s.genome);
+    if (typeof g === "string") out.genome = { id: g };
+    else if (g) out.genome = { name: g.name, widths: g.widths, weights: g.weights, from: genomeId(g.origin) };
+  }
+  if (typeof s.router === "boolean") out.router = s.router;
+  return out;
+}
