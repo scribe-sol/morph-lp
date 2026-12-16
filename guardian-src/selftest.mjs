@@ -15,7 +15,7 @@ import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentIn
 import BN from "bn.js";
 import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
 import { condition, addresses, P, SOL_MINT } from "./policy.mjs";
-import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile } from "./turnkey.mjs";
+import { createKeeperWallet, loadTurnkeyKey, signTx, refusedByTurnkey, tkKeyFile } from "./turnkey.mjs";
 
 const POOL = "9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG"; // MORPH/SOL
 const OTHER_POOL = "DJD7PcRvHXgftTFwgWV2mihbAMLsPrgKPNSVnPxKJ8vR"; // MORPH/SOL 2% (another pool)
@@ -116,12 +116,24 @@ export async function selftest({ dir, cfg, say = console.log }) {
     for (const ix of t.instructions) void ix;
     if (t.instructions.some((i) => i.keys.some((k) => k.isSigner && k.pubkey.equals(pos.publicKey)))) t.partialSign(pos);
     if (t.instructions.some((i) => i.keys.some((k) => k.isSigner && k.pubkey.equals(pos2.publicKey)))) t.partialSign(pos2);
-    let got, err = "";
-    try { await signTx({ key, subOrgId: w.subOrgId, keeper: w.keeper, tx: t.serialize({ requireAllSignatures: false, verifySignatures: false }) }); got = true; }
-    catch (e) { got = false; err = String(e.message || e).slice(0, 160); }
-    const ok = got === want;
-    results.push({ name, want: want ? "signed" : "refused", got: got ? "signed" : "refused", ok, err: ok ? "" : err });
-    say(`${ok ? "PASS" : "FAIL"}  ${want ? "allow " : "refuse"}  ${name}${ok ? "" : `  (${got ? "it was SIGNED" : `refused: ${err}`})`}`);
+    let got, err = "", bad = "";
+    try {
+      const signed = await signTx({ key, subOrgId: w.subOrgId, keeper: w.keeper, tx: t.serialize({ requireAllSignatures: false, verifySignatures: false }) });
+      // A signature alone isn't enough: the bytes must decode and carry a valid keeper signature, or sending fails later.
+      got = true;
+      let back = null; try { back = Transaction.from(signed); } catch {}
+      const ks = back?.signatures.find((s) => s.publicKey.toBase58() === w.keeper);
+      if (!ks?.signature || !back.verifySignatures(false)) bad = "it was signed, but the signed bytes don't decode or verify";
+    }
+    catch (e) {
+      err = String(e.message || e).slice(0, 160);
+      if (e?.turnkeySigned) { got = true; bad = err; } // signed, bytes unusable: an allow case fails, a refuse case fails
+      else if (refusedByTurnkey(e)) got = false;
+      else { got = null; bad = `couldn't check: ${err}`; } // Turnkey unreachable etc.: fails both kinds of case
+    }
+    const ok = got === want && !bad;
+    results.push({ name, want: want ? "signed" : "refused", got: got === null ? "unknown" : got ? "signed" : "refused", ok, err: ok ? "" : bad || err });
+    say(`${ok ? "PASS" : "FAIL"}  ${want ? "allow " : "refuse"}  ${name}${ok ? "" : `  (${bad || (got ? "it was SIGNED" : `refused: ${err}`)})`}`);
   } };
   await run(w, cases);
 

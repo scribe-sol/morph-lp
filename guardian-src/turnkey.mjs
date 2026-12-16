@@ -9,11 +9,11 @@ import { randomBytes, createHash } from "node:crypto";
 import { p256 } from "@noble/curves/p256";
 import bs58 from "bs58";
 import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
-import { client, run, hex, loadTurnkeyKey, signTx } from "./tk-sign.mjs";
+import { client, run, hex, loadTurnkeyKey, signTx, refusedByTurnkey } from "./tk-sign.mjs";
 import { keeperPolicy, P } from "./policy.mjs";
 import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
 
-export { loadTurnkeyKey, signTx };
+export { loadTurnkeyKey, signTx, refusedByTurnkey };
 
 export function tkKeyFile(dir) { return join(dir, "turnkey-key.json"); }
 
@@ -78,9 +78,12 @@ async function lockDown({ c, key, subOrgId, keeper, owner, ownerHex, pool, mintX
 export async function canary({ key, subOrgId, keeper }) {
   const t = new Transaction().add(SystemProgram.transfer({ fromPubkey: new PublicKey(keeper), toPubkey: Keypair.generate().publicKey, lamports: 1 }));
   t.recentBlockhash = "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi"; t.feePayer = new PublicKey(keeper);
-  let signed = false;
-  try { await signTx({ key, subOrgId, keeper, tx: t.serialize({ requireAllSignatures: false, verifySignatures: false }) }); signed = true; } catch {}
+  let signed = false, why = null;
+  try { await signTx({ key, subOrgId, keeper, tx: t.serialize({ requireAllSignatures: false, verifySignatures: false }) }); signed = true; }
+  catch (e) { if (!refusedByTurnkey(e)) { signed = !!e?.turnkeySigned; why = e; } }
   if (signed) throw new Error("keeper wallet check failed: Turnkey signed a transfer to a stranger");
+  // couldn't tell (Turnkey unreachable, rate limited, ...): fail closed rather than trust an unchecked wallet
+  if (why) throw new Error(`keeper wallet check couldn't run: ${String(why.message || why).slice(0, 160)}`);
   return true;
 }
 

@@ -13,7 +13,7 @@ import "../netlify/lib/shim.mjs";
 import { readFileSync, writeFileSync, existsSync, appendFileSync, chmodSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ComputeBudgetProgram, Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import { ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction } from "@solana/spl-token";
 import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
@@ -25,7 +25,7 @@ import { hostedEnabled, startHosted } from "./hosted.mjs";
 import { initTurnkeyKey } from "./turnkey.mjs";
 import { selftest } from "./selftest.mjs";
 
-const VERSION = "1.2.1";
+const VERSION = "1.2.2";
 const DLMM = dlmmPkg.default ?? dlmmPkg;
 const { createProgram, decodeAccount, wrapPosition, IDL } = dlmmPkg;
 const LB = new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
@@ -292,6 +292,12 @@ else if (cmd === "turnkey-diag") {
       const sim = await conn.simulateTransaction(back, undefined, false).catch((e) => ({ value: { err: e.message } }));
       console.log(`test-run: ${sim.value?.err ? `error ${JSON.stringify(sim.value.err)}` : "ok"}`);
     }
+    // and how Turnkey says no: ask it to sign a 1-lamport transfer to a random wallet (never sent)
+    const { refusedByTurnkey } = await import("./tk-sign.mjs");
+    const theft = new Transaction().add(SystemProgram.transfer({ fromPubkey: new PublicKey(keeper), toPubkey: Keypair.generate().publicKey, lamports: 1 }));
+    theft.recentBlockhash = tx.recentBlockhash; theft.feePayer = new PublicKey(keeper);
+    try { await signTx({ key: tk, subOrgId: rec.subOrgId, keeper, tx: theft.serialize({ requireAllSignatures: false, verifySignatures: false }) }); console.log("theft check: SIGNED (bad)"); }
+    catch (e) { console.log(`theft check: ${refusedByTurnkey(e) ? "refused (good)" : "NOT counted as a refusal"} | ${e.name} code=${e.code ?? "-"} status=${e.activityStatus ?? "-"} | ${String(e.message).slice(0, 160)}`); }
   })().catch((e) => { console.error(`diag stopped: ${e.message}`); process.exit(1); });
 }
 else if (cmd === "turnkey-org") {
