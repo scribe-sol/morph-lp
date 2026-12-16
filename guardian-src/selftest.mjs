@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Connection, Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction, ComputeBudgetProgram } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction, createCloseAccountInstruction,
   createSetAuthorityInstruction, AuthorityType, createApproveInstruction, createSyncNativeInstruction } from "@solana/spl-token";
 import BN from "bn.js";
@@ -62,6 +62,7 @@ export async function selftest({ dir, cfg, say = console.log }) {
   const liq = { liquidityParameter: { amountX: new BN(1000), amountY: new BN(1000), activeId: 0, maxActiveBinSlippage: 3, strategyParameters: strat }, remainingAccountsInfo: { slices: [] } };
   const tokens = (u) => ({ position: pos.publicKey, lb_pair: new PublicKey(POOL), user_token_x: u?.x ?? kCoin, user_token_y: u?.y ?? wsol, sender: K, token_x_mint: coin, token_y_mint: new PublicKey(SOL_MINT) });
   const open = (o = {}) => [
+    ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 100_000 }),
     dlmmIx("initialize_position", { lowerBinId: -5, width: 11 }, { payer: o.payer ?? K, position: pos.publicKey, lb_pair: new PublicKey(o.pool ?? POOL), owner: o.owner ?? K }),
     createAssociatedTokenAccountIdempotentInstruction(K, wsol, K, new PublicKey(SOL_MINT)),
     SystemProgram.transfer({ fromPubkey: K, toPubkey: wsol, lamports: 1000 }),
@@ -93,6 +94,8 @@ export async function selftest({ dir, cfg, say = console.log }) {
     ["withdraw into someone else's token accounts", false, tx(dlmmIx("remove_liquidity_by_range2", { fromBinId: -5, toBinId: 5, bpsToRemove: 10000, remainingAccountsInfo: { slices: [] } }, tokens({ x: xCoin, y: getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), X, true) })))],
     ["make a token account for someone else", false, tx(createAssociatedTokenAccountIdempotentInstruction(K, xCoin, X, coin))],
     ["call a program that isn't allowed (Memo)", false, tx(new TransactionInstruction({ programId: new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"), keys: [], data: Buffer.from("hi") }))],
+    ["burn SOL on a priority fee off the list", false, tx(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 50_000_000 }), SystemProgram.transfer({ fromPubkey: K, toPubkey: wsol, lamports: 1000 }))],
+    ["spend rent on bin arrays with no new position", false, tx(dlmmIx("initialize_bin_array", { index: new BN(7) }, { lb_pair: new PublicKey(POOL), bin_array: X, funder: K }))],
     ["a real open with a theft tacked on", false, tx(...open(), SystemProgram.transfer({ fromPubkey: K, toPubkey: X, lamports: 1000 }))],
   ];
   const results = [];

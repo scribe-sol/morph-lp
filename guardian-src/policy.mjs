@@ -12,7 +12,7 @@
 //   - The coin moving only to the user's own Phantom wallet.
 //   - Token accounts: wrap/unwrap SOL, close accounts back into the keeper wallet; nothing that changes who controls one.
 //   - Creating token accounts only for the keeper wallet or the user's Phantom wallet.
-//   - The compute budget (priority fee) instructions.
+//   - The compute budget (priority fee) instructions, only at the listed limits and fees.
 // Address lookup tables are refused (their addresses can't be checked).
 import { PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
@@ -25,6 +25,13 @@ export const P = {
   BUDGET: "ComputeBudget111111111111111111111111111111",
 };
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
+
+// The only compute-budget values allowed (same lists as netlify/lib/dlmm.mjs CU_LIMITS / CU_PRICES, which snapCompute
+// rounds every Morph transaction onto). Stops a hacked server burning the keeper's SOL on priority fees.
+export const CU_LIMITS = [200_000, 300_000, 400_000, 450_000, 600_000, 800_000, 1_000_000, 1_400_000];
+export const CU_PRICES = [5_000, 10_000, 25_000, 50_000, 100_000, 200_000, 500_000, 1_000_000];
+const le = (n, bytes) => { const b = Buffer.alloc(bytes); bytes === 4 ? b.writeUInt32LE(n) : b.writeBigUInt64LE(BigInt(n)); return b.toString("hex"); };
+export const CB_DATA = [...CU_LIMITS.map((u) => "02" + le(u, 4)), ...CU_PRICES.map((p) => "03" + le(p, 8))];
 
 // The Meteora instructions Morph's rebalance and deploy use (checked against real transactions the site builds).
 export const DLMM_OK = ["initialize_position", "initialize_bin_array", "add_liquidity_by_strategy2", "remove_liquidity_by_range2", "claim_fee2", "close_position_if_empty", "close_position2"];
@@ -77,6 +84,9 @@ export function condition(a) {
     `${ix}.filter(i, i.${prog} == ${q(P.TOKEN)} && i.${data} != '11' && i.${data} != '09').count() == solana.tx.spl_transfers.count()`,
     // new token accounts only for the keeper or the owner
     `${ix}.filter(i, i.${prog} == ${q(P.ATA)}).all(i, (i.${data} == '' || i.${data} == '00' || i.${data} == '01') && i.${accts}[2].${key} in ${list([a.keeper, a.owner])})`,
+    // compute budget: only the listed limits and priority fees, at most one of each
+    `${ix}.filter(i, i.${prog} == ${q(P.BUDGET)}).all(i, i.${data} in [${CB_DATA.map((h) => `'${h}'`).join(", ")}])`,
+    `${ix}.filter(i, i.${prog} == ${q(P.BUDGET)}).count() <= 2`,
     // Meteora: only these instructions
     `${dl}.all(i, ${nm("i")} in ${names(DLMM_OK)})`,
     // ...in the owner's pool
@@ -84,10 +94,13 @@ export function condition(a) {
     // positions are owned and paid for by the keeper
     `${dl}.filter(i, ${nm("i")} == 'initialize_position').all(i, ${na("i", "owner")} == ${q(a.keeper)} && ${na("i", "payer")} == ${q(a.keeper)})`,
     `${dl}.filter(i, ${nm("i")} == 'initialize_bin_array').all(i, ${na("i", "funder")} == ${q(a.keeper)})`,
+    // new bin arrays (rent paid by the keeper) only alongside a new position, at most two per transaction
+    `${dl}.filter(i, ${nm("i")} == 'initialize_bin_array').count() <= 2`,
+    `${dl}.filter(i, ${nm("i")} == 'initialize_bin_array').count() == 0 || ${dl}.filter(i, ${nm("i")} == 'initialize_position').count() > 0`,
     // tokens only move between the pool and the keeper's own token accounts, signed by the keeper
     `${dl}.filter(i, ${nm("i")} in ${names(MOVES_TOKENS)}).all(i, ${na("i", "sender")} == ${q(a.keeper)} && ${na("i", "user_token_x")} == ${q(a.keeperX)} && ${na("i", "user_token_y")} == ${q(a.keeperY)})`,
     // liquidity goes only into a position this same transaction opens
-    `${dl}.filter(i, ${nm("i")} == 'add_liquidity_by_strategy2').all(i, ${dl}.filter(j, ${nm("j")} == 'initialize_position').any(j, ${na("j", "position")} == ${na("i", "position")}))`,
+    `${dl}.filter(i, ${nm("i")} == 'add_liquidity_by_strategy2').all(i, ${ix}.any(j, j.${prog} == ${q(P.DLMM)} && ${nm("j")} == 'initialize_position' && ${na("j", "position")} == ${na("i", "position")}))`,
     // closing a position sends its rent back to the keeper
     `${dl}.filter(i, ${nm("i")} in ${names(CLOSES)}).all(i, ${na("i", "sender")} == ${q(a.keeper)} && ${na("i", "rent_receiver")} == ${q(a.keeper)})`,
   ];

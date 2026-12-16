@@ -53,6 +53,8 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     const mintX = lb.tokenXMint.toBase58(), mintY = lb.tokenYMint.toBase58();
     if (mintX !== SOL_MINT && mintY !== SOL_MINT) throw new Error("not a coin/SOL pool");
     const coin = mintX === SOL_MINT ? mintY : mintX;
+    // pools with farming rewards need an instruction the keeper policy doesn't allow, so they're refused up front
+    if ((lb.rewardInfos || []).some((r) => r?.mint && !r.mint.equals(PublicKey.default))) throw new Error("pools with farming rewards aren't supported for hosted keepers yet");
     const m = await conn.getAccountInfo(new PublicKey(coin));
     if (!m || m.owner.toBase58() !== P.TOKEN) throw new Error("Token-2022 coins aren't supported for hosted keepers yet");
     return { mintX, mintY, coin };
@@ -64,10 +66,14 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     try {
       const { mintX, mintY, coin } = await readPoolMints(k.pool);
       say(`hosted: making a Turnkey keeper wallet for ${k.owner.slice(0, 4)}… in ${k.pool.slice(0, 4)}…`);
-      const w = await createKeeperWallet({ key: tk, orgId: cfg.turnkeyOrgId, owner: k.owner, pool: k.pool, mintX, mintY });
+      appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "create", owner: k.owner, pool: k.pool, at: Date.now() }) + "\n", { mode: 0o600 });
+      const w = await createKeeperWallet({ key: tk, orgId: cfg.turnkeyOrgId, owner: k.owner, pool: k.pool, mintX, mintY,
+        onSubOrg: (subOrgId, keeper) => appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "sub-org", owner: k.owner, pool: k.pool, subOrgId, keeper, at: Date.now() }) + "\n") });
       saveRec({ owner: k.owner, pool: k.pool, mintX, mintY, coin, ...w, createdAt: Date.now(), stopped: false, handled: at });
       await report({ owner: k.owner, pool: k.pool, status: "ready", keeper: w.keeper, subOrgId: w.subOrgId, note: "Send SOL (and the coin, if you like) to your keeper wallet to start." });
     } catch (e) {
+      // a half-made wallet is kept on record (never remade or reused automatically) so it can be checked by hand
+      if (e.subOrgId) saveRec({ owner: k.owner, pool: k.pool, subOrgId: e.subOrgId, keeper: e.keeper || null, broken: true, error: String(e.message).slice(0, 200), createdAt: Date.now(), stopped: true, handled: at });
       say(`hosted: couldn't make the keeper wallet for ${k.owner.slice(0, 4)}…: ${e.message}`);
       await report({ owner: k.owner, pool: k.pool, status: "failed", note: `Couldn't make the keeper wallet: ${e.message}` });
     }
@@ -111,24 +117,35 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     if (ent.proc) { ent.proc.kill("SIGTERM"); for (let i = 0; i < 20 && ent.proc; i++) await sleep(500); }
   }
 
+  // Each transaction gets its own fresh blockhash right before signing, and only counts once it landed without an error.
   async function sendSigned(rec, tx) {
+    const bh = await conn.getLatestBlockhash("confirmed");
+    tx.recentBlockhash = bh.blockhash; tx.lastValidBlockHeight = bh.lastValidBlockHeight; tx.feePayer = new PublicKey(rec.keeper);
     const raw = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
     const signed = await signTx({ key: tk, subOrgId: rec.subOrgId, keeper: rec.keeper, tx: raw });
     const sig = await conn.sendRawTransaction(signed, { skipPreflight: false, maxRetries: 5 });
-    const { blockhash, lastValidBlockHeight } = { blockhash: tx.recentBlockhash, lastValidBlockHeight: tx.lastValidBlockHeight };
-    await conn.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+    const c = await conn.confirmTransaction({ signature: sig, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight }, "confirmed");
+    if (c?.value?.err) throw new Error(`transaction ${sig} failed on-chain: ${JSON.stringify(c.value.err)}`);
     return sig;
   }
+  const positionsOf = async (rec) => {
+    const r = await fetch(`${cfg.site}/api/positions?pool=${rec.pool}&owner=${rec.keeper}`);
+    if (!r.ok) throw new Error(`couldn't read the keeper's positions (${r.status})`);
+    const j = await r.json();
+    if (!Array.isArray(j.positions)) throw new Error("couldn't read the keeper's positions");
+    return j.positions;
+  };
 
   // Everything back to the owner: close the positions (liquidity + fees into the keeper wallet), unwrap SOL,
   // send the coin, then send the SOL. Every one of these is a transaction the policy allows.
   async function withdrawAll(rec) {
     const keeper = new PublicKey(rec.keeper), owner = new PublicKey(rec.owner);
-    const pos = await (await fetch(`${cfg.site}/api/positions?pool=${rec.pool}&owner=${rec.keeper}`)).json().catch(() => ({}));
-    if (pos.positions?.length) {
+    if ((await positionsOf(rec)).length) {
       const m = await (await fetch(`${cfg.site}/api/manage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: rec.pool, owner: rec.keeper, action: "close" }) })).json();
       if (!Array.isArray(m.txs)) throw new Error(m.error || "couldn't build the withdrawal");
       for (const t of m.txs) { const sig = await sendSigned(rec, Transaction.from(Buffer.from(t, "base64"))); say(`hosted: withdraw ${sig}`); }
+      // checked on-chain, not assumed: every position must be gone before the tokens and SOL go home
+      if ((await positionsOf(rec)).length) throw new Error("some liquidity is still in the pool");
     }
     const coin = new PublicKey(rec.coin), wsol = getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), keeper, true);
     const kCoin = getAssociatedTokenAddressSync(coin, keeper, true), oCoin = getAssociatedTokenAddressSync(coin, owner, true);
@@ -140,10 +157,11 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       if (amt > 0n) { tx.add(createAssociatedTokenAccountIdempotentInstruction(keeper, oCoin, owner, coin)); tx.add(createTransferInstruction(kCoin, oCoin, keeper, amt)); }
       tx.add(createCloseAccountInstruction(kCoin, keeper, keeper));
     }
-    const fresh = async (t) => { const bh = await conn.getLatestBlockhash("confirmed"); t.recentBlockhash = bh.blockhash; t.lastValidBlockHeight = bh.lastValidBlockHeight; t.feePayer = keeper; return t; };
-    if (tx.instructions.length) say(`hosted: tokens home ${await sendSigned(rec, await fresh(tx))}`);
+    if (tx.instructions.length) say(`hosted: tokens home ${await sendSigned(rec, tx)}`);
     const bal = await conn.getBalance(keeper, "confirmed");
-    if (bal > 5000) say(`hosted: SOL home ${await sendSigned(rec, await fresh(new Transaction().add(SystemProgram.transfer({ fromPubkey: keeper, toPubkey: owner, lamports: bal - 5000 }))))}`);
+    if (bal > 5000) say(`hosted: SOL home ${await sendSigned(rec, new Transaction().add(SystemProgram.transfer({ fromPubkey: keeper, toPubkey: owner, lamports: bal - 5000 })))}`);
+    if (await conn.getAccountInfo(kCoin)) throw new Error("the coin account didn't close");
+    if ((await conn.getBalance(keeper, "confirmed")) > 5000) throw new Error("some SOL is still in the keeper wallet");
   }
 
   async function tick() {
@@ -154,12 +172,23 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       try {
         let rec = loadRec(k.owner, k.pool);
         if (!rec) { if (k.status === "creating") await create(k); continue; }
+        if (rec.broken) continue; // left for a person to look at
         const wAt = signedBy(k, "withdraw"), rAt = signedBy(k, "resume");
-        if (wAt && wAt > (rec.handled || 0)) {
-          rec = { ...rec, stopped: true, handled: wAt }; saveRec(rec);
+        if (wAt && wAt > (rec.handled || 0) && !(rec.wFailAt === wAt && rec.wTries >= 3)) {
+          // stop the keeper first and keep it stopped; the request counts as handled only once everything is home
+          rec = { ...rec, stopped: true }; saveRec(rec);
           await stopKid(rec.keeper);
-          try { await withdrawAll(rec); await report({ owner: rec.owner, pool: rec.pool, status: "withdrawn", keeper: rec.keeper, note: "Everything was sent back to your wallet." }); }
-          catch (e) { say(`hosted: withdraw for ${rec.owner.slice(0, 4)}… stopped: ${e.message}`); await report({ owner: rec.owner, pool: rec.pool, status: "failed", keeper: rec.keeper, note: `Withdraw stopped: ${e.message}. It will retry if you ask again.` }); rec.handled = 0; saveRec(rec); }
+          try {
+            await withdrawAll(rec);
+            rec = { ...rec, handled: wAt, wFailAt: 0, wTries: 0 }; saveRec(rec);
+            await report({ owner: rec.owner, pool: rec.pool, status: "withdrawn", keeper: rec.keeper, note: "Everything was sent back to your wallet." });
+          } catch (e) {
+            const tries = rec.wFailAt === wAt ? (rec.wTries || 0) + 1 : 1;
+            rec = { ...rec, wFailAt: wAt, wTries: tries }; saveRec(rec);
+            say(`hosted: withdraw for ${rec.owner.slice(0, 4)}… stopped (try ${tries}/3): ${e.message}`);
+            await report({ owner: rec.owner, pool: rec.pool, status: "failed", keeper: rec.keeper,
+              note: tries >= 3 ? "Withdraw didn't finish after 3 tries. Ask again to retry. You can also move everything yourself: your Phantom wallet is the only owner of the keeper wallet on Turnkey." : "Withdraw didn't finish yet. Retrying in a minute." });
+          }
           continue;
         }
         if (rAt && rAt > (rec.handled || 0)) { rec = { ...rec, stopped: false, handled: rAt }; saveRec(rec); }
