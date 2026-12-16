@@ -471,8 +471,9 @@ async function deploy() {
     const user = wallet.publicKey.toString();
     log.innerHTML += "<div>Waiting for your wallet…</div>";
     let opened: string[] = [];
-    try { opened = await openLegs(user, legs.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset, amountX: l.amountX, amountY: l.amountY })), (h) => { log.innerHTML += `<div>${h}</div>`; }); }
-    catch (e: any) { log.innerHTML += `<div class="status err">${esc(e?.message ?? e)}</div>`; }
+    try { opened = await openLegs(user, legs.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset, amountX: l.amountX, amountY: l.amountY })), (h) => { log.innerHTML += `<div>${h}</div>`; }, liveLine(log)); }
+    // stopped or failed partway: still save, and protect, the positions that did open
+    catch (e: any) { opened = Array.isArray(e?.opened) ? e.opened : []; log.innerHTML += `<div class="status err">${esc(e?.message ?? e)}</div>`; }
     if (opened.length) saveStrategy(user, opened);
     if (opened.length && guardOn()) {
       if (await guardianFollowUp(user, (h) => { log.innerHTML += `<div>${h}</div>`; }))
@@ -593,7 +594,7 @@ async function rebalance(auto = false, addCoin = 0, addSol = 0) {
   if (!auto) {
     const tracked = strategy?.positions?.length ? "the positions Morph opened" : `all ${state.positions.length} of your positions in this pool`;
     const extra = (addCoin > 0 ? ` It will also add <b>${fmt(addCoin)}</b> of the coin from your wallet above the price.` : "") + (addSol > 0 ? ` It will add <b>${fmt(addSol)} SOL</b> from your wallet below the price.` : "");
-    const ok = await confirmBox(`Re-morph ${tracked}? Morph will withdraw them (claiming fees), swap to the right mix on this pool, and reopen the shape on today's price.${extra} Your wallet will ask you to approve every step at once.`);
+    const ok = await confirmBox(`Re-morph ${tracked}? Morph will withdraw them (claiming fees), swap to the right mix on this pool, and reopen the shape on today's price.${extra} Your wallet will ask you to approve the steps, and they go through one at a time.`);
     if (!ok) return;
   }
   rebalancing = true; ($("rebbtn") as HTMLButtonElement).disabled = true; ($("addbtn") as HTMLButtonElement).disabled = true;
@@ -603,7 +604,7 @@ async function rebalance(auto = false, addCoin = 0, addSol = 0) {
     const keys = newKeys(st.legs.length);
     const r = await fetch("/api/rebalance", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pool: pool.address, owner, legs: st.legs, positionKeys: keys.map((k: any) => k.publicKey.toBase58()), positions: only?.length ? only : undefined, slippagePct: st.slippagePct || 1, addCoin: addCoin > 0 ? addCoin : undefined, addSol: addSol > 0 ? addSol : undefined, claimCreatorFees: ($("cfees") as HTMLInputElement)?.checked !== false }),
+      body: JSON.stringify({ pool: pool.address, owner, legs: st.legs, positionKeys: keys.map((k: any) => k.publicKey.toBase58()), pdaPositions: true, positions: only?.length ? only : undefined, slippagePct: st.slippagePct || 1, addCoin: addCoin > 0 ? addCoin : undefined, addSol: addSol > 0 ? addSol : undefined, claimCreatorFees: ($("cfees") as HTMLInputElement)?.checked !== false }),
     });
     const b = await r.json();
     if (!r.ok) throw new Error(b.error || "could not build the rebalance");
@@ -613,14 +614,17 @@ async function rebalance(auto = false, addCoin = 0, addSol = 0) {
     const width = Math.abs(pct) < 2 ? "same width" : pct > 0 ? `${pct}% wider (pool is volatile)` : `${-pct}% tighter (pool is calm)`;
     const fees = (b.compounded && (b.compounded.feeX > 0 || b.compounded.feeY > 0) ? " Earned fees go back into the new shape." : "") + (b.creatorFees > 0 ? ` Plus ${fmt(b.creatorFees)} SOL of creator fees.` : "");
     log.innerHTML += `<div>${steps}. New shape: ${width}.${fees} Waiting for your wallet…</div>`;
-    const signed = await walletThenKeys(txs, keys);
     const label: Record<string, string> = { claim: "Claimed creator fees", withdraw: "Withdrew", swap: "Swapped", open: "Reopened" };
-    let done = 0, failedAt = -1;
-    for (let i = 0; i < signed.length; i++) {
-      const x = await sendOne(signed[i]);
-      if (!x.ok) { failedAt = i; log.innerHTML += `<div class="status err">Step ${i + 1} (${esc(b.kinds[i])}) failed: ${esc(x.err)}</div>`; break; }
-      done++;
-      log.innerHTML += `<div>${label[b.kinds[i]] ?? "Sent"} · <a href="https://solscan.io/tx/${esc(x.sig)}" target="_blank" rel="noopener">Solscan</a></div>`;
+    // strictly in order, each confirmed before the next: the reopens spend what the withdrawals freed
+    const res = await sendBatch(txs, keys, (i, sig) => {
+      log.innerHTML += `<div>${label[b.kinds[i]] ?? "Sent"} · <a href="https://solscan.io/tx/${esc(sig)}" target="_blank" rel="noopener">Solscan</a></div>`;
+    }, liveLine(log));
+    const done = res.sigs.length, failedAt = res.failedAt;
+    if (failedAt >= 0) {
+      log.innerHTML += res.stopped
+        ? `<div class="status err">Stopped at step ${failedAt + 1} (${esc(b.kinds[failedAt])}): ${esc(res.err)}.</div>`
+        : `<div class="status err">Step ${failedAt + 1} (${esc(b.kinds[failedAt])}) failed: ${esc(res.err)}${res.sig ? ` (transaction ${esc(res.sig.slice(0, 10))}…)` : ""}</div>`;
+      if (auto && res.stopped) { ($("auto") as HTMLInputElement).checked = false; setAuto(false); log.innerHTML += `<div class="mute">Auto mode turned off because the wallet request was declined.</div>`; }
     }
     if (failedAt < 0) {
       storeStrategy({ ...st, owner, positions: b.opened.map((o: any) => o.position), savedAt: new Date().toISOString() });
@@ -669,8 +673,10 @@ function stepper() {
       cur = document.createElement("li"); cur.className = "active"; cur.innerHTML = `<i></i><span>${text}</span>`; ol.appendChild(cur);
     },
     note(text: string) { if (cur) cur.querySelector("span")!.innerHTML += ` <small>${text}</small>`; },
-    done(text?: string) { if (cur) { cur.className = "done"; if (text) cur.querySelector("span")!.innerHTML += ` <small>${text}</small>`; } },
-    fail(text: string) { if (cur) { cur.className = "err"; cur.querySelector("span")!.innerHTML += ` <small>${text}</small>`; } },
+    // one updating hint on the current step ("Approve 2 of 3 in wallet…", "Confirming…"); null clears it
+    live(text: string | null) { if (cur) liveLine(cur.querySelector("span")!, "small")(text); },
+    done(text?: string) { if (cur) { liveLine(cur.querySelector("span")!)(null); cur.className = "done"; if (text) cur.querySelector("span")!.innerHTML += ` <small>${text}</small>`; } },
+    fail(text: string) { if (cur) { liveLine(cur.querySelector("span")!)(null); cur.className = "err"; cur.querySelector("span")!.innerHTML += ` <small>${text}</small>`; } },
   };
 }
 
@@ -689,29 +695,37 @@ async function priceInSol(token: string, pools: any[]) {
 // Open positions for these legs. If price moves past the slippage limit while the wallet is open
 // (Meteora's ExceededBinSlippageTolerance, common on fast new coins), rebuild what's left around the
 // new price and ask the wallet again, up to twice.
-async function openLegs(owner: string, legs: any[], log: (h: string) => void): Promise<string[]> {
+// Errors thrown from here carry `opened`: the positions that did open before it stopped.
+async function openLegs(owner: string, legs: any[], log: (h: string) => void, progress?: (s: string | null) => void): Promise<string[]> {
   const opened: string[] = [];
+  const fail = (e: any) => Object.assign(e instanceof Error ? e : new Error(String(e)), { opened: opened.slice() });
   let left = legs, tries = 0;
   for (;;) {
+    // pdaPositions: a position's address comes from the wallet, so its transaction needs only the wallet's signature;
+    // positionKeys stay for legs that fall back to a browser-made position key
     const keys = newKeys(left.length);
-    const r = await fetch("/api/build", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, slippagePct: tries ? 8 : 5, legs: left, positionKeys: keys.map((k: any) => k.publicKey.toBase58()), ref: getRef(owner) || undefined, guardian: guardOn() || undefined }) });
-    const built = await r.json(); if (!r.ok) throw new Error(built.error || "could not build the deposit");
-    if (Array.isArray(built.guardianLater)) guardLater.push(...built.guardianLater);
+    const r = await fetch("/api/build", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, slippagePct: tries ? 8 : 5, legs: left, positionKeys: keys.map((k: any) => k.publicKey.toBase58()), pdaPositions: true, ref: getRef(owner) || undefined, guardian: guardOn() || undefined }) });
+    const built = await r.json(); if (!r.ok) throw fail(new Error(built.error || "could not build the deposit"));
+    // Guardian goes on in one follow-up approval for positions whose deposit had no room for it (only ones that opened)
+    const later = new Set<string>(Array.isArray(built.guardianLater) ? built.guardianLater : []);
     if (!built.txs.length) return opened;
     const txs = built.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b)));
-    const signed = await walletThenKeys(txs, keys);
-    let failed = -1, err = "", sig = "";
-    for (let i = 0; i < signed.length; i++) {
-      const x = await sendOne(signed[i]);
-      if (!x.ok) { failed = i; err = x.err || "failed"; sig = x.sig || ""; break; }
-      opened.push(built.positions[i]);
-      log(`Position ${opened.length} opened · <a href="https://solscan.io/tx/${esc(x.sig)}" target="_blank" rel="noopener">Solscan</a>`);
-    }
-    if (failed < 0) return opened;
+    const before = opened.length;
+    let res: BatchResult;
+    try {
+      res = await sendBatch(txs, keys, (i, sig) => {
+        opened.push(built.positions[i]);
+        if (later.has(built.positions[i])) guardLater.push(built.positions[i]);
+        log(`Position ${opened.length} opened · <a href="https://solscan.io/tx/${esc(sig)}" target="_blank" rel="noopener">Solscan</a>`);
+      }, progress);
+    } catch (e) { throw fail(e); }
+    if (res.failedAt < 0) return opened;
+    if (res.stopped) throw fail(new Error(`You stopped in the wallet after ${opened.length} of ${before + txs.length} positions opened.`));
+    const failed = res.failedAt, err = res.err || "failed", sig = res.sig;
     // price moved past the slippage limit, or the wallet stayed open past the blockhash's ~60–90s life:
     // nothing landed for this leg, so rebuild it fresh and ask the wallet again
     const moved = /ExceededBinSlippage|slippage/i.test(err), expired = /took too long|expired|blockhash/i.test(err);
-    if ((!moved && !expired) || tries >= 2) throw new Error(`Position ${opened.length + 1} failed: ${err}${sig ? ` (transaction ${sig.slice(0, 10)}…)` : ""}`);
+    if ((!moved && !expired) || tries >= 2) throw fail(new Error(`Position ${opened.length + 1} failed: ${err}${sig ? ` (transaction ${sig.slice(0, 10)}…)` : ""}`));
     tries++;
     const from = Array.isArray(built.legIndex) ? built.legIndex[failed] : failed;
     left = left.slice(from);
@@ -730,6 +744,81 @@ async function walletThenKeys(txs: any[], keys: any[]) {
     for (const s of t.signatures) { const k = byKey.get(s.publicKey.toBase58()); if (k) t.partialSign(k); }
   }
   return signed;
+}
+
+// One updating line at the end of a log box ("Approve 2 of 3 in wallet…", "Confirming…"); null removes it.
+function liveLine(box: HTMLElement, tag = "div") {
+  return (text: string | null) => {
+    box.querySelector(":scope > .txlive")?.remove();
+    if (!text) return;
+    const el = document.createElement(tag); el.className = "txlive mute"; el.textContent = text;
+    if (tag === "small") el.style.marginLeft = ".35em";
+    box.appendChild(el);
+  };
+}
+function isRejection(e: any) { return e?.code === 4001 || /reject|denied|declin|cancel|closed/i.test(String(e?.message ?? e)); }
+// a failure reported by the wallet path carries Meteora's bare error number: name the slippage ones, so a moved price still rebuilds
+function chainErr(m: string) {
+  if (/\b6004\b|0x1774/i.test(m) && !/ExceededBinSlippage/i.test(m)) return `${m} (ExceededBinSlippageTolerance: the price moved past the slippage limit)`;
+  if (/\b6003\b|0x1773/i.test(m) && !/ExceededAmountSlippage/i.test(m)) return `${m} (ExceededAmountSlippageTolerance: the price moved past the slippage limit)`;
+  return m;
+}
+
+// Sends a batch strictly in order, each confirmed before the next (a re-morph's reopens spend what its withdrawals
+// freed). A transaction that needs only the connected wallet's signature, and has none yet, goes through the wallet's
+// own signAndSendTransaction (Phantom checks and broadcasts it itself). A run of ones that also need a browser-made
+// position key gets one approval, then the keys sign, then each is relayed (walletThenKeys + sendOne). A wallet
+// without signAndSendTransaction sends the whole batch that second way, as before.
+// Throws only if the very first approval is declined; anything later comes back as failedAt/err (stopped = declined).
+interface BatchResult { sigs: string[]; failedAt: number; err: string; sig: string; stopped: boolean }
+// A fresh blockhash for a transaction nothing has signed yet: a batch sent one step at a time can outlive the one it was
+// built with. A transaction that already carries a signature is left alone (changing it would break that signature).
+async function freshen(t: any) {
+  if (t.signatures?.some((s: any) => s.signature && s.signature.some((b: number) => b !== 0))) return;
+  const r = await fetch("/api/blockhash").then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  if (r?.blockhash) { t.recentBlockhash = r.blockhash; t.lastValidBlockHeight = r.lastValidBlockHeight; }
+}
+async function sendBatch(txs: any[], keys: any[], landed: (i: number, sig: string) => void, progress: (s: string | null) => void = () => {}): Promise<BatchResult> {
+  const owner = wallet.publicKey.toString(), n = txs.length, sigs: string[] = [];
+  const solo = (t: any) => canWalletSend(wallet, owner, [t]);
+  const of = (a: number, b = a) => (n === 1 ? "" : a === b ? ` ${a} of ${n}` : ` ${a}–${b} of ${n}`);
+  const ok = (i: number, sig: string) => { sigs.push(sig); progress(null); landed(i, sig); };
+  const stop = (i: number, err: string, sig = "", stopped = false): BatchResult => {
+    progress(null);
+    return { sigs, failedAt: i, sig, stopped, err: stopped ? `you stopped in the wallet after ${sigs.length} of ${n} went through` : chainErr(err) };
+  };
+  for (let i = 0; i < n;) {
+    if (solo(txs[i])) {
+      progress(`Approve${of(i + 1)} in wallet…`);
+      let sent = "";
+      await freshen(txs[i]);
+      try { ok(i, await walletSendOne(wallet, txs[i], (s) => { sent = s; progress(`Confirming${of(i + 1)}…`); })); }
+      catch (e: any) {
+        const declined = !sent && isRejection(e);
+        if (declined && !sigs.length) { progress(null); throw e; }
+        return stop(i, String(e?.message ?? e), sent, declined);
+      }
+      i++; continue;
+    }
+    let j = i + 1;
+    while (j < n && !solo(txs[j])) j++;
+    progress(`Approve${of(i + 1, j)} in wallet…`);
+    let signed: any[];
+    for (let k = i; k < j; k++) await freshen(txs[k]);
+    try { signed = await walletThenKeys(txs.slice(i, j), keys); }
+    catch (e: any) {
+      if (!sigs.length) { progress(null); throw e; }
+      return stop(i, String(e?.message ?? e), "", isRejection(e));
+    }
+    for (let k = 0; k < signed.length; k++, i++) {
+      progress(`Confirming${of(i + 1)}…`);
+      const x = await sendOne(signed[k]);
+      if (!x.ok) return stop(i, x.err || "failed", x.sig || "");
+      ok(i, x.sig!);
+    }
+  }
+  progress(null);
+  return { sigs, failedAt: -1, err: "", sig: "", stopped: false };
 }
 
 async function signAndSend(txs: any[], label: (i: number) => string, log: (h: string) => void) {
@@ -983,7 +1072,14 @@ async function morphIt() {
       if (!(bought > 0)) throw new Error("The swap went through but the coin hasn't shown up in your wallet yet. Press Deploy again in a minute (set the coin to add to what you now hold, and untick the buy).");
       legs = mkLegs(fromWallet + bought * 0.999);
     }
-    const opened = await openLegs(owner, legs, (h) => S.note(h));
+    let opened: string[];
+    try { opened = await openLegs(owner, legs, (h) => S.note(h), (s) => S.live(s)); }
+    catch (e: any) {
+      // stopped or failed partway: remember the positions that did open, so re-morph can find them
+      const part = strategyFromGenes(owner, e?.opened ?? [], win.genes, 3, win.shape, gap, coinSide);
+      if (part && e?.opened?.length) storeStrategy(part);
+      throw e;
+    }
     const st = strategyFromGenes(owner, opened, win.genes, 3, win.shape, gap, coinSide); if (st) storeStrategy(st);
     S.done();
 
