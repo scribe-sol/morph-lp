@@ -128,7 +128,9 @@ async function main() {
   // (keeper-src/txguard.mjs): only Meteora pool moves into and out of this wallet's own accounts, wrapping its
   // own SOL, its own creator-fee claims, Morph Guardian as operator, and a priority fee under the cap.
   const GUARDIAN = "D7GP66tVcLhSwTAhwcGYfFeE3dgmkhwHhC8veSvXc4mf";
-  const guardOpts = () => ({ me, guardian: GUARDIAN, maxPrioritySol: Number(cfg.maxPrioritySol) > 0 ? Number(cfg.maxPrioritySol) : 0.002 });
+  // the only Meteora pools this keeper may touch: its own pool and, once made, the Backstop's own pool
+  const guardOpts = () => ({ me, guardian: GUARDIAN, maxPrioritySol: Number(cfg.maxPrioritySol) > 0 ? Number(cfg.maxPrioritySol) : 0.002,
+    pools: [cfg.pool, state?.bpPool, cfg.backstopPool?.pool].filter((x) => typeof x === "string" && x.length >= 32) });
   if (cfg.devWallet && me !== cfg.devWallet) throw new Error(`dev-key.txt is the key for ${me}, but this keeper is set up for the wallet ${cfg.devWallet}. Paste that wallet's key.`);
   // Fee split (community keepers): the LP fees claimed on each re-morph go part back into the shape, part stays with
   // the owner, part goes to the Morph treasury. Not set = 100% back into the shape, as before.
