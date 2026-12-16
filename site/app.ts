@@ -951,7 +951,7 @@ async function morphIt() {
     if (!ok) throw new Error("Stopped before depositing.");
     if (quote) {
       S.note("Swapping first…");
-      const sr = await fetch("/api/swap", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, sol: swapSol }) });
+      const sr = await fetch("/api/swap", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, sol: swapSol, minOutCoin: quote?.minOutCoin }) });
       const sj = await sr.json(); if (!sr.ok) throw new Error(sj.error || "couldn't build the swap");
       await signAndSend([solanaWeb3.Transaction.from(b64ToBytes(sj.tx))], () => `Swapped ${fmt(sj.quote.inSol)} SOL for the coin`, (h) => S.note(h));
       // count only what the swap really bought
