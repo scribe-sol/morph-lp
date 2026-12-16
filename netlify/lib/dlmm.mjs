@@ -114,6 +114,23 @@ export function snapCompute(tx) {
   }
   return tx;
 }
+/**
+ * Keep one compute-unit limit and one priority fee (the first of each) and drop any repeats. Solana refuses a
+ * transaction with two of either (DuplicateInstruction), and SDK instructions sometimes bring their own limit on top
+ * of ours. Works on a Transaction or a plain list of instructions. Run before signing.
+ */
+export function oneComputeBudget(txOrIxs) {
+  const cb = __CB.programId.toBase58(), seen = new Set();
+  const ixs = Array.isArray(txOrIxs) ? txOrIxs : txOrIxs.instructions;
+  const keep = ixs.filter((ix) => {
+    if (ix.programId.toBase58() !== cb || (ix.data[0] !== 2 && ix.data[0] !== 3)) return true;
+    if (seen.has(ix.data[0])) return false;
+    seen.add(ix.data[0]); return true;
+  });
+  if (Array.isArray(txOrIxs)) return keep;
+  txOrIxs.instructions = keep;
+  return txOrIxs;
+}
 export function withPriority(tx, microLamports = 1_000_000) {
   const cb = __CB.programId.toBase58();
   const hasPrice = tx.instructions.some((ix) => ix.programId.toBase58() === cb && ix.data[0] === 3);

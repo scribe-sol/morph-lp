@@ -10,12 +10,18 @@
 // signs locally with the owner's own keypair.
 import { Keypair, PublicKey, VersionedTransaction, ComputeBudgetProgram } from "@solana/web3.js";
 import BN from "bn.js";
-import { withPriority, livePriority, capCompute, snapCompute, snapLimitUp } from "./dlmm.mjs";
+import { withPriority, livePriority, capCompute, snapCompute, snapLimitUp, oneComputeBudget } from "./dlmm.mjs";
 // What a single open (init position + add, up to 69 bins) or withdraw (remove + claim + close) needs at most.
 // Measured on mainnet: 54k to 254k units. The SDK falls back to 1.4M when it can't simulate (the tokens
 // only reach the wallet after the withdraw), and priority fees are charged on that limit.
 const OPEN_CU = 800_000, WITHDRAW_CU = 450_000; // limits used only when a transaction can't be test-run first
 const FIT_CAP = 1_400_000; // a test-run sets the real limit (+15%), up to Solana's maximum
+// An open that also creates bin arrays (a range the pool hasn't used yet) needs more than OPEN_CU: each new bin
+// array gets this much more on top when the open can't be test-run (up to Solana's maximum).
+const BIN_ARRAY_CU = 250_000;
+const INIT_BIN_ARRAY = "235613b94ed44bd3"; // Meteora DLMM initialize_bin_array
+const DLMM_PROGRAM = new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
+const newBinArrays = (tx) => tx.instructions.filter((i) => i.programId.equals(DLMM_PROGRAM) && Buffer.from(i.data).subarray(0, 8).toString("hex") === INIT_BIN_ARRAY).length;
 
 /** Lower a transaction's compute-unit limit to what a simulation used plus 15%, rounded up to a listed limit (never above `cap`). */
 export async function fitCompute(conn, tx, cap) {
@@ -216,7 +222,8 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
   const micro = await livePriority(conn, [dlmm.pubkey]);
   txs.forEach((t, i) => {
-    if (kinds[i] === "open") capCompute(t, OPEN_CU);
+    oneComputeBudget(t); // never two compute limits or prices in one transaction (SDK instructions bring their own)
+    if (kinds[i] === "open") capCompute(t, Math.min(FIT_CAP, snapLimitUp(OPEN_CU + BIN_ARRAY_CU * newBinArrays(t))));
     if (kinds[i] === "withdraw") capCompute(t, WITHDRAW_CU);
     withPriority(t, micro);
     t.feePayer = owner; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight;

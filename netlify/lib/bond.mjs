@@ -9,6 +9,8 @@ import { createHash } from "node:crypto";
 import { ComputeBudgetProgram, PublicKey, SystemProgram, SYSVAR_RENT_PUBKEY, Transaction, TransactionInstruction, Keypair } from "@solana/web3.js";
 import BN from "bn.js";
 import dlmmPkg from "./dlmm-sdk.cjs";
+import { oneComputeBudget, snapLimitUp } from "./dlmm.mjs";
+import { fitCompute } from "./rebalance.mjs";
 
 const { binIdToBinArrayIndex, deriveBinArray, deriveEventAuthority, LBCLMM_PROGRAM_IDS } = dlmmPkg;
 export const DLMM_ID = new PublicKey(LBCLMM_PROGRAM_IDS["mainnet-beta"]); // same id on devnet
@@ -157,7 +159,11 @@ export function withdrawIx({ b, dev, devX, devY, tokenXProgram = TOKEN_ID, token
 // ---------------------------------------------------------------- building whole steps
 const cu = (units) => [ComputeBudgetProgram.setComputeUnitLimit({ units }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 200_000 })];
 const big = (v) => BigInt(v?.toString?.() ?? v ?? 0);
-const newTx = (ixs, units) => { const t = new Transaction(); t.add(...cu(units), ...ixs); return t; };
+// ours go first, so if `ixs` brings its own compute limit or price (SDK instructions do), ours is the one kept
+const newTx = (ixs, units) => { const t = new Transaction(); t.add(...cu(units), ...ixs); return oneComputeBudget(t); };
+const CB_ID = ComputeBudgetProgram.programId;
+// what one initialize_bin_array may need when the transaction can't be test-run first (generous; the test-run lowers it)
+const BIN_ARRAY_CU = 250_000, MAX_CU = 1_400_000;
 
 /**
  * Place a bond's shape from what is (or will be) in its vault, then seal it.
@@ -181,7 +187,12 @@ export async function buildShape({ conn, dlmm, b, dev, amountX, amountY, depthPc
   const keys = [...idx].map((i) => deriveBinArray(b.lbPair, new BN(i), DLMM_ID)[0]);
   const infos = keys.length ? await conn.getMultipleAccountsInfo(keys) : [];
   const missing = [...idx].filter((_, k) => !infos[k]);
-  if (missing.length) { txs.push(newTx(await dlmm.initializeBinArrays(missing.map((i) => new BN(i)), dev), 200_000)); kinds.push("bin-arrays"); signers.push(null); }
+  // The SDK puts its own compute limit first in what it returns; drop it and set one sized for the arrays here
+  // (two limits in one transaction is DuplicateInstruction: the bond could never place its shape). A test-run below sets the real limit.
+  if (missing.length) {
+    const inits = (await dlmm.initializeBinArrays(missing.map((i) => new BN(i)), dev)).filter((i) => !i.programId.equals(CB_ID));
+    if (inits.length) { txs.push(newTx(inits, Math.min(MAX_CU, snapLimitUp(BIN_ARRAY_CU * inits.length)))); kinds.push("bin-arrays"); signers.push(null); }
+  }
   for (const l of legs) {
     const position = Keypair.generate();
     txs.push(newTx([
@@ -193,7 +204,11 @@ export async function buildShape({ conn, dlmm, b, dev, amountX, amountY, depthPc
   }
   if (seal) { txs.push(newTx([sealIx({ b, dev })], 50_000)); kinds.push("seal"); signers.push(null); }
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
-  txs.forEach((t, i) => { t.feePayer = dev; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight; if (signers[i]) t.partialSign(signers[i]); });
+  txs.forEach((t) => { t.feePayer = dev; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight; });
+  // the bin-array transaction can be test-run now (it needs nothing earlier in the batch): its limit is what it used +15%.
+  // If the test-run fails it keeps the per-array limit above. Before any signing: signatures cover the limit.
+  if (kinds[0] === "bin-arrays") await fitCompute(conn, txs[0], MAX_CU);
+  txs.forEach((t, i) => { if (signers[i]) t.partialSign(signers[i]); });
   return { txs, kinds, placed, activeBinId: active };
 }
 
