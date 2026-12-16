@@ -8,9 +8,11 @@
 import { getStore } from "@netlify/blobs";
 import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
-import { handle, HttpError, loadPool } from "../lib/dlmm.mjs";
+import { PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
+import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction } from "@solana/spl-token";
+import { connection, handle, HttpError, loadPool, withPriority } from "../lib/dlmm.mjs";
 import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
-import { hostedMessage, guardianMessage, HOSTED_ACTIONS, SIGN_WINDOW_MS, STATUSES } from "../lib/hosted.mjs";
+import { hostedMessage, guardianMessage, HOSTED_ACTIONS, HOSTED_OPEN, SIGN_WINDOW_MS, STATUSES } from "../lib/hosted.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const SOL = "So11111111111111111111111111111111111111112";
@@ -32,6 +34,30 @@ export default handle(async (req) => {
       const p = (j?.data || []).find((x) => (x.token_x?.address === find && x.token_y?.address === SOL) || (x.token_y?.address === find && x.token_x?.address === SOL));
       if (!p) throw new HttpError(404, "No Meteora coin/SOL pool for this coin yet. Create one in the app first.");
       return { pool: p.address, name: p.name, tvl: Number(p.tvl) || 0, binStep: p.pool_config?.bin_step, baseFeePct: p.pool_config?.base_fee_pct, symbol: (p.token_x?.address === find ? p.token_x : p.token_y)?.symbol || "" };
+    }
+    // an unsigned deposit for the owner's wallet: SOL (and coin) from the owner to their own keeper wallet, nothing else
+    if (u.searchParams.get("deposit")) {
+      const owner = u.searchParams.get("owner"), pool = u.searchParams.get("pool");
+      if (!B58.test(owner || "") || !B58.test(pool || "")) throw new HttpError(400, "bad wallet or pool");
+      const rec = await store.get(key(owner, pool), { type: "json" });
+      if (!rec?.keeper) throw new HttpError(404, "No keeper wallet for this pool yet.");
+      const sol = Math.max(0, Number(u.searchParams.get("sol")) || 0), coin = Math.max(0, Number(u.searchParams.get("coin")) || 0);
+      if (!(sol > 0) && !(coin > 0)) throw new HttpError(400, "Set an amount to send.");
+      const conn = await connection(), o = new PublicKey(owner), k = new PublicKey(rec.keeper);
+      const tx = new Transaction();
+      if (sol > 0) tx.add(SystemProgram.transfer({ fromPubkey: o, toPubkey: k, lamports: BigInt(Math.round(sol * 1e9)) }));
+      if (coin > 0) {
+        const mint = new PublicKey(rec.mintX === SOL ? rec.mintY : rec.mintX);
+        const dec = (await conn.getParsedAccountInfo(mint)).value?.data?.parsed?.info?.decimals;
+        if (!Number.isInteger(dec)) throw new HttpError(500, "couldn't read the coin");
+        const from = getAssociatedTokenAddressSync(mint, o, true), to = getAssociatedTokenAddressSync(mint, k, true);
+        tx.add(createAssociatedTokenAccountIdempotentInstruction(o, to, k, mint));
+        tx.add(createTransferCheckedInstruction(from, mint, to, o, BigInt(Math.round(coin * 10 ** dec)), dec));
+      }
+      withPriority(tx, 200_000);
+      const bh = await conn.getLatestBlockhash("confirmed");
+      tx.recentBlockhash = bh.blockhash; tx.feePayer = o;
+      return { tx: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), keeper: rec.keeper };
     }
     const owner = u.searchParams.get("owner");
     if (owner) {
@@ -76,6 +102,7 @@ export default handle(async (req) => {
   const signed = { action, owner, pool, at, sig };
   if (action === "enroll") {
     if (cur && cur.status !== "failed") return { ok: true, keeper: pub(cur) };
+    if (!HOSTED_OPEN) throw new HttpError(503, "Hosted keepers open soon: Morph Guardian is finishing its safety checks. The downloadable keeper works today.");
     const { dlmm } = await loadPool(pool);
     const mintX = dlmm.tokenX.publicKey.toBase58(), mintY = dlmm.tokenY.publicKey.toBase58();
     if (mintX !== SOL && mintY !== SOL) throw new HttpError(400, "Hosted keepers run coin/SOL pools only.");
@@ -91,3 +118,4 @@ export default handle(async (req) => {
   await store.setJSON(k, next);
   return { ok: true, keeper: pub(next) };
 });
+export const config = { path: "/api/hosted" };
