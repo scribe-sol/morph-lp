@@ -21,8 +21,10 @@ import BN from "bn.js";
 import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
 import { OP_OFFSET, DEFAULTS, cleanSettings } from "../netlify/lib/guardian.mjs";
 import { sides, addSample, dropPct, decide } from "./rules.mjs";
+import { hostedEnabled, startHosted } from "./hosted.mjs";
+import { initTurnkeyKey } from "./turnkey.mjs";
 
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 const DLMM = dlmmPkg.default ?? dlmmPkg;
 const { createProgram, decodeAccount, wrapPosition, IDL } = dlmmPkg;
 const LB = new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
@@ -61,6 +63,8 @@ function loadConfig() {
     tickMs: Math.max(2000, Number(c.tickSeconds || 5) * 1000),
     scanMs: Math.max(20_000, Number(c.scanSeconds || 60) * 1000),
     priorityMicroLamports: Math.max(10_000, Number(c.priorityMicroLamports || 1_000_000)),
+    // hosted keepers: Morph's Turnkey organization id (not secret). Off until it's set and turnkey-key.json exists.
+    turnkeyOrgId: /^[0-9a-f-]{36}$/.test(String(c.turnkeyOrgId || "")) ? c.turnkeyOrgId : null,
   };
 }
 const loadState = () => { try { return JSON.parse(readFileSync(STATE, "utf8")); } catch { return {}; } };
@@ -189,6 +193,10 @@ async function run(dry = false) {
   const st = loadState();
   st.samples ||= {}; st.armed ||= {}; st.streak ||= {}; st.pending ||= []; st.done ||= {};
   say(`Morph Guardian ${VERSION} starting as ${me.publicKey.toBase58()}${dry ? " (check only, sends nothing)" : ""}`);
+  if (!dry) {
+    if (hostedEnabled(DIR, cfg)) { try { startHosted({ dir: DIR, cfg, me, conn, say }); } catch (e) { say(`hosted keepers: couldn't start (${e.message})`); } }
+    else say("hosted keepers: off (needs turnkeyOrgId in config.json, turnkey-key.json and keeper/morph-keeper.mjs)");
+  }
   let watched = [], rules = {}, lastScan = 0, lastReport = 0;
   for (;;) {
     const now = Date.now();
@@ -248,5 +256,13 @@ const cmd = process.env.GUARDIAN_NO_MAIN === "1" ? "none" : process.argv[2] || "
 if (cmd === "none") { /* imported by a test */ }
 else if (cmd === "init") init();
 else if (cmd === "pubkey") console.log(loadKey().publicKey.toBase58());
+else if (cmd === "turnkey-key") console.log(initTurnkeyKey(DIR));
+else if (cmd === "turnkey-org") {
+  const id = String(process.argv[3] || "").trim();
+  if (!/^[0-9a-f-]{36}$/.test(id)) { console.error("That doesn't look like a Turnkey organization id."); process.exit(1); }
+  const c = existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, "utf8")) : {};
+  writeFileSync(CONFIG, JSON.stringify({ ...c, turnkeyOrgId: id }, null, 2), { mode: 0o600 });
+  console.log("Saved.");
+}
 else if (cmd === "check") run(true).catch((e) => { console.error(e.message); process.exit(1); });
 else run().catch((e) => { say(`stopped: ${e.message}`); process.exit(1); });

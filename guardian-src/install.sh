@@ -30,6 +30,10 @@ id "$USER_NAME" >/dev/null 2>&1 || useradd --system --home "$DIR" --shell /usr/s
 mkdir -p "$DIR"
 curl -fsSL "$SITE/guardian/morph-guardian.mjs" -o "$DIR/morph-guardian.mjs.new"
 mv "$DIR/morph-guardian.mjs.new" "$DIR/morph-guardian.mjs"
+# the keeper program, for hosted keepers (the same one people download)
+mkdir -p "$DIR/keeper"
+curl -fsSL "$SITE/keeper/morph-keeper.mjs" -o "$DIR/keeper/morph-keeper.mjs.new"
+mv "$DIR/keeper/morph-keeper.mjs.new" "$DIR/keeper/morph-keeper.mjs"
 chown -R "$USER_NAME:$USER_NAME" "$DIR"
 chmod 700 "$DIR"
 
@@ -49,6 +53,16 @@ say "4/5  Guardian key"
 PUB="$(runuser -u "$USER_NAME" -- env GUARDIAN_DIR="$DIR" node "$DIR/morph-guardian.mjs" init)"
 chmod 600 "$DIR/guardian-key.json"
 echo "The private key was made on this server and never leaves it: $DIR/guardian-key.json"
+
+say "Hosted keepers (Turnkey)"
+TKPUB="$(runuser -u "$USER_NAME" -- env GUARDIAN_DIR="$DIR" node "$DIR/morph-guardian.mjs" turnkey-key)"
+chmod 600 "$DIR/turnkey-key.json"
+echo "Guardian's Turnkey API key was made on this server and never leaves it: $DIR/turnkey-key.json"
+if ! grep -q '"turnkeyOrgId"' "$DIR/config.json" 2>/dev/null; then
+  echo "Paste Morph's Turnkey Organization ID (from app.turnkey.com), or just press Enter to skip for now."
+  read -r TKORG < /dev/tty || TKORG=""
+  if [ -n "$TKORG" ]; then runuser -u "$USER_NAME" -- env GUARDIAN_DIR="$DIR" node "$DIR/morph-guardian.mjs" turnkey-org "$TKORG"; fi
+fi
 
 say "5/5  Service"
 cat > /etc/systemd/system/morph-guardian.service <<UNIT
@@ -84,6 +98,11 @@ echo "Guardian public key (safe to share):"
 echo
 echo "    $PUB"
 echo
-echo "Next: send that public key to Morph, and send this address about 0.05 SOL so it can pay for pulls."
+echo "Turnkey API public key for hosted keepers (safe to share):"
+echo
+echo "    $TKPUB"
+echo
+echo "In app.turnkey.com: open your organization, add an API key to your user, choose 'paste a public key', and paste the line above."
+echo "Next: send the guardian key to Morph, and send this address about 0.05 SOL so it can pay for pulls."
 echo "Watch it:   journalctl -u morph-guardian -f"
 echo "Update it:  run this installer again"

@@ -1,0 +1,168 @@
+// Hosted keepers on Morph Guardian: make each user's Turnkey keeper wallet, run a keeper for it, and send everything
+// back to the owner when they ask. The keeper is the same program people download (keeper-src/), started here with
+// "hosted" settings, so it signs through Turnkey and Turnkey's policy (guardian-src/policy.mjs) has the last word.
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, appendFileSync } from "node:fs";
+import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { ed25519 } from "@noble/curves/ed25519";
+import bs58 from "bs58";
+import { PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
+import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction, createCloseAccountInstruction } from "@solana/spl-token";
+import { hostedMessage, guardianMessage, SIGN_WINDOW_MS } from "../netlify/lib/hosted.mjs";
+import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile } from "./turnkey.mjs";
+import { SOL_MINT, P } from "./policy.mjs";
+import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
+const { createProgram, decodeAccount } = dlmmPkg;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig), new TextEncoder().encode(msg), bs58.decode(pub)); } catch { return false; } };
+
+export function hostedEnabled(dir, cfg) { return !!cfg.turnkeyOrgId && existsSync(tkKeyFile(dir)) && existsSync(join(dir, "keeper", "morph-keeper.mjs")); }
+
+export function startHosted({ dir, cfg, me, conn, say }) {
+  const tk = loadTurnkeyKey(tkKeyFile(dir));
+  const HDIR = join(dir, "hosted"); mkdirSync(HDIR, { recursive: true, mode: 0o700 });
+  const recFile = (owner, pool) => join(HDIR, `${owner}_${pool}.json`);
+  const loadRec = (owner, pool) => { try { return JSON.parse(readFileSync(recFile(owner, pool), "utf8")); } catch { return null; } };
+  const saveRec = (r) => writeFileSync(recFile(r.owner, r.pool), JSON.stringify(r, null, 2), { mode: 0o600 });
+  const kids = new Map(); // keeper -> { proc, stop }
+
+  async function report(update) {
+    const up = { ...update, at: Date.now() };
+    const gsig = bs58.encode(ed25519.sign(new TextEncoder().encode(guardianMessage(up)), me.secretKey.slice(0, 32)));
+    const r = await fetch(`${cfg.site}/api/hosted`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ update: up, gsig }) });
+    if (!r.ok) say(`hosted: couldn't post the update for ${up.owner.slice(0, 4)}… (${(await r.json().catch(() => ({}))).error || r.status})`);
+  }
+
+  // the owner's request, checked here (not trusting the site): signed by their wallet, recent, for this pool
+  const signedBy = (k, action) => {
+    const s = k.signed;
+    return s && s.action === action && s.owner === k.owner && s.pool === k.pool && Math.abs(Date.now() - Number(s.at)) < SIGN_WINDOW_MS * 3
+      && verify(hostedMessage(action, { owner: s.owner, pool: s.pool, at: s.at }), s.sig, s.owner) ? Number(s.at) : 0;
+  };
+
+  async function readPoolMints(pool) {
+    const info = await conn.getAccountInfo(new PublicKey(pool));
+    if (!info || info.owner.toBase58() !== P.DLMM) throw new Error("not a Meteora DLMM pool");
+    const lb = decodeAccount(createProgram(conn), "lbPair", info.data);
+    const mintX = lb.tokenXMint.toBase58(), mintY = lb.tokenYMint.toBase58();
+    if (mintX !== SOL_MINT && mintY !== SOL_MINT) throw new Error("not a coin/SOL pool");
+    const coin = mintX === SOL_MINT ? mintY : mintX;
+    const m = await conn.getAccountInfo(new PublicKey(coin));
+    if (!m || m.owner.toBase58() !== P.TOKEN) throw new Error("Token-2022 coins aren't supported for hosted keepers yet");
+    return { mintX, mintY, coin };
+  }
+
+  async function create(k) {
+    const at = signedBy(k, "enroll");
+    if (!at) return;
+    try {
+      const { mintX, mintY, coin } = await readPoolMints(k.pool);
+      say(`hosted: making a Turnkey keeper wallet for ${k.owner.slice(0, 4)}… in ${k.pool.slice(0, 4)}…`);
+      const w = await createKeeperWallet({ key: tk, orgId: cfg.turnkeyOrgId, owner: k.owner, pool: k.pool, mintX, mintY });
+      saveRec({ owner: k.owner, pool: k.pool, mintX, mintY, coin, ...w, createdAt: Date.now(), stopped: false, handled: at });
+      await report({ owner: k.owner, pool: k.pool, status: "ready", keeper: w.keeper, subOrgId: w.subOrgId, note: "Send SOL (and the coin, if you like) to your keeper wallet to start." });
+    } catch (e) {
+      say(`hosted: couldn't make the keeper wallet for ${k.owner.slice(0, 4)}…: ${e.message}`);
+      await report({ owner: k.owner, pool: k.pool, status: "failed", note: `Couldn't make the keeper wallet: ${e.message}` });
+    }
+  }
+
+  function settingsFor(rec) {
+    return {
+      site: cfg.site, pool: rec.pool, coin: rec.coin, devWallet: rec.keeper,
+      hosted: { keeper: rec.keeper, owner: rec.owner, subOrgId: rec.subOrgId, turnkeyKeyFile: tkKeyFile(dir), guardianKeyFile: join(dir, "guardian-key.json") },
+      checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 12, slippagePct: 1,
+      swarm: { enabled: false }, shape: { engine: "site" }, jarvis: { enabled: true },
+      creatorFeesToPool: false, topUpAtSol: 0, marketMaker: { enabled: false }, backstopPool: { enabled: false }, lastStand: { enabled: false },
+      armor: { enabled: true, rangeRescue: true, rescuePerDay: 6, autoCompound: true, compoundAtSol: 0.03, compoundEveryHours: 3 },
+      launchArmor: { enabled: true }, feeLadder: { enabled: false }, auto: { enabled: true, locked: [] },
+      // new SOL sent to the keeper wallet goes into the pool on the next re-morph (keeps a little for fees)
+      walletSolReserve: 0.05, sweepMinSol: 0.02,
+    };
+  }
+
+  function startKid(rec) {
+    if (kids.has(rec.keeper)) return;
+    const kdir = join(HDIR, rec.keeper); mkdirSync(kdir, { recursive: true, mode: 0o700 });
+    copyFileSync(join(dir, "keeper", "morph-keeper.mjs"), join(kdir, "morph-keeper.mjs"));
+    writeFileSync(join(kdir, "settings.json"), JSON.stringify(settingsFor(rec), null, 2), { mode: 0o600 });
+    const ent = { proc: null, stop: false };
+    kids.set(rec.keeper, ent);
+    const go = () => {
+      if (ent.stop) return;
+      const p = spawn(process.execPath, [join(kdir, "morph-keeper.mjs")], { cwd: kdir, stdio: ["ignore", "pipe", "pipe"] });
+      ent.proc = p;
+      const log = (d) => { try { appendFileSync(join(kdir, "keeper-stdout.txt"), d); } catch {} };
+      p.stdout.on("data", log); p.stderr.on("data", log);
+      p.on("exit", (code) => { ent.proc = null; if (!ent.stop) { say(`hosted: keeper ${rec.keeper.slice(0, 4)}… stopped (${code}); restarting in 30s`); setTimeout(go, 30_000); } });
+    };
+    go();
+    say(`hosted: keeper ${rec.keeper.slice(0, 4)}… running for ${rec.owner.slice(0, 4)}…`);
+  }
+  async function stopKid(keeper) {
+    const ent = kids.get(keeper); if (!ent) return;
+    ent.stop = true; kids.delete(keeper);
+    if (ent.proc) { ent.proc.kill("SIGTERM"); for (let i = 0; i < 20 && ent.proc; i++) await sleep(500); }
+  }
+
+  async function sendSigned(rec, tx) {
+    const raw = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+    const signed = await signTx({ key: tk, subOrgId: rec.subOrgId, keeper: rec.keeper, tx: raw });
+    const sig = await conn.sendRawTransaction(signed, { skipPreflight: false, maxRetries: 5 });
+    const { blockhash, lastValidBlockHeight } = { blockhash: tx.recentBlockhash, lastValidBlockHeight: tx.lastValidBlockHeight };
+    await conn.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+    return sig;
+  }
+
+  // Everything back to the owner: close the positions (liquidity + fees into the keeper wallet), unwrap SOL,
+  // send the coin, then send the SOL. Every one of these is a transaction the policy allows.
+  async function withdrawAll(rec) {
+    const keeper = new PublicKey(rec.keeper), owner = new PublicKey(rec.owner);
+    const pos = await (await fetch(`${cfg.site}/api/positions?pool=${rec.pool}&owner=${rec.keeper}`)).json().catch(() => ({}));
+    if (pos.positions?.length) {
+      const m = await (await fetch(`${cfg.site}/api/manage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: rec.pool, owner: rec.keeper, action: "close" }) })).json();
+      if (!Array.isArray(m.txs)) throw new Error(m.error || "couldn't build the withdrawal");
+      for (const t of m.txs) { const sig = await sendSigned(rec, Transaction.from(Buffer.from(t, "base64"))); say(`hosted: withdraw ${sig}`); }
+    }
+    const coin = new PublicKey(rec.coin), wsol = getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), keeper, true);
+    const kCoin = getAssociatedTokenAddressSync(coin, keeper, true), oCoin = getAssociatedTokenAddressSync(coin, owner, true);
+    const tx = new Transaction();
+    if (await conn.getAccountInfo(wsol)) tx.add(createCloseAccountInstruction(wsol, keeper, keeper));
+    const cb = await conn.getTokenAccountBalance(kCoin).catch(() => null);
+    if (cb) {
+      const amt = BigInt(cb.value.amount);
+      if (amt > 0n) { tx.add(createAssociatedTokenAccountIdempotentInstruction(keeper, oCoin, owner, coin)); tx.add(createTransferInstruction(kCoin, oCoin, keeper, amt)); }
+      tx.add(createCloseAccountInstruction(kCoin, keeper, keeper));
+    }
+    const fresh = async (t) => { const bh = await conn.getLatestBlockhash("confirmed"); t.recentBlockhash = bh.blockhash; t.lastValidBlockHeight = bh.lastValidBlockHeight; t.feePayer = keeper; return t; };
+    if (tx.instructions.length) say(`hosted: tokens home ${await sendSigned(rec, await fresh(tx))}`);
+    const bal = await conn.getBalance(keeper, "confirmed");
+    if (bal > 5000) say(`hosted: SOL home ${await sendSigned(rec, await fresh(new Transaction().add(SystemProgram.transfer({ fromPubkey: keeper, toPubkey: owner, lamports: bal - 5000 }))))}`);
+  }
+
+  async function tick() {
+    let list = [];
+    try { list = (await (await fetch(`${cfg.site}/api/hosted?guardian=1`)).json()).keepers || []; }
+    catch (e) { say(`hosted: couldn't read the list: ${e.message}`); return; }
+    for (const k of list) {
+      try {
+        let rec = loadRec(k.owner, k.pool);
+        if (!rec) { if (k.status === "creating") await create(k); continue; }
+        const wAt = signedBy(k, "withdraw"), rAt = signedBy(k, "resume");
+        if (wAt && wAt > (rec.handled || 0)) {
+          rec = { ...rec, stopped: true, handled: wAt }; saveRec(rec);
+          await stopKid(rec.keeper);
+          try { await withdrawAll(rec); await report({ owner: rec.owner, pool: rec.pool, status: "withdrawn", keeper: rec.keeper, note: "Everything was sent back to your wallet." }); }
+          catch (e) { say(`hosted: withdraw for ${rec.owner.slice(0, 4)}… stopped: ${e.message}`); await report({ owner: rec.owner, pool: rec.pool, status: "failed", keeper: rec.keeper, note: `Withdraw stopped: ${e.message}. It will retry if you ask again.` }); rec.handled = 0; saveRec(rec); }
+          continue;
+        }
+        if (rAt && rAt > (rec.handled || 0)) { rec = { ...rec, stopped: false, handled: rAt }; saveRec(rec); }
+        if (!rec.stopped && !kids.has(rec.keeper)) { startKid(rec); if (k.status !== "running") await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: "" }); }
+      } catch (e) { say(`hosted: ${k.owner?.slice(0, 4)}…: ${e.message}`); }
+    }
+  }
+  say(`hosted keepers: on (Turnkey organization ${cfg.turnkeyOrgId.slice(0, 8)}…)`);
+  (async () => { for (;;) { await tick(); await sleep(30_000); } })();
+  return { stopAll: async () => { for (const k of [...kids.keys()]) await stopKid(k); } };
+}

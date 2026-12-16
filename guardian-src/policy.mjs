@@ -1,0 +1,107 @@
+// The Turnkey policy for a hosted keeper wallet: the one thing that decides what Morph's server may sign with it.
+//
+// Each hosted keeper wallet lives in its own Turnkey sub-organization. The user (their Phantom key) is the only root
+// user. Morph Guardian is a second user with no root power: it can sign a transaction only if this policy allows it, and
+// Turnkey checks that inside its secure enclave, so a hacked Morph server still can't get past it.
+//
+// What it allows, and nothing else:
+//   - Meteora DLMM: open positions owned by the keeper wallet in the user's own pool, add liquidity only to a position
+//     opened in the same transaction, take liquidity and fees out only into the keeper wallet's own token accounts,
+//     close positions with the rent back to the keeper wallet. No swaps, no handing a position to anyone.
+//   - SOL moving only into the keeper wallet's own wrapped-SOL account, or out to the user's own Phantom wallet.
+//   - The coin moving only to the user's own Phantom wallet.
+//   - Token accounts: wrap/unwrap SOL, close accounts back into the keeper wallet; nothing that changes who controls one.
+//   - Creating token accounts only for the keeper wallet or the user's Phantom wallet.
+//   - The compute budget (priority fee) instructions.
+// Address lookup tables are refused (their addresses can't be checked).
+import { PublicKey } from "@solana/web3.js";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+
+export const P = {
+  DLMM: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+  SYSTEM: "11111111111111111111111111111111",
+  TOKEN: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  ATA: "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+  BUDGET: "ComputeBudget111111111111111111111111111111",
+};
+export const SOL_MINT = "So11111111111111111111111111111111111111112";
+
+// The Meteora instructions Morph's rebalance and deploy use (checked against real transactions the site builds).
+export const DLMM_OK = ["initialize_position", "initialize_bin_array", "add_liquidity_by_strategy2", "remove_liquidity_by_range2", "claim_fee2", "close_position_if_empty", "close_position2"];
+const WITH_PAIR = ["initialize_position", "initialize_bin_array", "add_liquidity_by_strategy2", "remove_liquidity_by_range2", "claim_fee2"];
+const MOVES_TOKENS = ["add_liquidity_by_strategy2", "remove_liquidity_by_range2", "claim_fee2"];
+const CLOSES = ["close_position_if_empty", "close_position2"];
+
+// Field names in Turnkey's Solana policy language. Kept in one place: the live tests (test/turnkey-policy.mjs) check them.
+export const F = { prog: "program_key", data: "instruction_data_hex", accts: "accounts", key: "account_key", parsed: "parsed_instruction_data" };
+
+const q = (s) => `'${String(s).replace(/[^1-9A-HJ-NP-Za-km-z]/g, "")}'`; // base58 only: nothing can break out of the quotes
+const list = (a) => `[${a.map(q).join(", ")}]`;
+const names = (a) => `[${a.map((n) => `'${n.replace(/[^a-z0-9_]/g, "")}'`).join(", ")}]`;
+
+/** Every address the policy names, worked out from the four inputs. */
+export function addresses({ keeper, owner, pool, mintX, mintY }) {
+  for (const [k, v] of Object.entries({ keeper, owner, pool, mintX, mintY })) new PublicKey(v); // throws on a bad address
+  if (keeper === owner) throw new Error("the keeper wallet must be a separate wallet from the owner's");
+  const ata = (mint, who) => getAssociatedTokenAddressSync(new PublicKey(mint), new PublicKey(who), true).toBase58();
+  const coin = mintX === SOL_MINT ? mintY : mintX;
+  return {
+    keeper, owner, pool, mintX, mintY, coin,
+    keeperX: ata(mintX, keeper), keeperY: ata(mintY, keeper),
+    keeperWsol: ata(SOL_MINT, keeper),
+    ownerCoin: ata(coin, owner),
+  };
+}
+
+/** The policy condition (Turnkey policy language) for one hosted keeper wallet. */
+export function condition(a) {
+  const { prog, data, accts, key, parsed } = F;
+  const ix = "solana.tx.instructions";
+  const dl = `${ix}.filter(i, i.${prog} == ${q(P.DLMM)})`;
+  const nm = (v) => `${v}.${parsed}.instruction_name`;
+  const na = (v, n) => `${v}.${parsed}.named_accounts['${n}']`;
+  const parts = [
+    `activity.kind == 'SIGN_TRANSACTION'`,
+    `wallet_account.address == ${q(a.keeper)}`,
+    `solana.tx.address_table_lookups.count() == 0`,
+    // only these programs, anywhere in the transaction
+    `solana.tx.program_keys.all(p, p in ${list([P.DLMM, P.SYSTEM, P.TOKEN, P.ATA, P.BUDGET])})`,
+    // SOL: only into the keeper's own wrapped-SOL account, or out to the owner
+    `solana.tx.transfers.all(t, t.from == ${q(a.keeper)} && (t.to == ${q(a.keeperWsol)} || t.to == ${q(a.owner)}))`,
+    // every System Program instruction is one of those transfers (no assign, allocate, create account...)
+    `${ix}.filter(i, i.${prog} == ${q(P.SYSTEM)}).count() == solana.tx.transfers.count()`,
+    // the coin: only out to the owner's own token account
+    `solana.tx.spl_transfers.all(s, s.owner == ${q(a.keeper)} && s.to == ${q(a.ownerCoin)})`,
+    // token accounts: sync wrapped SOL ('11'), close into the keeper ('09'); anything else must be one of the transfers above
+    `${ix}.filter(i, i.${prog} == ${q(P.TOKEN)} && i.${data} == '09').all(i, i.${accts}[1].${key} == ${q(a.keeper)})`,
+    `${ix}.filter(i, i.${prog} == ${q(P.TOKEN)} && i.${data} != '11' && i.${data} != '09').count() == solana.tx.spl_transfers.count()`,
+    // new token accounts only for the keeper or the owner
+    `${ix}.filter(i, i.${prog} == ${q(P.ATA)}).all(i, (i.${data} == '' || i.${data} == '00' || i.${data} == '01') && i.${accts}[2].${key} in ${list([a.keeper, a.owner])})`,
+    // Meteora: only these instructions
+    `${dl}.all(i, ${nm("i")} in ${names(DLMM_OK)})`,
+    // ...in the owner's pool
+    `${dl}.filter(i, ${nm("i")} in ${names(WITH_PAIR)}).all(i, ${na("i", "lb_pair")} == ${q(a.pool)})`,
+    // positions are owned and paid for by the keeper
+    `${dl}.filter(i, ${nm("i")} == 'initialize_position').all(i, ${na("i", "owner")} == ${q(a.keeper)} && ${na("i", "payer")} == ${q(a.keeper)})`,
+    `${dl}.filter(i, ${nm("i")} == 'initialize_bin_array').all(i, ${na("i", "funder")} == ${q(a.keeper)})`,
+    // tokens only move between the pool and the keeper's own token accounts, signed by the keeper
+    `${dl}.filter(i, ${nm("i")} in ${names(MOVES_TOKENS)}).all(i, ${na("i", "sender")} == ${q(a.keeper)} && ${na("i", "user_token_x")} == ${q(a.keeperX)} && ${na("i", "user_token_y")} == ${q(a.keeperY)})`,
+    // liquidity goes only into a position this same transaction opens
+    `${dl}.filter(i, ${nm("i")} == 'add_liquidity_by_strategy2').all(i, ${dl}.filter(j, ${nm("j")} == 'initialize_position').any(j, ${na("j", "position")} == ${na("i", "position")}))`,
+    // closing a position sends its rent back to the keeper
+    `${dl}.filter(i, ${nm("i")} in ${names(CLOSES)}).all(i, ${na("i", "sender")} == ${q(a.keeper)} && ${na("i", "rent_receiver")} == ${q(a.keeper)})`,
+  ];
+  return parts.join(" && ");
+}
+
+/** The full createPolicy parameters. daUserId: Morph Guardian's user id in the sub-organization. */
+export function keeperPolicy(inputs, daUserId) {
+  const a = addresses(inputs);
+  return {
+    policyName: "Morph keeper: this pool only, money out only to the owner",
+    effect: "EFFECT_ALLOW",
+    consensus: `approvers.any(user, user.id == '${String(daUserId).replace(/[^A-Za-z0-9-]/g, "")}')`,
+    condition: condition(a),
+    notes: `Keeper ${a.keeper} for owner ${a.owner} in pool ${a.pool}. Generated by morph-guardian (guardian-src/policy.mjs).`,
+  };
+}
