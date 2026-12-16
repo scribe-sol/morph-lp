@@ -10,13 +10,13 @@ import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
 import { PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction } from "@solana/spl-token";
+import { coinRefusal, TOKEN } from "../lib/token22.mjs";
 import { connection, handle, HttpError, loadPool, withPriority } from "../lib/dlmm.mjs";
 import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
 import { hostedMessage, guardianMessage, HOSTED_ACTIONS, HOSTED_OPEN, SIGN_WINDOW_MS, STATUSES } from "../lib/hosted.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const SOL = "So11111111111111111111111111111111111111112";
-const TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig), new TextEncoder().encode(msg), bs58.decode(pub)); } catch { return false; } };
 const key = (owner, pool) => `${owner}:${pool}`;
 // what anyone may see about a hosted keeper (the Turnkey sub-organization id is kept off the public list)
@@ -48,11 +48,13 @@ export default handle(async (req) => {
       if (sol > 0) tx.add(SystemProgram.transfer({ fromPubkey: o, toPubkey: k, lamports: BigInt(Math.round(sol * 1e9)) }));
       if (coin > 0) {
         const mint = new PublicKey(rec.mintX === SOL ? rec.mintY : rec.mintX);
-        const dec = (await conn.getParsedAccountInfo(mint)).value?.data?.parsed?.info?.decimals;
+        const acc = (await conn.getParsedAccountInfo(mint)).value;
+        const dec = acc?.data?.parsed?.info?.decimals;
         if (!Number.isInteger(dec)) throw new HttpError(500, "couldn't read the coin");
-        const from = getAssociatedTokenAddressSync(mint, o, true), to = getAssociatedTokenAddressSync(mint, k, true);
-        tx.add(createAssociatedTokenAccountIdempotentInstruction(o, to, k, mint));
-        tx.add(createTransferCheckedInstruction(from, mint, to, o, BigInt(Math.round(coin * 10 ** dec)), dec));
+        const prog = acc.owner; // classic SPL or Token-2022: the coin's accounts live under its own token program
+        const from = getAssociatedTokenAddressSync(mint, o, true, prog), to = getAssociatedTokenAddressSync(mint, k, true, prog);
+        tx.add(createAssociatedTokenAccountIdempotentInstruction(o, to, k, mint, prog));
+        tx.add(createTransferCheckedInstruction(from, mint, to, o, BigInt(Math.round(coin * 10 ** dec)), dec, [], prog));
       }
       withPriority(tx, 200_000);
       const bh = await conn.getLatestBlockhash("confirmed");
@@ -105,18 +107,27 @@ export default handle(async (req) => {
   if (action === "enroll") {
     // only a wallet that was never made can be asked for again; a keeper wallet that exists is never replaced
     if (cur && (cur.status !== "failed" || cur.keeper)) return { ok: true, keeper: pub(cur) };
+    // limits against floods of requests from throwaway wallets: a wallet with some SOL, and not too many waiting at once
+    const conn0 = await connection();
+    if ((await conn0.getBalance(new PublicKey(owner))) < 0.05e9) throw new HttpError(400, "Your wallet needs at least 0.05 SOL to make a keeper wallet.");
+    {
+      const { blobs } = await store.list();
+      const recs = await Promise.all(blobs.map((x) => store.get(x.key, { type: "json" })));
+      if (recs.filter((r) => r?.status === "creating" && Date.now() - Number(r.updatedAt || 0) < 30 * 60_000).length >= 20) throw new HttpError(429, "Lots of keeper wallets are being made right now. Try again in a few minutes.");
+    }
     if (!HOSTED_OPEN) throw new HttpError(503, "Hosted keepers open soon: Morph Guardian is finishing its safety checks. The downloadable keeper works today.");
     const { dlmm } = await loadPool(pool);
     const mintX = dlmm.tokenX.publicKey.toBase58(), mintY = dlmm.tokenY.publicKey.toBase58();
     if (mintX !== SOL && mintY !== SOL) throw new HttpError(400, "Hosted keepers run coin/SOL pools only.");
-    const coinProg = (mintX === SOL ? dlmm.tokenY : dlmm.tokenX).owner?.toBase58?.() || TOKEN;
-    if (coinProg !== TOKEN) throw new HttpError(400, "This coin is a Token-2022 coin; hosted keepers don't run those yet.");
+    const coinTok = mintX === SOL ? dlmm.tokenY : dlmm.tokenX;
+    const why = coinRefusal(coinTok.owner?.toBase58?.() || TOKEN, coinTok.mint?.tlvData);
+    if (why) throw new HttpError(400, why);
     const rec = { owner, pool, mintX, mintY, status: "creating", createdAt: Date.now(), updatedAt: Date.now(), signed, request: { action, at } };
     await store.setJSON(k, rec);
     return { ok: true, keeper: pub(rec) };
   }
   if (!cur || !cur.keeper) throw new HttpError(404, "No keeper wallet for this pool yet.");
-  if (action === "withdraw" && ["withdrawing", "withdrawn"].includes(cur.status)) return { ok: true, keeper: pub(cur) };
+  // a new withdraw is always taken (it replaces an older one that may have expired); the Guardian handles repeats safely
   const next = { ...cur, status: action === "withdraw" ? "withdrawing" : cur.status, signed, request: { action, at }, updatedAt: Date.now() };
   await store.setJSON(k, next);
   return { ok: true, keeper: pub(next) };
