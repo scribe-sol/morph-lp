@@ -17,6 +17,7 @@ import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJ
 import { ladderOpts, ladderTarget, ladderPlan, initLadder, recordLadder, ladderReport } from "./ladder.mjs";
 import { regimeOpts, readRegime, tickRegime, regimeReport } from "./regime.mjs";
 import { launchOpts, launchPhase, launchHold, launchReport } from "./launch.mjs";
+import { engineOpts, fetchPool, fetchCandles, searchShape, describeSearch, shapeTrigger, engineReport } from "./engine.mjs";
 import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truth50, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport } from "./armor.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
@@ -149,7 +150,31 @@ async function main() {
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
   let legs = null; const done = [];
   let state = loadState(); // { legs, sol, coin }: the shape and amounts Morph should have in the pool
-  const swarmOn = cfg.swarm?.enabled !== false;
+  // Site engine (settings.shape.engine = "site"): the keeper runs the website's shape search itself and keeps
+  // that shape instead of the Swarm. See keeper-src/engine.mjs.
+  const eOpt = engineOpts(cfg);
+  const swarmOn = cfg.swarm?.enabled !== false && !eOpt.on;
+  if (eOpt.on && !state.engineSince) { state = { ...state, engineSince: Date.now() }; saveState(state); }
+  let engineLive = false; // the legs in use came from the site engine (the search already fit them to volatility)
+  async function engineLegs(pos, why) {
+    const s0 = pos.summary;
+    try {
+      say(why === "start" ? "Site engine: reading this pool's candles from Meteora and searching for a shape (the same search as the website)..." : "Site engine: price forced a re-morph, so searching again on fresh candles first...");
+      const info = await fetchPool(cfg.pool);
+      const candles = await fetchCandles(cfg.pool, eOpt.historyDays);
+      const valueY = s0 ? s0.amountY + s0.amountX * (Number(pos.price) || 0) : 0;
+      const r = searchShape(candles, info, { valueY, remorphCostY: Number(state.remorphCostSol) > 0 ? state.remorphCostSol : 0.003 }, eOpt);
+      state = { ...state, engine: r }; saveState(state);
+      say(describeSearch(r));
+      if (eOpt.useShapeTrigger) trigger = shapeTrigger(r);
+      engineLive = true;
+      return r.legs;
+    } catch (e) {
+      state = { ...state, engine: { ...(state.engine || {}), failedAt: Date.now(), why: e.message } }; saveState(state);
+      say(`Site engine: couldn't search right now (${e.message}).${state.engine?.legs?.length ? " Keeping the last shape it found." : " Using the base shape until it can."}`);
+      return null;
+    }
+  }
   let swarmMinutes = Math.max(15, Number(cfg.swarm?.generationMinutes) || 60);
   // Auto settings: once a day Jarvis re-reads the coin (/api/autotune) and re-tunes the settings the user didn't change
   // on the keeper page. Bounded: every value is clamped to the same range the keeper page allows.
@@ -162,7 +187,7 @@ async function main() {
       const j = await (await fetch(`${SITE}/api/autotune?pool=${cfg.pool}`)).json();
       if (!j?.settings) return;
       const t = j.settings, was = { trigger, cap, swarmMinutes, slip: cfg.slippagePct, cAt: aOpt.compoundAtSol, cH: aOpt.compoundEveryHours };
-      if (!autoLocked.has("trigger")) trigger = clampN(t.trigger, 0.3, 0.9);
+      if (!autoLocked.has("trigger") && !(eOpt.on && eOpt.useShapeTrigger && engineLive)) trigger = clampN(t.trigger, 0.3, 0.9);
       if (!autoLocked.has("maxReMorphsPerDay")) cap = Math.round(clampN(t.maxReMorphsPerDay, 1, 48));
       if (!autoLocked.has("generationMinutes")) swarmMinutes = Math.round(clampN(t.generationMinutes, 15, 240));
       if (!autoLocked.has("slippagePct")) cfg.slippagePct = clampN(t.slippagePct, 0.5, 5);
@@ -241,7 +266,9 @@ async function main() {
   }
   async function publish() {
     try {
-      const body = ({ ...report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport(), instinct: instinctReport(), budget: budgetSol == null ? null : { limitSol: budgetSol, usedSol: Number(state.budgetUsed) || 0 } }),
+      // site engine: no Swarm, so the report carries the engine's pick instead of agents
+      const head = swarmOn ? null : { pool: cfg.pool, owner: me, at: Date.now(), startedAt: state.engineSince || undefined, agents: [], engine: engineReport(state.engine), feeSplit: splitReport() || undefined, budget: budgetSol == null ? undefined : { limitSol: budgetSol, usedSol: Number(state.budgetUsed) || 0 } };
+      const body = ({ ...(head || report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport(), instinct: instinctReport(), budget: budgetSol == null ? null : { limitSol: budgetSol, usedSol: Number(state.budgetUsed) || 0 } })),
         armor: aOpt.enabled ? armorReport(state, state.truthCard || null) : undefined,
         ladder: bpOn() && state.bpMigrated ? ladderReport(state.ladder, state.ladderNow?.plan, state.ladderNow?.t) : undefined,
         launch: state.launchPhase ? launchReport(state.launchPhase, laOpt) : undefined,
@@ -364,6 +391,13 @@ async function main() {
             if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop");
             const w = state.swarm.weights;
             say(`Swarm generation ${state.swarm.generation}: Scalper ${Math.round(w.scalper * 100)}%, Flank ${Math.round(w.flank * 100)}%, Backstop ${Math.round(w.backstop * 100)}%, ${legs[legs.length - 1].toOffset - legs[0].fromOffset + 1}-bin shape.`);
+          } else if (eOpt.on) {
+            // a recent search survives a restart; an old one is redone now
+            const fresh = state.engine?.legs?.length && Date.now() - (state.engine.at || 0) < eOpt.refreshHours * 3_600_000;
+            legs = fresh ? state.engine.legs : await engineLegs(pos, "start");
+            if (fresh) { engineLive = true; if (eOpt.useShapeTrigger) trigger = shapeTrigger(state.engine); say(`Site engine: using the shape it found ${((Date.now() - state.engine.at) / 3_600_000).toFixed(1)}h ago (${state.engine.picked === "evolved" ? "evolved" : state.engine.picked}, ${legs[legs.length - 1].toOffset - legs[0].fromOffset + 1} bins). Searches again before the first re-morph price forces after ${eOpt.refreshHours}h.`); }
+            if (!legs && state.engine?.legs?.length) { legs = state.engine.legs; engineLive = true; if (eOpt.useShapeTrigger) trigger = shapeTrigger(state.engine); }
+            if (!legs) { legs = state.baseLegs; engineLive = false; say(`Keeping a ${legs[legs.length - 1].toOffset - legs[0].fromOffset + 1}-bin base shape in ${legs.length} pieces for now (the site widens it for volatility).`); }
           } else {
             legs = state.baseLegs;
             say(`Keeping a ${legs[legs.length - 1].toOffset - legs[0].fromOffset + 1}-bin base shape in ${legs.length} pieces (the site widens it for volatility).`);
@@ -659,6 +693,8 @@ async function main() {
           if (!restoring && (wantSleep !== !!state.sleepShape || (!wantSleep && !!state.quiet?.on !== !!state.quietShape))) quietDue = true;
         }
         if (ladderUp && (restoring || migrate || state.sleepShape)) ladderUp = null;
+        // site engine: check in with the dashboard every 5 minutes (the Swarm does this from its own block)
+        if (eOpt.on && Date.now() - lastReport > 5 * 60_000) await publish();
         const due = drifted || topUp || addCoin > 0 || restoring || sweep || swarmDue || migrate || quietDue || compound || outOfRange || !!ladderUp;
         // Optional re-morphs (a new Swarm split, quiet/sleep shape, compounding, the fee ladder, adding creator fees,
         // idle SOL or market-maker coin) wait until `optionalRemorphHours` (default 6) after the last re-morph: every
@@ -687,6 +723,10 @@ async function main() {
           const before = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
           if (ladderUp && !drifted && !swarmDue && !topUp && !addCoin && !sweep) say(`Fee Ladder: market is ${ladderUp.rung}. ${Math.round(ladderUp.share * 100)}% of the liquidity is in the 2% pool, target ${Math.round(ladderUp.target * 100)}%. Moving ${Math.round(ladderUp.hold * 100)}% of the main pool there...`);
           if (migrate) say(`Moving the Backstop (${Math.round(state.swarm.weights.backstop * 100)}% of the shape) to its own pool: re-morphing the main pool without it...`);
+          // Site engine: a re-morph that price forces is the moment to look again, at most every refreshHours
+          if (eOpt.on && (drifted || outOfRange || !engineLive) && !restoring && Date.now() - Math.max(state.engine?.at || 0, state.engine?.failedAt || 0) > (engineLive ? eOpt.refreshHours * 3_600_000 : 30 * 60_000)) {
+            const nl = await engineLegs(pos, "re-morph"); if (nl) legs = nl;
+          }
           let mainLegs = migrate ? legs.filter((l) => l.agent !== "backstop") : legs;
           // Memory: lean the whole shape wider or tighter, from what paid best at this time of day
           let lean = 1;
@@ -738,12 +778,12 @@ async function main() {
           }
           const slip = state.launchPhase?.on ? Math.max(Number(cfg.slippagePct) || 1, laOpt.slippagePct) : Number(cfg.slippagePct) || 1;
           const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: slip, claimCreatorFees: useFees && !llFees, addCoin: addCoin || undefined, addSol: addSol || undefined,
-            holdBack: migrate ? state.swarm.weights.backstop : ladderUp ? ladderUp.hold : undefined, feeKeep: split ? 1 - split.pool : undefined });
+            noScale: (eOpt.on && engineLive) || undefined, holdBack: migrate ? state.swarm.weights.backstop : ladderUp ? ladderUp.hold : undefined, feeKeep: split ? 1 - split.pool : undefined });
           const isMM = addCoin > 0 && !restoring;
           state = { ...state, sol: state.sol + (r.creatorFees || 0) + addSol, coin: (state.coin || 0) + addCoin,
             coinAdds: isMM ? [...(state.coinAdds || []), [Date.now(), addCoin]] : state.coinAdds,
             coinAddedTotal: (state.coinAddedTotal || 0) + (isMM ? addCoin : 0) }; saveState(state);
-          let ok = true;
+          let ok = true; const fees0 = FEES_PAID;
           for (let i = 0; i < r.txs.length; i++) {
             const tx = Transaction.from(Buffer.from(r.txs[i], "base64"));
             { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
@@ -764,7 +804,9 @@ async function main() {
               if (fv > 0) state.truth = truthCompound(state.truth, fv * back);
               if (compound && fv > 0) say(`  auto-compound: ${(fv * back).toFixed(4)} SOL of LP fees back in the shape.`);
             }
-            state = { ...state, lastRemorphAt: Date.now() }; saveState(state);
+            // what a re-morph really costs in network fees (the site engine charges it to every re-morph a shape would make)
+            const cost = FEES_PAID - fees0;
+            state = { ...state, lastRemorphAt: Date.now(), remorphCostSol: cost > 0 ? Math.round((Number(state.remorphCostSol) > 0 ? state.remorphCostSol * 0.7 + cost * 0.3 : cost) * 1e6) / 1e6 : state.remorphCostSol }; saveState(state);
             const pct = r.volatility ? Math.round((r.volatility.factor - 1) * 100) : 0;
             say(`Re-morphed. New shape around bin ${r.activeBinId}${pct ? ` (${pct > 0 ? pct + "% wider" : -pct + "% tighter"} for current volatility)` : ""}, ${split ? pctS(split.pool) + " of" : ""} LP fees put back in${r.creatorFees > 0 ? `, plus ${r.creatorFees.toFixed(4)} SOL of creator fees` : ""}.`);
             if (split && r.before) {
@@ -817,7 +859,7 @@ async function main() {
             }
             if (restoring) { const lad = state.restore?.why === "ladder"; state = { ...state, restore: null }; saveState(state); say(lad ? "Fee Ladder move done." : "Wallet funds are back in the pool."); }
             if (state.swarmPending) { state = { ...state, swarmPending: false }; saveState(state); }
-            if (swarmOn) await publish();
+            if (swarmOn || eOpt.on) await publish();
           } else {
             // remember exactly what came out into the wallet, so the next round puts it back
             const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
