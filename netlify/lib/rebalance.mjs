@@ -14,21 +14,26 @@ import { withPriority, livePriority, capCompute, snapCompute, snapLimitUp } from
 // What a single open (init position + add, up to 69 bins) or withdraw (remove + claim + close) needs at most.
 // Measured on mainnet: 54k to 254k units. The SDK falls back to 1.4M when it can't simulate (the tokens
 // only reach the wallet after the withdraw), and priority fees are charged on that limit.
-const OPEN_CU = 400_000, WITHDRAW_CU = 450_000;
+const OPEN_CU = 800_000, WITHDRAW_CU = 450_000; // limits used only when a transaction can't be test-run first
+const FIT_CAP = 1_400_000; // a test-run sets the real limit (+15%), up to Solana's maximum
 
 /** Lower a transaction's compute-unit limit to what a simulation used plus 15%, rounded up to a listed limit (never above `cap`). */
 export async function fitCompute(conn, tx, cap) {
   if (!cap) return null;
+  const cb = ComputeBudgetProgram.programId.toBase58();
+  let ix = tx.instructions.find((i) => i.programId.toBase58() === cb && i.data[0] === 2);
+  const prev = ix ? ix.data.readUInt32LE(1) : null;
+  // the test-run gets the full cap, so a transaction that needs more than its current limit still measures cleanly
+  if (ix) ix.data.writeUInt32LE(cap, 1); else { ix = ComputeBudgetProgram.setComputeUnitLimit({ units: cap }); tx.instructions.unshift(ix); }
+  const restore = () => { if (prev == null) tx.instructions.splice(tx.instructions.indexOf(ix), 1); else ix.data.writeUInt32LE(prev, 1); };
   try {
     const r = await conn.simulateTransaction(new VersionedTransaction(tx.compileMessage()), { sigVerify: false, replaceRecentBlockhash: true });
     const used = r.value.err ? 0 : Number(r.value.unitsConsumed) || 0;
-    if (!(used > 0)) return null;
+    if (!(used > 0)) { restore(); return null; }
     const limit = Math.min(cap, snapLimitUp(Math.ceil(used * 1.15))); // one of the listed limits (see dlmm.mjs CU_LIMITS)
-    const cb = ComputeBudgetProgram.programId.toBase58();
-    const ix = tx.instructions.find((i) => i.programId.toBase58() === cb && i.data[0] === 2);
-    if (ix) ix.data.writeUInt32LE(limit, 1); else tx.instructions.unshift(ComputeBudgetProgram.setComputeUnitLimit({ units: limit }));
+    ix.data.writeUInt32LE(limit, 1);
     return limit;
-  } catch { return null; }
+  } catch { restore(); return null; }
 }
 
 const big = (v) => BigInt(typeof v === "string" ? v : v?.toString?.() ?? "0");
@@ -219,7 +224,7 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
   // the priority fee is charged on the compute-unit limit, so set each limit from a simulation of that transaction
   // (+15%) instead of the fixed caps. A transaction that can't be simulated yet (an open that needs the funds a
   // withdrawal earlier in the batch frees up) keeps its cap. Done before anything signs: signatures cover the limit.
-  await Promise.all(txs.map((t, i) => fitCompute(conn, t, kinds[i] === "withdraw" ? WITHDRAW_CU : kinds[i] === "open" ? OPEN_CU : null)));
+  await Promise.all(txs.map((t, i) => fitCompute(conn, t, kinds[i] === "withdraw" || kinds[i] === "open" ? FIT_CAP : null)));
   txs.forEach((t, i) => { snapCompute(t); if (signers[i]) t.partialSign(signers[i]); });
   return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: noScale ? null : vol, heldBack: hb, compounded: { feeX: before.feeX - keptFees.x, feeY: before.feeY - keptFees.y }, keptFees, added: { x: addX, y: addY } };
 }
