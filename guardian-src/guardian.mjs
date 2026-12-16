@@ -263,6 +263,37 @@ else if (cmd === "turnkey-selftest") {
   if (!cfg.turnkeyOrgId) { console.error("Set the Turnkey organization id first: node morph-guardian.mjs turnkey-org <id>"); process.exit(1); }
   selftest({ dir: DIR, cfg }).then((r) => process.exit(r.pass ? 0 : 2)).catch((e) => { console.error(`self-test stopped: ${e.message}`); process.exit(1); });
 }
+else if (cmd === "turnkey-diag") {
+  // Builds the hosted keeper's first deposit the way the keeper does, has Turnkey sign it, and checks the result
+  // (decodes, verifies every signature, test-runs it). Nothing is sent. Usage: turnkey-diag <keeper wallet>
+  (async () => {
+    const cfg = loadConfig(), keeper = String(process.argv[3] || "");
+    const { readdirSync } = await import("node:fs");
+    const f = readdirSync(join(DIR, "hosted")).find((n) => n.endsWith(".json") && JSON.parse(readFileSync(join(DIR, "hosted", n), "utf8")).keeper === keeper);
+    if (!f) throw new Error("no hosted keeper with that wallet");
+    const rec = JSON.parse(readFileSync(join(DIR, "hosted", f), "utf8"));
+    const { loadTurnkeyKey, signTx } = await import("./tk-sign.mjs");
+    const tk = loadTurnkeyKey(join(DIR, "turnkey-key.json"));
+    const b = await (await fetch(`${cfg.site}/api/build`, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ pool: rec.pool, user: keeper, slippagePct: 2, legs: [{ fromOffset: -34, toOffset: -1, amountX: 0, amountY: 0.01 }] }) })).json();
+    if (!b.txs?.length) throw new Error(`build: ${b.error || "no transactions"}`);
+    const tx = Transaction.from(Buffer.from(b.txs[0], "base64"));
+    const raw = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+    console.log(`unsigned: ${raw.length} bytes, ${tx.signatures.length} signature slots, first byte ${raw[0]}`);
+    let signed;
+    try { signed = await signTx({ key: tk, subOrgId: rec.subOrgId, keeper, tx: raw }); }
+    catch (e) { console.log(`Turnkey refused or failed: ${e.message}`); process.exit(2); }
+    console.log(`signed: ${signed.length} bytes, first bytes ${Buffer.from(signed).subarray(0, 4).toString("hex")} (unsigned starts ${raw.subarray(0, 4).toString("hex")})`);
+    let back;
+    try { back = Transaction.from(Buffer.from(signed)); console.log(`decodes as a legacy transaction: ${back.signatures.length} signatures, valid: ${back.verifySignatures(false)}`); }
+    catch (e) { console.log(`does NOT decode: ${e.message}`); }
+    if (back) {
+      const conn = new Connection(cfg.rpc, "confirmed");
+      const sim = await conn.simulateTransaction(back, undefined, false).catch((e) => ({ value: { err: e.message } }));
+      console.log(`test-run: ${sim.value?.err ? `error ${JSON.stringify(sim.value.err)}` : "ok"}`);
+    }
+  })().catch((e) => { console.error(`diag stopped: ${e.message}`); process.exit(1); });
+}
 else if (cmd === "turnkey-org") {
   const id = String(process.argv[3] || "").trim();
   if (!/^[0-9a-f-]{36}$/.test(id)) { console.error("That doesn't look like a Turnkey organization id."); process.exit(1); }
