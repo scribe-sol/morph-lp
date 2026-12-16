@@ -11,13 +11,18 @@ import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentIn
 import { hostedMessage, guardianMessage, SIGN_WINDOW_MS } from "../netlify/lib/hosted.mjs";
 import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile } from "./turnkey.mjs";
 import { SOL_MINT, P } from "./policy.mjs";
+import { policyVersion, selftestFile } from "./selftest.mjs";
 import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
 const { createProgram, decodeAccount } = dlmmPkg;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig), new TextEncoder().encode(msg), bs58.decode(pub)); } catch { return false; } };
 
-export function hostedEnabled(dir, cfg) { return !!cfg.turnkeyOrgId && existsSync(tkKeyFile(dir)) && existsSync(join(dir, "keeper", "morph-keeper.mjs")); }
+// Hosted keepers run only once the Turnkey self-test (guardian-src/selftest.mjs) has passed for the current policy.
+export function hostedEnabled(dir, cfg) {
+  if (!cfg.turnkeyOrgId || !existsSync(tkKeyFile(dir)) || !existsSync(join(dir, "keeper", "morph-keeper.mjs"))) return false;
+  try { const t = JSON.parse(readFileSync(selftestFile(dir), "utf8")); return t.pass === true && t.policyVersion === policyVersion(); } catch { return false; }
+}
 
 export function startHosted({ dir, cfg, me, conn, say }) {
   const tk = loadTurnkeyKey(tkKeyFile(dir));

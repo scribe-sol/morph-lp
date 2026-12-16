@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { TurnkeyClient, createActivityPoller, getSignedTransactionFromActivity } from "@turnkey/http";
 import { ApiKeyStamper } from "@turnkey/api-key-stamper";
 
-const BASE = "https://api.turnkey.com";
+const BASE = process.env.TURNKEY_API_BASE || "https://api.turnkey.com"; // override only for local tests
 export const hex = (b) => Buffer.from(b).toString("hex");
 
 export function loadTurnkeyKey(file) {

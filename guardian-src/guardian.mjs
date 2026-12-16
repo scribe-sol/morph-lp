@@ -23,6 +23,7 @@ import { OP_OFFSET, DEFAULTS, cleanSettings } from "../netlify/lib/guardian.mjs"
 import { sides, addSample, dropPct, decide } from "./rules.mjs";
 import { hostedEnabled, startHosted } from "./hosted.mjs";
 import { initTurnkeyKey } from "./turnkey.mjs";
+import { selftest } from "./selftest.mjs";
 
 const VERSION = "1.2.0";
 const DLMM = dlmmPkg.default ?? dlmmPkg;
@@ -195,7 +196,7 @@ async function run(dry = false) {
   say(`Morph Guardian ${VERSION} starting as ${me.publicKey.toBase58()}${dry ? " (check only, sends nothing)" : ""}`);
   if (!dry) {
     if (hostedEnabled(DIR, cfg)) { try { startHosted({ dir: DIR, cfg, me, conn, say }); } catch (e) { say(`hosted keepers: couldn't start (${e.message})`); } }
-    else say("hosted keepers: off (needs turnkeyOrgId in config.json, turnkey-key.json and keeper/morph-keeper.mjs)");
+    else say("hosted keepers: off (needs turnkeyOrgId in config.json, turnkey-key.json, keeper/morph-keeper.mjs and a passed self-test: node morph-guardian.mjs turnkey-selftest)");
   }
   let watched = [], rules = {}, lastScan = 0, lastReport = 0;
   for (;;) {
@@ -257,6 +258,11 @@ if (cmd === "none") { /* imported by a test */ }
 else if (cmd === "init") init();
 else if (cmd === "pubkey") console.log(loadKey().publicKey.toBase58());
 else if (cmd === "turnkey-key") console.log(initTurnkeyKey(DIR));
+else if (cmd === "turnkey-selftest") {
+  const cfg = loadConfig();
+  if (!cfg.turnkeyOrgId) { console.error("Set the Turnkey organization id first: node morph-guardian.mjs turnkey-org <id>"); process.exit(1); }
+  selftest({ dir: DIR, cfg }).then((r) => process.exit(r.pass ? 0 : 2)).catch((e) => { console.error(`self-test stopped: ${e.message}`); process.exit(1); });
+}
 else if (cmd === "turnkey-org") {
   const id = String(process.argv[3] || "").trim();
   if (!/^[0-9a-f-]{36}$/.test(id)) { console.error("That doesn't look like a Turnkey organization id."); process.exit(1); }
