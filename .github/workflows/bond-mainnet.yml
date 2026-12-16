@@ -30,9 +30,9 @@ jobs:
         working-directory: bond
     env:
       NET: ${{ github.event.inputs.confirm == 'MAINNET' && 'mainnet' || (github.event.inputs.confirm == 'LOCAL' && 'local' || 'devnet') }}
-      RPC: ${{ github.event.inputs.confirm == 'MAINNET' && 'https://solana-rpc.publicnode.com' || (github.event.inputs.confirm == 'LOCAL' && 'http://127.0.0.1:8899' || 'https://api.devnet.solana.com') }}
+      RPC: ${{ github.event.inputs.confirm == 'MAINNET' && 'https://api.mainnet-beta.solana.com' || (github.event.inputs.confirm == 'LOCAL' && 'http://127.0.0.1:8899' || 'https://api.devnet.solana.com') }}
       # LOCAL lists a dead server first, so the refund step has to get past RPC errors like the ones on mainnet
-      RPCS: ${{ github.event.inputs.confirm == 'MAINNET' && 'https://solana-rpc.publicnode.com https://api.mainnet-beta.solana.com' || (github.event.inputs.confirm == 'LOCAL' && 'http://127.0.0.1:1 http://127.0.0.1:8899' || 'https://api.devnet.solana.com') }}
+      RPCS: ${{ github.event.inputs.confirm == 'MAINNET' && 'https://api.mainnet-beta.solana.com https://solana-rpc.publicnode.com' || (github.event.inputs.confirm == 'LOCAL' && 'http://127.0.0.1:1 http://127.0.0.1:8899' || 'https://api.devnet.solana.com') }}
       FAIL: ${{ github.event.inputs.confirm != 'MAINNET' && github.event.inputs.simulate_failure == 'yes' && 'yes' || 'no' }}
       REFUND: ${{ github.event.inputs.refund_to }}
     steps:
@@ -68,6 +68,15 @@ jobs:
           grep -n declare_id programs/morph-bond/src/lib.rs
           cargo build-sbf --manifest-path programs/morph-bond/Cargo.toml
           ls -la target/deploy/morph_bond.so
+      - name: Preflight (before asking for any SOL)
+        # The deploy reads the validator list and recent blockhashes from the RPC and sends straight to the
+        # validators. Check that the RPC answers those now, so a broken RPC fails here, with nothing sent yet.
+        run: |
+          solana cluster-version --url $RPC
+          solana block-height --url $RPC
+          N=$(solana gossip --url $RPC --output json 2>/dev/null | grep -c '"identityPubkey"' || true)
+          echo "validators visible: $N"
+          [ "${N:-0}" -gt 0 ] || { echo "::error::the RPC won't list validators, so the deploy can't reach them"; exit 1; }
       - name: Wait for funding (send SOL to the address printed here)
         run: |
           SIZE=$(stat -c %s target/deploy/morph_bond.so)
