@@ -55,6 +55,16 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
 .msteps li.err{color:#b3261e}
 .msteps li small{color:var(--mute)}
 @keyframes spin{to{transform:translateY(4px) rotate(360deg)}}
+.mopts{margin-top:12px}
+.mopts summary{cursor:pointer;font-size:15px;min-height:32px}
+.mgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:10px}
+.mf{display:flex;flex-direction:column;gap:6px}
+.mf small{color:var(--mute);font-size:13px;line-height:1.35}
+.mf select,.mf input[type=number]{min-height:40px}
+.mck{display:flex;align-items:center;gap:8px}
+.mck input{width:18px;height:18px;accent-color:var(--acc)}
+.mrow{display:flex;align-items:center;gap:8px}.mrow input{width:90px}
+@media(max-width:780px){.mgrid{grid-template-columns:1fr}}
 @media(max-width:640px){#morph1 .src .sol{width:100%;grid-column:1/-1}#morph1 #morphit{grid-column:1/-1;width:100%;min-width:0}}
 </style>
     <ol class="flow" aria-label="Steps"><li><a href="/launch"><b>1</b>Launch a coin <span class="opt">optional</span></a></li><li><a href="/app" aria-current="step"><b>2</b>Add liquidity</a></li><li><a href="/keeper"><b>3</b>Run it 24/7</a></li></ol>
@@ -65,6 +75,14 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
       <div class="sol"><label for="solin">SOL to put in</label><input id="solin" type="number" min="0" step="any" value="0.5"></div>
       <button class="btn primary" id="morphit">Deploy</button>
     </div>
+    <details class="mopts" id="mopts"><summary>Coin options <span class="mute">(optional)</span></summary>
+      <div class="mgrid">
+        <div class="mf"><label for="coinin">Also add coin from your wallet</label><input id="coinin" type="number" min="0" step="any" placeholder="auto"><small>Empty: Morph uses the coin you already hold, up to what the shape needs. 0: SOL only.</small></div>
+        <div class="mf"><label for="coingap">Coin side starts</label><select id="coingap"><option value="0">at the price</option><option value="5">5% above the price</option><option value="10">10% above the price</option><option value="20">20% above the price</option></select><small>Your coin only starts selling once the price has risen that much.</small></div>
+        <div class="mf mbuy"><label class="mck"><input id="buyon" type="checkbox"> Also buy some of the coin</label><div class="mrow"><input id="buypct" type="number" min="1" max="50" step="1" value="25" disabled><span>% of the SOL above</span></div><small>A one-time swap on the coin's own Meteora pool before the deposit, so a wallet with none of the coin still gets both sides. Max 50%. Refused if it would move the price more than 3%. You approve it in your wallet.</small></div>
+        <div class="mf"><label class="mck"><input id="forceon" type="checkbox"> Deploy anyway</label><small>Morph stops when the coin read finds warning signs (a live freeze authority, a fresh graduation, a fast drop). Tick this to deploy past them, at your own risk.</small></div>
+      </div>
+    </details>
     <ol class="msteps" id="msteps"></ol>
   </section>
 

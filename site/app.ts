@@ -4,7 +4,7 @@ import { decode, encode, render, Genes, Shape } from "../src/core/genome.js";
 import { spot } from "../src/core/presets.js";
 import type { Candles } from "../src/core/market.js";
 import type { Score } from "../src/core/sim.js";
-import { amountsFor, planSegments } from "../src/deploy/plan.js";
+import { amountsFor, planSegments, coinGapBins, withCoinGap } from "../src/deploy/plan.js";
 
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)!;
@@ -503,6 +503,8 @@ async function sendOne(tx: any): Promise<{ ok: boolean; sig?: string; err?: stri
 interface Strategy {
   pool: string; owner: string; legs: { fromOffset: number; toOffset: number; xValueShare: number; yValueShare: number; valueShare: number }[];
   halfWidth: number; trigger: number; genes: number[]; positions: string[]; slippagePct: number; savedAt: string;
+  // the "coin side starts above the price" gap chosen at deploy (bins), and which token is the coin
+  gapBins?: number; coinSide?: "x" | "y";
 }
 const stratKey = (poolAddr: string, owner: string) => `morph:strategy:${poolAddr}:${owner}`;
 function loadStrategy(poolAddr: string, owner: string): Strategy | null {
@@ -519,13 +521,13 @@ function strategyFromChampion(owner: string, positions: string[]): Strategy | nu
     halfWidth: shape.halfWidth, trigger: shape.rebalanceTrigger, genes: champ.shape ? [] : Array.from(champ.genes),
   };
 }
-function strategyFromGenes(owner: string, positions: string[], genes: Genes | number[], maxSeg = 6, given?: Shape): Strategy | null {
+function strategyFromGenes(owner: string, positions: string[], genes: Genes | number[], maxSeg = 6, given?: Shape, gapBins = 0, coinSide: "x" | "y" = "x"): Strategy | null {
   if (!pool) return null;
   const shape = given ?? decode(genes as Genes);
   const plan = planSegments(shape, maxSeg);
   return {
-    pool: pool.address, owner, positions, slippagePct: 1, savedAt: new Date().toISOString(),
-    legs: plan.segments.map((g) => ({ fromOffset: g.fromOffset, toOffset: g.toOffset, xValueShare: g.xValueShare, yValueShare: g.yValueShare, valueShare: g.valueShare })),
+    pool: pool.address, owner, positions, slippagePct: 1, savedAt: new Date().toISOString(), gapBins: gapBins || undefined, coinSide: gapBins ? coinSide : undefined,
+    legs: withCoinGap(plan.segments, gapBins, coinSide).map((g) => ({ fromOffset: g.fromOffset, toOffset: g.toOffset, xValueShare: g.xValueShare, yValueShare: g.yValueShare, valueShare: g.valueShare })),
     halfWidth: shape.halfWidth, trigger: shape.rebalanceTrigger, genes: Array.from(genes as ArrayLike<number>),
   };
 }
@@ -555,8 +557,11 @@ async function checkPositions(quiet = false) {
   }
   // a stored strategy only tracks its own positions; fall back to the live champion's shape
   const st = strategy ?? strategyFromChampion(owner, []);
+  // a coin-side gap moves the middle of the positions off the price they were opened at: measure drift from that price
+  const gapAdj = st?.gapBins ? ((st.gapBins - 1) / 2) * (st.coinSide === "y" ? -1 : 1) : 0;
+  const drift = Math.round(sum.drift + gapAdj);
   const trigBins = st ? Math.max(1, st.trigger * sum.halfWidth) : NaN;
-  const due = st ? Math.abs(sum.drift) > trigBins : false;
+  const due = st ? Math.abs(drift) > trigBins : false;
   const span = Math.max(sum.halfWidth * 2, Math.abs(sum.drift) * 2 + 4, 10);
   const pos = (b: number) => Math.min(100, Math.max(0, 50 + (b / span) * 100));
   info.innerHTML = `
@@ -565,7 +570,7 @@ async function checkPositions(quiet = false) {
       <span>unclaimed fees <b>${fmt(sum.feeX)} ${esc(pool.symX)}</b> + <b>${fmt(sum.feeY)} ${esc(pool.symY)}</b></span></div>
     <div class="drift" title="shaded: your range · line: current price">
       <i style="left:${pos(-sum.halfWidth)}%;width:${pos(sum.halfWidth) - pos(-sum.halfWidth)}%"></i><b style="left:${pos(sum.drift)}%"></b></div>
-    <div class="kv"><span>price is <b>${Math.abs(sum.drift)} bins ${sum.drift >= 0 ? "above" : "below"}</b> the shape's centre</span>
+    <div class="kv"><span>price is <b>${Math.abs(drift)} bins ${drift >= 0 ? "above" : "below"}</b> ${gapAdj ? "where the shape was opened" : "the shape's centre"}</span>
       ${st ? `<span>rebalance trigger <b>${trigBins.toFixed(0)} bins</b></span><span><b class="${due ? "" : "mute"}">${due ? "Rebalance due" : "In shape"}</b></span>` : `<span>No saved shape for these positions. Evolve a champion to rebalance into it.</span>`}
       ${!strategy && st ? `<span class="mute">using the current champion's shape</span>` : ""}</div>`;
   ($("rebbtn") as HTMLButtonElement).disabled = !st || rebalancing;
@@ -797,6 +802,13 @@ async function morphIt() {
   const solIn = Number(($("solin") as HTMLInputElement).value) || 0;
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr)) { toast("Paste a coin's token address (or a Meteora pool address) first.", "err"); return; }
   if (!(solIn > 0)) { toast("Set how much SOL to put in.", "err"); return; }
+  // coin options: extra coin from the wallet (empty = automatic), where the coin side starts, an optional one-time buy
+  const coinRaw = ($("coinin") as HTMLInputElement).value.trim();
+  if (coinRaw !== "" && !(Number(coinRaw) >= 0)) { toast("Set the coin to add as a number, 0 for SOL only, or leave it empty.", "err"); return; }
+  const coinWant: number | null = coinRaw === "" ? null : Number(coinRaw);
+  const gapPct = [0, 5, 10, 20].includes(Number(($("coingap") as HTMLSelectElement).value)) ? Number(($("coingap") as HTMLSelectElement).value) : 0;
+  const buyPct = ($("buyon") as HTMLInputElement).checked ? Math.round(Math.min(50, Math.max(1, Number(($("buypct") as HTMLInputElement).value) || 0))) : 0;
+  const wantCoin = (coinWant ?? 0) > 0 || buyPct > 0;
   if (!wallet) await connect();
   if (!wallet) return;
   morphing = true; ($("morphit") as HTMLButtonElement).disabled = true;
@@ -864,7 +876,13 @@ async function morphIt() {
     if (rd) {
       ($("risk") as HTMLInputElement).value = String(rd.risk); $("riskv").textContent = rd.risk.toFixed(1);
       S.done(`${esc(rd.lines.join(" · ") || "not much data yet")}. Caution set to ${rd.risk.toFixed(1)} of 1.5${rd.risk >= 1 ? ": the search favours shapes that hold up when price runs" : rd.risk <= 0.4 ? ": a busy, steady coin, so tighter shapes are allowed" : ""}.`);
-      if (rd.flags.length && !(await confirmBox(`Heads up: ${rd.flags.map(esc).join("; ")}. Liquidity in this pool holds the coin, so these risks are yours too. Continue anyway?`))) throw new Error("Stopped after reading the coin.");
+      // warning signs stop the one-button deploy unless the user ticked "Deploy anyway" first
+      if (rd.flags.length) {
+        if (!($("forceon") as HTMLInputElement).checked) {
+          throw new Error(`Stopped: ${rd.flags.join("; ")}. Liquidity in this pool holds the coin, so these risks would be yours too. If you still want to go ahead, open Coin options, tick "Deploy anyway" and press Deploy again.`);
+        }
+        S.note(`Warning signs (you ticked Deploy anyway): ${rd.flags.map(esc).join("; ")}`);
+      }
     } else S.done("couldn't read holder data; using the default caution");
 
     // 3) evolve, then deploy whichever shape scored best on the most recent trading
@@ -879,7 +897,8 @@ async function morphIt() {
     const cands: { name: string; fit: number; genes: number[]; shape?: Shape }[] = [
       ...(champ && !champ.shape ? [{ name: "Morph's evolved shape", fit: champ.test.fitness, genes: champ.genes as unknown as number[] }] : []),
       ...meteoraPresets().map((p) => ({ name: presetLabel(p.name), fit: p.s.fitness, genes: p.genes! })),
-      ...solLadders().map((p) => ({ name: presetLabel(p.name), fit: p.s.fitness, genes: [] as number[], shape: p.shape }))];
+      // a SOL-only ladder has no coin side: not a candidate when the user asked to add or buy coin
+      ...(wantCoin ? [] : solLadders().map((p) => ({ name: presetLabel(p.name), fit: p.s.fitness, genes: [] as number[], shape: p.shape })))];
     if (!cands.length) cands.push({ name: "Meteora spot ±34 bins", fit: 0, genes: Array.from(encode(spot(34, 1.0))) });
     const win = cands.reduce((a, b) => (b.fit > a.fit ? b : a));
     S.done(win.name.startsWith("Morph") ? "Morph's evolved shape won" : win.shape ? `a SOL-only Bid-Ask ladder won this time (${esc(win.name.split(", ")[2] ?? "")}): no swap, it only buys below today's price` : `a standard ${esc(win.name.split(" ")[1] ?? "")} shape won this time`);
@@ -889,24 +908,61 @@ async function morphIt() {
     const plan = planSegments(win.shape ?? decode(win.genes as unknown as Genes), 3);
     const bal = await (await fetch(`/api/balance?owner=${owner}&mint=${token}`)).json();
     const solIsY = pool!.mintY === SOL, price = pool!.price; // Y per X
-    const xs = plan.segments.reduce((a, g) => a + g.xValueShare, 0), ys = plan.segments.reduce((a, g) => a + g.yValueShare, 0);
-    let X = 0, Y = 0;
-    if (solIsY) { Y = ys > 0 ? solIn : 0; X = xs > 0 ? Math.min((bal.token || 0) * 0.999, ys > 0 ? (solIn * xs) / ys / price : bal.token || 0) : 0; }
-    else { X = xs > 0 ? solIn : 0; Y = ys > 0 ? Math.min((bal.token || 0) * 0.999, xs > 0 ? (solIn * price * ys) / xs : bal.token || 0) : 0; }
-    const legs = plan.segments.map((g) => ({ fromOffset: g.fromOffset, toOffset: g.toOffset,
-      amountX: xs > 0 && g.toOffset >= 0 ? (X * g.xValueShare) / xs : 0, amountY: ys > 0 && g.fromOffset <= 0 ? (Y * g.yValueShare) / ys : 0 }))
-      .filter((l) => l.amountX > 0 || l.amountY > 0);
-    if (!legs.length) throw new Error("Nothing to deposit: put in some SOL, or hold some of the coin.");
-    const span = plan.halfWidth * 2 + 1, newArrays = created ? Math.ceil(span / 70) + 1 : 0;
-    const rent = legs.length * RENT_POSITION + newArrays * RENT_BINARRAY + FEE_RESERVE;
-    const solNeed = (solIsY ? Y : X) + rent;
-    if (bal.sol < solNeed) throw new Error(`You need about ${solNeed.toFixed(3)} SOL (${solIn} to put in plus ${rent.toFixed(3)} for Meteora's deposits and fees) but this wallet has ${bal.sol.toFixed(3)}.`);
+    const coinSide: "x" | "y" = solIsY ? "x" : "y";
+    const gap = win.shape ? 0 : coinGapBins(gapPct, pool!.binStep / 10_000);
+    const segs = withCoinGap(plan.segments, gap, coinSide);
+    const xs = segs.reduce((a, g) => a + g.xValueShare, 0), ys = segs.reduce((a, g) => a + g.yValueShare, 0);
     const symC = esc(solIsY ? pool!.symX : pool!.symY);
-    const coinAmt = solIsY ? X : Y;
-    const ok = await confirmBox(`Open ${legs.length} Meteora positions in the shape Morph picked, with <b>${fmt(solIsY ? Y : X)} SOL</b>${coinAmt > 0 ? ` and <b>${fmt(coinAmt)} ${symC}</b>` : ` (SOL only: you hold none of the coin, so liquidity goes below the price)`}? Meteora also holds about ${(legs.length * RENT_POSITION).toFixed(2)} SOL as a refundable deposit${newArrays ? `, plus about ${(newArrays * RENT_BINARRAY).toFixed(2)} SOL one-time price storage for the new pool` : ""}. Your wallet will show every transaction.`);
+    const coinHeld = Number(bal.token) || 0;
+    if (coinWant != null && coinWant > coinHeld) throw new Error(`You asked to add ${fmt(coinWant)} ${symC}, but this wallet holds ${fmt(coinHeld)}. Lower it, or leave it empty to use what you hold.`);
+    // the optional one-time buy comes out of the SOL budget; the rest goes in as SOL
+    const swapSol = buyPct > 0 ? Math.floor(solIn * buyPct * 1e7) / 1e9 : 0, solLiq = solIn - swapSol;
+    const coinSideShare = solIsY ? xs : ys, solSideShare = solIsY ? ys : xs;
+    if (wantCoin && !(coinSideShare > 0)) throw new Error("The shape that won has no coin side, so there's nowhere to put coin. Try again without adding or buying coin.");
+    let quote: { inSol: number; outCoin: number; minOutCoin: number; priceImpactPct: number; slippagePct: number } | null = null;
+    if (swapSol > 0) {
+      const qr = await fetch("/api/swap", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, sol: swapSol, quoteOnly: true }) });
+      const qj = await qr.json(); if (!qr.ok) throw new Error(qj.error || "couldn't price the swap");
+      quote = qj.quote;
+    }
+    // coin from the wallet: what the user set, or automatically what the shape's coin side needs (up to what they hold)
+    const need = solSideShare > 0 ? (solIsY ? (solLiq * xs) / ys / price : (solLiq * price * ys) / xs) : coinHeld;
+    const fromWallet = coinWant != null ? coinWant : coinSideShare > 0 ? Math.min(coinHeld * 0.999, need) : 0;
+    const mkLegs = (coinTotal: number) => {
+      const X = solIsY ? (xs > 0 ? coinTotal : 0) : (xs > 0 ? solLiq : 0), Y = solIsY ? (ys > 0 ? solLiq : 0) : (ys > 0 ? coinTotal : 0);
+      return segs.map((g) => ({ fromOffset: g.fromOffset, toOffset: g.toOffset,
+        amountX: xs > 0 && g.toOffset >= 0 ? (X * g.xValueShare) / xs : 0, amountY: ys > 0 && g.fromOffset <= 0 ? (Y * g.yValueShare) / ys : 0 }))
+        .filter((l) => l.amountX > 0 || l.amountY > 0);
+    };
+    let legs = mkLegs(fromWallet + (quote ? quote.minOutCoin : 0));
+    if (!legs.length) throw new Error("Nothing to deposit: put in some SOL, or hold some of the coin.");
+    const span = plan.halfWidth * 2 + 1 + gap, newArrays = created ? Math.ceil(span / 70) + 1 : 0;
+    const rent = (legs.length + 1) * RENT_POSITION + newArrays * RENT_BINARRAY + FEE_RESERVE + (swapSol > 0 ? 0.0025 : 0);
+    const solNeed = solIn + rent;
+    if (bal.sol < solNeed) throw new Error(`You need about ${solNeed.toFixed(3)} SOL (${solIn} to put in plus ${rent.toFixed(3)} for Meteora's deposits and fees) but this wallet has ${bal.sol.toFixed(3)}.`);
+    const coinNow = fromWallet + (quote ? quote.outCoin : 0);
+    const lines = [
+      quote ? `First, swap <b>${fmt(quote.inSol)} SOL</b> for about <b>${fmt(quote.outCoin)} ${symC}</b> on this pool (price impact ${quote.priceImpactPct}%, at least ${fmt(quote.minOutCoin)} with ${quote.slippagePct}% slippage). That's a separate approval.` : "",
+      `Then open ${legs.length} Meteora positions in the shape Morph picked, with <b>${fmt(solLiq)} SOL</b>${coinNow > 0 ? ` and <b>${fmt(coinNow)} ${symC}</b>${quote && fromWallet > 0 ? ` (${fmt(fromWallet)} from your wallet + what the swap buys)` : quote ? " (what the swap buys)" : ""}` : ` (SOL only${coinWant === 0 ? ", as you set" : ": you hold none of the coin"}, so liquidity goes below the price)`}.`,
+      gap > 0 && coinNow > 0 ? `The coin side starts ${gapPct}% ${coinSide === "x" ? "above" : "past"} today's price (${gap} bins out), so your coin only starts selling once the price has risen that much.` : "",
+      `Meteora also holds about ${(legs.length * RENT_POSITION).toFixed(2)} SOL as a refundable deposit${newArrays ? `, plus about ${(newArrays * RENT_BINARRAY).toFixed(2)} SOL one-time price storage for the new pool` : ""}. Your wallet will show every transaction.`,
+    ].filter(Boolean);
+    const ok = await confirmBox(lines.join("<br><br>"));
     if (!ok) throw new Error("Stopped before depositing.");
+    if (quote) {
+      S.note("Swapping first…");
+      const sr = await fetch("/api/swap", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, sol: swapSol }) });
+      const sj = await sr.json(); if (!sr.ok) throw new Error(sj.error || "couldn't build the swap");
+      await signAndSend([solanaWeb3.Transaction.from(b64ToBytes(sj.tx))], () => `Swapped ${fmt(sj.quote.inSol)} SOL for the coin`, (h) => S.note(h));
+      // count only what the swap really bought
+      let after = coinHeld;
+      for (let i = 0; i < 6 && after <= coinHeld; i++) { await sleep(1500); after = Number((await (await fetch(`/api/balance?owner=${owner}&mint=${token}`)).json()).token) || coinHeld; }
+      const bought = Math.max(0, after - coinHeld);
+      if (!(bought > 0)) throw new Error("The swap went through but the coin hasn't shown up in your wallet yet. Press Deploy again in a minute (set the coin to add to what you now hold, and untick the buy).");
+      legs = mkLegs(fromWallet + bought * 0.999);
+    }
     const opened = await openLegs(owner, legs, (h) => S.note(h));
-    const st = strategyFromGenes(owner, opened, win.genes, 3, win.shape); if (st) storeStrategy(st);
+    const st = strategyFromGenes(owner, opened, win.genes, 3, win.shape, gap, coinSide); if (st) storeStrategy(st);
     S.done();
 
     // 5) keep re-morphing as the chart moves
@@ -947,6 +1003,7 @@ function confirmBox(html: string): Promise<boolean> {
   const rk = $("risk") as HTMLInputElement;
   rk.addEventListener("input", () => { $("riskv").textContent = Number(rk.value).toFixed(1); });
   $("budget").addEventListener("input", drawDeploy);
+  $("buyon").addEventListener("change", () => { ($("buypct") as HTMLInputElement).disabled = !($("buyon") as HTMLInputElement).checked; });
   $("wallet").addEventListener("click", connect);
   $("deploybtn").addEventListener("click", deploy);
   $("createbtn").addEventListener("click", createPool);
