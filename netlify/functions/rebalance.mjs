@@ -4,11 +4,16 @@
 //   centerBinId centres the shape on that bin; holdBack (0–0.5) leaves that share in the wallet;
 //   noScale skips the volatility widening (used for a satellite pool that follows the main pool).
 // → every transaction for one rebalance (withdraw → swap → reopen), in send order, for the wallet to sign.
+// pdaPositions: true reopens each segment at a program address (initialize_position_pda): those "open" transactions
+//   need only the wallet, and opened[].pda is true for them (false = a position key signs too, as before).
+// simulate: true (testing only) adds simulation: [{ err, unitsConsumed, logs, signers }] per tx (each run on its own,
+//   unsigned, against today's chain, so an open that needs an earlier withdraw's funds can fail there) and registers nothing.
 import { connection, handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
 import { buildRebalance } from "../lib/rebalance.mjs";
 import { creatorFeeBalance, creatorFeeClaimIxs } from "../lib/creatorfees.mjs";
 import { Transaction } from "@solana/web3.js";
 import { registerCoin } from "../lib/registry.mjs";
+import { simulateAll } from "../lib/pdapos.mjs";
 
 export default handle(async (req) => {
   if (req.method !== "POST") throw new HttpError(405, "POST only");
@@ -58,14 +63,16 @@ export default handle(async (req) => {
   const holdBack = Math.min(0.5, Math.max(0, Number(b.holdBack) || 0));
   // positionKeys: new position addresses made in the browser, one per shape segment (the browser signs with them after the wallet)
   const positionKeys = Array.isArray(b.positionKeys) ? b.positionKeys.slice(0, legs.length).map((k) => pubkey(k, "position key")) : null;
-  try { r = await buildRebalance({ conn, dlmm, owner, legs, only, slippagePct, preTxs, centerBinId, holdBack, positionKeys, allowSwap: b.allowSwap === true, noScale: !!b.noScale, feeKeep: Math.min(1, Math.max(0, Number(b.feeKeep) || 0)),
+  try { r = await buildRebalance({ conn, dlmm, owner, legs, only, slippagePct, preTxs, centerBinId, holdBack, positionKeys, allowSwap: b.allowSwap === true, pdaPositions: b.pdaPositions === true, noScale: !!b.noScale, feeKeep: Math.min(1, Math.max(0, Number(b.feeKeep) || 0)),
     addX: (coinIsX ? addCoin : 0) + (coinIsX ? 0 : solAdd), addY: (coinIsX ? 0 : addCoin) + (coinIsX ? solAdd : 0) }); }
   catch (e) { throw new HttpError(400, e?.message ?? String(e)); }
-  await registerCoin({ pool: dlmm.pubkey.toBase58(), owner: owner.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
+  const simulation = b.simulate === true ? await simulateAll(conn, r.txs) : null;
+  if (!simulation) await registerCoin({ pool: dlmm.pubkey.toBase58(), owner: owner.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
   return {
     txs: r.txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),
     kinds: r.kinds, activeBinId: r.activeBinId, price: r.price, before: r.before, swap: r.swap, opened: r.opened,
     volatility: r.volatility, heldBack: r.heldBack, compounded: r.compounded, keptFees: r.keptFees, added: r.added, creatorFees,
+    ...(simulation ? { simulation } : {}),
   };
 });
 
