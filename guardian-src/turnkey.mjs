@@ -40,7 +40,7 @@ export async function createKeeperWallet({ key, orgId, owner, pool, mintX, mintY
   const c = client(key);
   const ownerHex = hex(bs58.decode(owner));
   const sub = await run(c, "createSubOrganization", "ACTIVITY_TYPE_CREATE_SUB_ORGANIZATION_V7", orgId, {
-    subOrganizationName: `Morph keeper ${owner.slice(0, 4)}…${owner.slice(-4)} ${pool.slice(0, 4)}`,
+    subOrganizationName: `Morph keeper ${owner.slice(0, 4)}-${owner.slice(-4)} ${pool.slice(0, 4)}`,
     rootUsers: [
       { userName: `Owner ${owner}`, apiKeys: [{ apiKeyName: "Owner's Solana wallet", publicKey: ownerHex, curveType: "API_KEY_CURVE_ED25519" }], authenticators: [], oauthProviders: [] },
       { userName: "Morph Guardian", apiKeys: [{ apiKeyName: "Morph Guardian", publicKey: key.publicKey, curveType: "API_KEY_CURVE_P256" }], authenticators: [], oauthProviders: [] },
