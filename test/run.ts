@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { decode, encode, render } from "../src/core/genome.js";
 import { curve, spot, bidAsk, bidAskSol } from "../src/core/presets.js";
 import { simulate, DEFAULT_SIM } from "../src/core/sim.js";
-import { planSegments } from "../src/deploy/plan.js";
+import { planSegments, coinGapBins, withCoinGap } from "../src/deploy/plan.js";
 import { runToEnd } from "../src/core/evolve.js";
 import { synthSet } from "../src/core/market.js";
 import { makeRng } from "../src/core/rng.js";
@@ -91,6 +91,31 @@ t("deposit yardstick: a two-sided shape starts from its own mix, so no swap is c
   const fifty = simulate({ ...bidAsk(20), kernels: [{ mu: 0.8, sigma: 0.2, p: 2, amp: 1 }, ...bidAsk(20).kernels.slice(1, 2).map((k) => ({ ...k, amp: 0 })), bidAsk(20).kernels[2]] }, { logp, vol, label: "flat" }, { ...costly, benchmark: "fifty" });
   assert.ok(Math.abs(asDeposited.finalValue - 1) < 1e-9);
   assert.ok(fifty.finalValue < 1, "against 50/50, a coin-heavy shape pays to swap in");
+});
+
+t("coin gap: the coin side starts that far above the price, the SOL side stays, every piece keeps its value", () => {
+  assert.equal(coinGapBins(0, 0.01), 0);
+  assert.equal(coinGapBins(5, 0.01), 5); // 1.01^5 = 1.051
+  assert.equal(coinGapBins(10, 0.01), 10);
+  assert.equal(coinGapBins(20, 0.0025), 74); // 1.0025^74 ≥ 1.2
+  for (const s of [spot(20), curve(34), bidAsk(50), spot(5)]) {
+    const plan = planSegments(s, 6), total = (a: any[]) => a.reduce((t, l) => t + l.xValueShare + l.yValueShare, 0);
+    assert.deepEqual(withCoinGap(plan.segments, 0), plan.segments);
+    for (const g of [1, 5, 19]) {
+      const out = withCoinGap(plan.segments, g, "x");
+      assert.ok(Math.abs(total(out) - total(plan.segments)) < 1e-9, "value kept");
+      assert.ok(Math.abs(out.reduce((t, l) => t + l.xValueShare, 0) - plan.xValueShare) < 1e-9, "coin value kept");
+      for (const l of out) {
+        assert.ok(l.toOffset - l.fromOffset < 70);
+        if (l.xValueShare > 0) assert.ok(l.fromOffset >= g && l.yValueShare === 0, `coin starts at bin ${g}`);
+        if (l.yValueShare > 0) assert.ok(l.toOffset <= 0 && l.xValueShare === 0, "SOL at or below price");
+      }
+      assert.equal(Math.min(...out.filter((l) => l.xValueShare > 0).map((l) => l.fromOffset)), g);
+      // the coin-is-Y pool is the mirror image
+      const y = withCoinGap(plan.segments.map((l) => ({ ...l, fromOffset: -l.toOffset, toOffset: -l.fromOffset, xValueShare: l.yValueShare, yValueShare: l.xValueShare })).reverse(), g, "y");
+      assert.equal(Math.max(...y.filter((l) => l.yValueShare > 0).map((l) => l.toOffset)), -g);
+    }
+  }
 });
 
 // keeper site engine (keeper-src/engine.mjs): the website's search, run by the keeper
