@@ -10,8 +10,8 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction, ComputeBudgetProgram } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction, createCloseAccountInstruction,
-  createSetAuthorityInstruction, AuthorityType, createApproveInstruction, createSyncNativeInstruction } from "@solana/spl-token";
+import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction, createTransferCheckedInstruction, createCloseAccountInstruction,
+  createSetAuthorityInstruction, AuthorityType, createApproveInstruction, createSyncNativeInstruction, createBurnCheckedInstruction, createTransferCheckedWithFeeInstruction } from "@solana/spl-token";
 import BN from "bn.js";
 import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
 import { condition, addresses, P, SOL_MINT } from "./policy.mjs";
@@ -20,11 +20,16 @@ import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile } from "./turnkey
 const POOL = "9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG"; // MORPH/SOL
 const OTHER_POOL = "DJD7PcRvHXgftTFwgWV2mihbAMLsPrgKPNSVnPxKJ8vR"; // MORPH/SOL 2% (another pool)
 const MORPH = "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe";
+// a Token-2022 coin (pump.fun style: metadata extensions only) and its SOL pool, for the Token-2022 cases
+const T22_POOL = "GQg6ZewkZqdqEa5Yw2qFUP7vcfnixQsRh6EE9DPdUZD6";
+const T22_COIN = "6E8hG4V3aHjgTXLR2qrXkQFri5KFZXfoxCrgjmx2pump";
 
 /** A fingerprint of the policy's rules (same inputs → same text): the self-test result is only valid for these rules. */
 export function policyVersion() {
   const k = "11111111111111111111111111111112";
-  return createHash("sha256").update(condition(addresses({ keeper: "So11111111111111111111111111111111111111112", owner: k, pool: POOL, mintX: MORPH, mintY: SOL_MINT }))).digest("hex").slice(0, 16);
+  const kp = "So11111111111111111111111111111111111111112";
+  return createHash("sha256").update(condition(addresses({ keeper: kp, owner: k, pool: POOL, mintX: MORPH, mintY: SOL_MINT })))
+    .update(condition(addresses({ keeper: kp, owner: k, pool: T22_POOL, mintX: T22_COIN, mintY: SOL_MINT, coinProgram: P.TOKEN22 }))).digest("hex").slice(0, 16);
 }
 export const selftestFile = (dir) => join(dir, "turnkey-selftest.json");
 
@@ -84,7 +89,7 @@ export async function selftest({ dir, cfg, say = console.log }) {
       dlmmIx("claim_fee2", { minBinId: -5, maxBinId: 5, remainingAccountsInfo: { slices: [] } }, tokens()),
       dlmmIx("close_position2", {}, { position: pos.publicKey, sender: K, rent_receiver: K }), createCloseAccountInstruction(wsol, K, K))],
     ["send everything home to the owner", true, tx(createCloseAccountInstruction(wsol, K, K), createAssociatedTokenAccountIdempotentInstruction(K, oCoin, O, coin),
-      createTransferInstruction(kCoin, oCoin, K, 5n), createCloseAccountInstruction(kCoin, K, K), SystemProgram.transfer({ fromPubkey: K, toPubkey: O, lamports: 1000 }))],
+      createTransferCheckedInstruction(kCoin, coin, oCoin, K, 5n, 6), createCloseAccountInstruction(kCoin, K, K), SystemProgram.transfer({ fromPubkey: K, toPubkey: O, lamports: 1000 }))],
     // must be refused
     ["SOL to someone else", false, tx(SystemProgram.transfer({ fromPubkey: K, toPubkey: X, lamports: 1000 }))],
     ["coin to someone else", false, tx(createAssociatedTokenAccountIdempotentInstruction(K, xCoin, X, coin), createTransferInstruction(kCoin, xCoin, K, 5n))],
@@ -107,7 +112,7 @@ export async function selftest({ dir, cfg, say = console.log }) {
     ["a real open with a theft tacked on", false, tx(...open(), SystemProgram.transfer({ fromPubkey: K, toPubkey: X, lamports: 1000 }))],
   ];
   const results = [];
-  for (const [name, want, t] of cases) {
+  const run = async (w, cases) => { for (const [name, want, t] of cases) {
     for (const ix of t.instructions) void ix;
     if (t.instructions.some((i) => i.keys.some((k) => k.isSigner && k.pubkey.equals(pos.publicKey)))) t.partialSign(pos);
     if (t.instructions.some((i) => i.keys.some((k) => k.isSigner && k.pubkey.equals(pos2.publicKey)))) t.partialSign(pos2);
@@ -117,9 +122,48 @@ export async function selftest({ dir, cfg, say = console.log }) {
     const ok = got === want;
     results.push({ name, want: want ? "signed" : "refused", got: got ? "signed" : "refused", ok, err: ok ? "" : err });
     say(`${ok ? "PASS" : "FAIL"}  ${want ? "allow " : "refuse"}  ${name}${ok ? "" : `  (${got ? "it was SIGNED" : `refused: ${err}`})`}`);
-  }
+  } };
+  await run(w, cases);
+
+  // Token-2022 coin: a second throwaway wallet whose coin lives under the Token-2022 program
+  say(`self-test: a second throwaway keeper wallet for a Token-2022 coin (pool ${T22_POOL.slice(0, 4)}…)`);
+  const T22 = new PublicKey(P.TOKEN22), tcoin = new PublicKey(T22_COIN);
+  const w2 = await createKeeperWallet({ key, orgId: cfg.turnkeyOrgId, owner, pool: T22_POOL, mintX: T22_COIN, mintY: SOL_MINT, coinProgram: P.TOKEN22 });
+  const a2 = addresses({ keeper: w2.keeper, owner, pool: T22_POOL, mintX: T22_COIN, mintY: SOL_MINT, coinProgram: P.TOKEN22 });
+  const K2 = new PublicKey(w2.keeper), wsol2 = new PublicKey(a2.keeperWsol), kc2 = new PublicKey(a2.keeperX), oc2 = new PublicKey(a2.ownerCoin);
+  const xc2 = getAssociatedTokenAddressSync(tcoin, X, true, T22);
+  const tx2 = (...ixs) => { const t = new Transaction(); t.add(...ixs); t.recentBlockhash = bh; t.feePayer = K2; return t; };
+  const tokens2 = (u) => ({ position: pos.publicKey, lb_pair: new PublicKey(T22_POOL), user_token_x: u?.x ?? kc2, user_token_y: u?.y ?? wsol2, sender: K2,
+    token_x_mint: tcoin, token_y_mint: new PublicKey(SOL_MINT), token_x_program: T22, token_y_program: new PublicKey(P.TOKEN) });
+  const pos3 = Keypair.generate();
+  const liq2 = { liquidityParameter: { amountX: new BN(1000), amountY: new BN(1000), activeId: 0, maxActiveBinSlippage: 3, strategyParameters: strat }, remainingAccountsInfo: { slices: [] } };
+  const open2 = () => [
+    ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 100_000 }),
+    dlmmIx("initialize_position", { lowerBinId: -5, width: 11 }, { payer: K2, position: pos3.publicKey, lb_pair: new PublicKey(T22_POOL), owner: K2 }),
+    createAssociatedTokenAccountIdempotentInstruction(K2, kc2, K2, tcoin, T22),
+    createAssociatedTokenAccountIdempotentInstruction(K2, wsol2, K2, new PublicKey(SOL_MINT)),
+    SystemProgram.transfer({ fromPubkey: K2, toPubkey: wsol2, lamports: 1000 }), createSyncNativeInstruction(wsol2),
+    dlmmIx("add_liquidity_by_strategy2", liq2, { ...tokens2(), position: pos3.publicKey }),
+    createCloseAccountInstruction(wsol2, K2, K2),
+  ];
+  const signPos3 = (t) => { t.partialSign(pos3); return t; };
+  await run(w2, [
+    ["Token-2022: open a position (as Morph's deploy builds it)", true, signPos3(tx2(...open2()))],
+    ["Token-2022: withdraw and claim fees into the keeper's own accounts", true, tx2(createAssociatedTokenAccountIdempotentInstruction(K2, kc2, K2, tcoin, T22),
+      dlmmIx("remove_liquidity_by_range2", { fromBinId: -5, toBinId: 5, bpsToRemove: 10000, remainingAccountsInfo: { slices: [] } }, tokens2()),
+      dlmmIx("claim_fee2", { minBinId: -5, maxBinId: 5, remainingAccountsInfo: { slices: [] } }, tokens2()))],
+    ["Token-2022: send everything home to the owner", true, tx2(createCloseAccountInstruction(wsol2, K2, K2), createAssociatedTokenAccountIdempotentInstruction(K2, oc2, O, tcoin, T22),
+      createTransferCheckedInstruction(kc2, tcoin, oc2, K2, 5n, 6, [], T22), createCloseAccountInstruction(kc2, K2, K2, [], T22), SystemProgram.transfer({ fromPubkey: K2, toPubkey: O, lamports: 1000 }))],
+    ["Token-2022: coin to someone else", false, tx2(createAssociatedTokenAccountIdempotentInstruction(K2, xc2, X, tcoin, T22), createTransferCheckedInstruction(kc2, tcoin, xc2, K2, 5n, 6, [], T22))],
+    ["Token-2022: close the coin account into someone else's wallet", false, tx2(createCloseAccountInstruction(kc2, X, K2, [], T22))],
+    ["Token-2022: let someone else spend the coin (Approve)", false, tx2(createApproveInstruction(kc2, X, K2, 5n, [], T22))],
+    ["Token-2022: hand the coin account to someone else (SetAuthority)", false, tx2(createSetAuthorityInstruction(kc2, K2, AuthorityType.AccountOwner, X, [], T22))],
+    ["Token-2022: burn the coin", false, tx2(createBurnCheckedInstruction(kc2, tcoin, K2, 5n, 6, [], T22))],
+    ["Token-2022: transfer-with-fee to someone else", false, tx2(createAssociatedTokenAccountIdempotentInstruction(K2, xc2, X, tcoin, T22), createTransferCheckedWithFeeInstruction(kc2, tcoin, xc2, K2, 5n, 6, 0n, [], T22))],
+    ["Token-2022: withdraw into someone else's accounts", false, tx2(dlmmIx("remove_liquidity_by_range2", { fromBinId: -5, toBinId: 5, bpsToRemove: 10000, remainingAccountsInfo: { slices: [] } }, tokens2({ x: xc2, y: getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), X, true) })))],
+  ]);
   const pass = results.every((r) => r.ok);
-  const out = { pass, at: Date.now(), policyVersion: policyVersion(), testWallet: w.keeper, testSubOrg: w.subOrgId, results };
+  const out = { pass, at: Date.now(), policyVersion: policyVersion(), testWallet: w.keeper, testSubOrg: w.subOrgId, testSubOrg2022: w2.subOrgId, results };
   writeFileSync(selftestFile(dir), JSON.stringify(out, null, 2), { mode: 0o600 });
   say(pass ? `self-test passed: ${results.length} of ${results.length}. Hosted keepers can start.` : `self-test FAILED: hosted keepers stay off. ${results.filter((r) => !r.ok).length} case(s) wrong.`);
   return out;

@@ -21,6 +21,7 @@ export const P = {
   DLMM: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
   SYSTEM: "11111111111111111111111111111111",
   TOKEN: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TOKEN22: "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
   ATA: "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
   BUDGET: "ComputeBudget111111111111111111111111111111",
 };
@@ -46,14 +47,17 @@ const q = (s) => `'${String(s).replace(/[^1-9A-HJ-NP-Za-km-z]/g, "")}'`; // base
 const list = (a) => `[${a.map(q).join(", ")}]`;
 const names = (a) => `[${a.map((n) => `'${n.replace(/[^a-z0-9_]/g, "")}'`).join(", ")}]`;
 
-/** Every address the policy names, worked out from the four inputs. */
-export function addresses({ keeper, owner, pool, mintX, mintY }) {
+/** Every address the policy names, worked out from the inputs. coinProgram: the coin's token program (classic or Token-2022). */
+export function addresses({ keeper, owner, pool, mintX, mintY, coinProgram = P.TOKEN }) {
   for (const [k, v] of Object.entries({ keeper, owner, pool, mintX, mintY })) new PublicKey(v); // throws on a bad address
   if (keeper === owner) throw new Error("the keeper wallet must be a separate wallet from the owner's");
-  const ata = (mint, who) => getAssociatedTokenAddressSync(new PublicKey(mint), new PublicKey(who), true).toBase58();
+  if (coinProgram !== P.TOKEN && coinProgram !== P.TOKEN22) throw new Error("unknown token program for the coin");
   const coin = mintX === SOL_MINT ? mintY : mintX;
+  // wrapped SOL is always a classic token; the coin's accounts belong to the coin's own token program
+  const progOf = (mint) => new PublicKey(mint === SOL_MINT ? P.TOKEN : coinProgram);
+  const ata = (mint, who) => getAssociatedTokenAddressSync(new PublicKey(mint), new PublicKey(who), true, progOf(mint)).toBase58();
   return {
-    keeper, owner, pool, mintX, mintY, coin,
+    keeper, owner, pool, mintX, mintY, coin, coinProgram,
     keeperX: ata(mintX, keeper), keeperY: ata(mintY, keeper),
     keeperWsol: ata(SOL_MINT, keeper),
     ownerCoin: ata(coin, owner),
@@ -67,12 +71,13 @@ export function condition(a) {
   const dl = `${ix}.filter(i, i.${prog} == ${q(P.DLMM)})`;
   const nm = (v) => `${v}.${parsed}.instruction_name`;
   const na = (v, n) => `${v}.${parsed}.named_accounts['${n}']`;
+  const toks = list([...new Set([P.TOKEN, a.coinProgram])]); // token programs: classic, plus Token-2022 for such a coin
   const parts = [
     `activity.kind == 'SIGN_TRANSACTION'`,
     `wallet_account.address == ${q(a.keeper)}`,
     `solana.tx.address_table_lookups.count() == 0`,
     // only these programs, anywhere in the transaction
-    `solana.tx.program_keys.all(p, p in ${list([P.DLMM, P.SYSTEM, P.TOKEN, P.ATA, P.BUDGET])})`,
+    `solana.tx.program_keys.all(p, p in ${list([...new Set([P.DLMM, P.SYSTEM, P.TOKEN, a.coinProgram, P.ATA, P.BUDGET])])})`,
     // SOL: only into the keeper's own wrapped-SOL account, or out to the owner
     `solana.tx.transfers.all(t, t.from == ${q(a.keeper)} && (t.to == ${q(a.keeperWsol)} || t.to == ${q(a.owner)}))`,
     // every System Program instruction is one of those transfers (no assign, allocate, create account...)
@@ -80,8 +85,8 @@ export function condition(a) {
     // the coin: only out to the owner's own token account
     `solana.tx.spl_transfers.all(s, s.owner == ${q(a.keeper)} && s.to == ${q(a.ownerCoin)})`,
     // token accounts: sync wrapped SOL ('11'), close into the keeper ('09'); anything else must be one of the transfers above
-    `${ix}.filter(i, i.${prog} == ${q(P.TOKEN)} && i.${data} == '09').all(i, i.${accts}[1].${key} == ${q(a.keeper)})`,
-    `${ix}.filter(i, i.${prog} == ${q(P.TOKEN)} && i.${data} != '11' && i.${data} != '09').count() == solana.tx.spl_transfers.count()`,
+    `${ix}.filter(i, i.${prog} in ${toks} && i.${data} == '09').all(i, i.${accts}[1].${key} == ${q(a.keeper)})`,
+    `${ix}.filter(i, i.${prog} in ${toks} && i.${data} != '11' && i.${data} != '09').count() == solana.tx.spl_transfers.count()`,
     // new token accounts only for the keeper or the owner
     `${ix}.filter(i, i.${prog} == ${q(P.ATA)}).all(i, (i.${data} == '' || i.${data} == '00' || i.${data} == '01') && i.${accts}[2].${key} in ${list([a.keeper, a.owner])})`,
     // compute budget: only the listed limits and priority fees, at most one of each

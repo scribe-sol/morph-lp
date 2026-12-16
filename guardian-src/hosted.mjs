@@ -1,13 +1,14 @@
 // Hosted keepers on Morph Guardian: make each user's Turnkey keeper wallet, run a keeper for it, and send everything
 // back to the owner when they ask. The keeper is the same program people download (keeper-src/), started here with
 // "hosted" settings, so it signs through Turnkey and Turnkey's policy (guardian-src/policy.mjs) has the last word.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, appendFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
 import { PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction, createCloseAccountInstruction } from "@solana/spl-token";
+import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, createCloseAccountInstruction, getMint } from "@solana/spl-token";
+import { coinRefusal, TOKEN } from "../netlify/lib/token22.mjs";
 import { hostedMessage, guardianMessage, SIGN_WINDOW_MS } from "../netlify/lib/hosted.mjs";
 import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile } from "./turnkey.mjs";
 import { SOL_MINT, P } from "./policy.mjs";
@@ -16,6 +17,8 @@ import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
 const { createProgram, decodeAccount } = dlmmPkg;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// every call to the site gets a time limit, so one hung request can't stall every hosted keeper
+const fetch = (url, init = {}) => globalThis.fetch(url, { signal: AbortSignal.timeout(20_000), ...init });
 const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig), new TextEncoder().encode(msg), bs58.decode(pub)); } catch { return false; } };
 
 // Hosted keepers run only once the Turnkey self-test (guardian-src/selftest.mjs) has passed for the current policy.
@@ -60,20 +63,25 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     // pools with farming rewards need an instruction the keeper policy doesn't allow, so they're refused up front
     if ((lb.rewardInfos || []).some((r) => r?.mint && !r.mint.equals(PublicKey.default))) throw new Error("pools with farming rewards aren't supported for hosted keepers yet");
     const m = await conn.getAccountInfo(new PublicKey(coin));
-    if (!m || m.owner.toBase58() !== P.TOKEN) throw new Error("Token-2022 coins aren't supported for hosted keepers yet");
-    return { mintX, mintY, coin };
+    if (!m) throw new Error("couldn't read the coin");
+    const coinProgram = m.owner.toBase58();
+    const mint = await getMint(conn, new PublicKey(coin), "confirmed", m.owner);
+    const why = coinRefusal(coinProgram, mint.tlvData);
+    if (why) throw new Error(why);
+    return { mintX, mintY, coin, coinProgram, decimals: mint.decimals };
   }
 
   async function create(k) {
     const at = signedBy(k, "enroll");
-    if (!at) return;
+    // a request too old to trust (Guardian was down or busy): say so, so the owner can simply sign again
+    if (!at) { if (k.signed?.action === "enroll") await report({ owner: k.owner, pool: k.pool, status: "failed", note: "Your request expired before Morph Guardian got to it. Sign again to make your keeper wallet." }); return; }
     try {
-      const { mintX, mintY, coin } = await readPoolMints(k.pool);
+      const { mintX, mintY, coin, coinProgram, decimals } = await readPoolMints(k.pool);
       say(`hosted: making a Turnkey keeper wallet for ${k.owner.slice(0, 4)}… in ${k.pool.slice(0, 4)}…`);
       appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "create", owner: k.owner, pool: k.pool, at: Date.now() }) + "\n", { mode: 0o600 });
-      const w = await createKeeperWallet({ key: tk, orgId: cfg.turnkeyOrgId, owner: k.owner, pool: k.pool, mintX, mintY,
+      const w = await createKeeperWallet({ key: tk, orgId: cfg.turnkeyOrgId, owner: k.owner, pool: k.pool, mintX, mintY, coinProgram,
         onSubOrg: (subOrgId, keeper) => appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "sub-org", owner: k.owner, pool: k.pool, subOrgId, keeper, at: Date.now() }) + "\n") });
-      saveRec({ owner: k.owner, pool: k.pool, mintX, mintY, coin, ...w, createdAt: Date.now(), stopped: false, handled: at });
+      saveRec({ owner: k.owner, pool: k.pool, mintX, mintY, coin, coinProgram, decimals, ...w, createdAt: Date.now(), stopped: false, handled: at });
       await report({ owner: k.owner, pool: k.pool, status: "ready", keeper: w.keeper, subOrgId: w.subOrgId, note: "Send SOL (and the coin, if you like) to your keeper wallet to start." });
     } catch (e) {
       // a half-made wallet is kept on record (never remade or reused automatically) so it can be checked by hand
@@ -152,14 +160,19 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       if ((await positionsOf(rec)).length) throw new Error("some liquidity is still in the pool");
     }
     const coin = new PublicKey(rec.coin), wsol = getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), keeper, true);
-    const kCoin = getAssociatedTokenAddressSync(coin, keeper, true), oCoin = getAssociatedTokenAddressSync(coin, owner, true);
+    // the coin's own token program (records made before Token-2022 support are classic coins)
+    const prog = new PublicKey(rec.coinProgram || TOKEN);
+    const kCoin = getAssociatedTokenAddressSync(coin, keeper, true, prog), oCoin = getAssociatedTokenAddressSync(coin, owner, true, prog);
     const tx = new Transaction();
     if (await conn.getAccountInfo(wsol)) tx.add(createCloseAccountInstruction(wsol, keeper, keeper));
     const cb = await conn.getTokenAccountBalance(kCoin).catch(() => null);
     if (cb) {
       const amt = BigInt(cb.value.amount);
-      if (amt > 0n) { tx.add(createAssociatedTokenAccountIdempotentInstruction(keeper, oCoin, owner, coin)); tx.add(createTransferInstruction(kCoin, oCoin, keeper, amt)); }
-      tx.add(createCloseAccountInstruction(kCoin, keeper, keeper));
+      if (amt > 0n) {
+        tx.add(createAssociatedTokenAccountIdempotentInstruction(keeper, oCoin, owner, coin, prog));
+        tx.add(createTransferCheckedInstruction(kCoin, coin, oCoin, keeper, amt, cb.value.decimals, [], prog));
+      }
+      tx.add(createCloseAccountInstruction(kCoin, keeper, keeper, [], prog));
     }
     if (tx.instructions.length) say(`hosted: tokens home ${await sendSigned(rec, tx)}`);
     const bal = await conn.getBalance(keeper, "confirmed");
@@ -184,6 +197,12 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           continue;
         }
         const wAt = signedBy(k, "withdraw"), rAt = signedBy(k, "resume");
+        // a withdraw that was asked for but is too old to act on: never start the keeper again because of it
+        if (k.status === "withdrawing" && !wAt) {
+          rec = { ...rec, stopped: true }; saveRec(rec); await stopKid(rec.keeper);
+          await report({ owner: rec.owner, pool: rec.pool, status: "failed", keeper: rec.keeper, note: "Your withdraw request expired before it finished. The keeper is stopped. Ask again to withdraw." });
+          continue;
+        }
         if (wAt && wAt > (rec.handled || 0) && !(rec.wFailAt === wAt && rec.wTries >= 3)) {
           // stop the keeper first and keep it stopped; the request counts as handled only once everything is home
           rec = { ...rec, stopped: true }; saveRec(rec);
@@ -191,6 +210,8 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           try {
             await withdrawAll(rec);
             rec = { ...rec, handled: wAt, wFailAt: 0, wTries: 0 }; saveRec(rec);
+            // a fresh start next time: the keeper's memory of the old positions and SOL would size the next deploy wrong
+            try { rmSync(join(HDIR, rec.keeper, "state.json"), { force: true }); } catch {}
             await report({ owner: rec.owner, pool: rec.pool, status: "withdrawn", keeper: rec.keeper, note: "Everything was sent back to your wallet." });
           } catch (e) {
             const tries = rec.wFailAt === wAt ? (rec.wTries || 0) + 1 : 1;
@@ -202,7 +223,10 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           continue;
         }
         if (rAt && rAt > (rec.handled || 0)) { rec = { ...rec, stopped: false, handled: rAt }; saveRec(rec); }
-        if (!rec.stopped && !kids.has(rec.keeper)) { startKid(rec); if (k.status !== "running") await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: "" }); }
+        if (!rec.stopped && !kids.has(rec.keeper) && k.status !== "withdrawing") {
+          startKid(rec);
+          if (k.status !== "running") await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: "Running. If you haven't yet, send SOL (and the coin, if you like) to your keeper wallet." });
+        }
       } catch (e) { say(`hosted: ${k.owner?.slice(0, 4)}…: ${e.message}`); }
     }
   }
