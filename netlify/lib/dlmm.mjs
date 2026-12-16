@@ -98,7 +98,23 @@ export function capCompute(tx, max) {
   if (!ix) tx.instructions.unshift(__CB.setComputeUnitLimit({ units: max }));
   return tx;
 }
-export function withPriority(tx, microLamports = 1_500_000) {
+// The only compute-budget values Morph transactions use. Hosted keepers' Turnkey policy allows exactly these, so a
+// transaction with any other limit or priority fee is refused there. snapCompute() brings a transaction onto them.
+export const CU_LIMITS = [200_000, 300_000, 400_000, 450_000, 600_000, 800_000, 1_000_000, 1_400_000];
+export const CU_PRICES = [5_000, 10_000, 25_000, 50_000, 100_000, 200_000, 500_000, 1_000_000];
+export const snapLimitUp = (u) => CU_LIMITS.find((v) => v >= u) ?? CU_LIMITS[CU_LIMITS.length - 1];
+export const snapPriceDown = (p) => [...CU_PRICES].reverse().find((v) => v <= p) ?? CU_PRICES[0];
+/** Round a transaction's compute-unit limit up, and its priority fee down, to the listed values. Run before signing. */
+export function snapCompute(tx) {
+  const cb = __CB.programId.toBase58();
+  for (const ix of tx.instructions) {
+    if (ix.programId.toBase58() !== cb) continue;
+    if (ix.data[0] === 2 && ix.data.length >= 5) ix.data.writeUInt32LE(snapLimitUp(ix.data.readUInt32LE(1)), 1);
+    else if (ix.data[0] === 3 && ix.data.length >= 9) ix.data.writeBigUInt64LE(BigInt(snapPriceDown(Number(ix.data.readBigUInt64LE(1)))), 1);
+  }
+  return tx;
+}
+export function withPriority(tx, microLamports = 1_000_000) {
   const cb = __CB.programId.toBase58();
   const hasPrice = tx.instructions.some((ix) => ix.programId.toBase58() === cb && ix.data[0] === 3);
   if (!hasPrice) tx.instructions.unshift(__CB.setComputeUnitPrice({ microLamports }));
