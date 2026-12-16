@@ -85,6 +85,48 @@ async function sendOne(tx: any) {
   return r.sig as string;
 }
 
+// ---------- Signing ----------
+// A transaction that needs only the connected wallet's signature goes through the wallet's own signAndSendTransaction,
+// one at a time: the wallet runs its own checks and broadcasts it itself (what Phantom asks for). A transaction that
+// needs, or already carries, any other signature keeps the old path: the wallet signs, /api/send broadcasts.
+const SIG58 = /^[1-9A-HJ-NP-Za-km-z]{60,100}$/;
+const isRejection = (e: any) => e?.code === 4001 || /reject|denied|cancel/i.test(String(e?.message ?? e));
+function walletOnly(tx: any, owner: string) {
+  let keys: string[], sigs: (Uint8Array | null)[];
+  if (tx instanceof solanaWeb3.VersionedTransaction) {
+    const m = tx.message;
+    keys = m.staticAccountKeys.slice(0, m.header.numRequiredSignatures).map((k: any) => k.toBase58());
+    sigs = tx.signatures;
+  } else {
+    keys = tx.signatures.map((s: any) => s.publicKey.toBase58());
+    sigs = tx.signatures.map((s: any) => s.signature);
+  }
+  return keys.length === 1 && keys[0] === owner && !sigs.some((s) => s && s.some((b) => b !== 0));
+}
+const walletSends = (tx: any) => !!wallet && typeof wallet.provider?.signAndSendTransaction === "function" && walletOnly(tx, wallet.address);
+
+// Polls /api/status until the transaction confirms. Throws if it failed on chain, or hasn't confirmed in time.
+async function waitConfirmed(sig: string, ms = 60000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const r = await fetch(`/api/status?sig=${encodeURIComponent(sig)}`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    if (r?.state === "confirmed") return sig;
+    if (r?.state === "failed") throw new Error(`the transaction failed on chain (${typeof r.err === "string" ? r.err : JSON.stringify(r.err)})`);
+    await new Promise((ok) => setTimeout(ok, 1500));
+  }
+  throw Object.assign(new Error(`it was sent but hasn't confirmed after ${Math.round(ms / 1000)} s. Look it up on Solscan before trying again: ${sig}`), { pending: true });
+}
+
+// The wallet signs and broadcasts one transaction; resolves with its signature once it's confirmed.
+async function walletSend(tx: any, confirming?: () => void) {
+  const r = await wallet!.provider.signAndSendTransaction(tx);
+  const raw = typeof r === "string" ? r : r?.signature;
+  const sig = typeof raw === "string" ? raw : raw instanceof Uint8Array ? bs58.encode(raw) : "";
+  if (!SIG58.test(sig)) throw new Error("the wallet didn't return a transaction signature");
+  confirming?.();
+  return waitConfirmed(sig);
+}
+
 // ---------- Guardian ----------
 // A hosted guardian that can pull a position's liquidity back to its owner's wallet when the coin dumps fast.
 // Meteora only lets it withdraw into the owner's own accounts, so it can't take anything.
@@ -150,9 +192,22 @@ function renderGuard(list: string[], wsol: number) {
   });
 }
 
-async function signAndSend(txB64: string[]) {
+async function signAndSend(txB64: string[], step?: (s: string) => void) {
   const txs = txB64.map((b) => solanaWeb3.Transaction.from(b64ToBytes(b)));
   const w = wallet!.provider;
+  if (txs.every(walletSends)) {
+    const sigs: string[] = [];
+    for (const t of txs) {
+      step?.(txs.length > 1 ? `Approve ${sigs.length + 1} of ${txs.length} in wallet…` : "Approve in wallet…");
+      try { sigs.push(await walletSend(t, () => step?.("Confirming…"))); }
+      catch (e: any) {
+        if (!sigs.length) throw e;
+        const m = String(e?.message ?? e);
+        throw new Error(isRejection(e) ? `you stopped after ${sigs.length} of ${txs.length} transactions went through. Refresh to see where things stand` : `${m} (${sigs.length} of ${txs.length} had already gone through)`);
+      }
+    }
+    return sigs;
+  }
   const signed = w.signAllTransactions && txs.length > 1 ? await w.signAllTransactions(txs) : await (async () => { const o = []; for (const t of txs) o.push(await w.signTransaction(t)); return o; })();
   const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: signed.map((t: any) => bytesToB64(t.serialize())) }) });
   const j = await s.json(); const res: any[] = j.results || [];
@@ -206,13 +261,13 @@ async function guardAct(kind: string, btn: HTMLButtonElement) {
       btn.textContent = "Building…";
       const r = await fetch("/api/guardian", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "op", owner: wallet.address, positions: list, on: kind === "on" }) });
       const j = await r.json(); if (!r.ok) throw new Error(j.error || "couldn't build the transaction");
-      if (j.txs.length) { btn.textContent = "Approve in wallet…"; await signAndSend(j.txs); }
+      if (j.txs.length) { btn.textContent = "Approve in wallet…"; await signAndSend(j.txs, (s) => (btn.textContent = s)); }
       toast(kind === "on" ? "Guardian is on. It starts watching within a minute." : "Guardian is off for these positions.");
     } else if (kind === "unwrap") {
       btn.textContent = "Building…";
       const r = await fetch("/api/guardian", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "unwrap", owner: wallet.address }) });
       const j = await r.json(); if (!r.ok) throw new Error(j.error || "couldn't build the transaction");
-      btn.textContent = "Approve in wallet…"; await signAndSend(j.txs);
+      btn.textContent = "Approve in wallet…"; await signAndSend(j.txs, (s) => (btn.textContent = s));
       toast(`Unwrapped ${fmt(j.sol)} SOL.`);
     }
     setTimeout(loadGuardian, 2500);

@@ -32,15 +32,15 @@
 </nav></header>
 <main class="wrap doc">
   <nav aria-label="Docs sections">
-    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
+    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#hosted">Run it here</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
   </nav>
   <article>
     <h2 id="start">Quick start</h2>
-    <p>Morph gives a coin a Meteora DLMM pool with liquidity shaped from the coin's own trading, then keeps that liquidity on the price as the chart moves. You sign everything in your own wallet. Morph never holds your funds or your keys.</p>
+    <p>Morph gives a coin a Meteora DLMM pool with liquidity shaped from the coin's own trading, then keeps that liquidity on the price as the chart moves. You sign everything in your own wallet. Morph never holds your funds or your keys, except with <a href="#hosted">Run it here</a>, where Morph's server signs keeper moves for a Turnkey wallet that your Phantom owns, within a policy that only sends funds back to you.</p>
     <ol>
       <li><b>Launch a coin</b> (optional) at <a href="/launch">/launch</a>. Already have one? Skip this.</li>
       <li><b>Add liquidity</b> at <a href="/app">/app</a>: connect your wallet, paste the coin's address, pick how much SOL, press Deploy.</li>
-      <li><b>Run it 24/7</b> at <a href="/keeper">/keeper</a>: paste the coin, choose your settings, download the keeper and start it on your own computer.</li>
+      <li><b>Run it 24/7</b> at <a href="/keeper">/keeper</a>: paste the coin, choose your settings, download the keeper and start it on your own computer. Or run it from the site at <a href="/run">/run</a>, with nothing to download (<a href="#hosted">Run it here</a>).</li>
     </ol>
     <p>Then watch it at <code>morphliquidity.fun/live?coin=&lt;your coin&gt;</code>, your coin's own dashboard.</p>
 
@@ -68,7 +68,7 @@
     <p>Not the coin's dev? Any wallet can add Morph liquidity to a coin's pool here. See <a href="#lp">Anyone can LP</a>.</p>
 
     <h2 id="keeper">3. Run it 24/7 (the keeper)</h2>
-    <p>A website can't sign for you while you're away. The keeper is a small program that runs on your own computer and does the re-morphs for you.</p>
+    <p>A website can't sign for your own wallet while you're away. The keeper is a small program that runs on your own computer and does the re-morphs for you. Rather not run anything? See <a href="#hosted">Run it here</a>.</p>
     <ol>
       <li>Open <a href="/keeper">/keeper</a>, paste your coin's address and press <b>Find my pool</b>. Morph finds the coin's dev wallet (the wallet that signed the launch) and its main Morph pool.</li>
       <li>Choose your <a href="#settings">keeper settings</a> and press <b>Download my keeper</b>. You get a folder with the keeper program, your settings, an empty <code>dev-key.txt</code>, start files for Windows and Mac/Linux, and a README.</li>
@@ -77,6 +77,24 @@
     </ol>
     <p>Leave the window open and the computer awake. Every minute it checks your pool. When the price has drifted far enough toward the edge of your shape, it re-morphs. Every hour the Swarm evolves the shape. Everything is written to <code>keeper-log.txt</code>. To stop, close the window. To change settings later, download a new folder and keep your key file.</p>
     <p>If your coin was launched with pump.fun's creator-fee sharing on, Morph still finds the real dev wallet from the launch transaction. Fee-shared creator fees go to the fee-sharing account, so the keeper can't claim them.</p>
+
+    <h2 id="hosted">Run it here (no download)</h2>
+    <p>Don't want to leave a computer on? At <a href="/run">/run</a> the keeper runs on Morph's server instead, from a keeper wallet made for you at Turnkey, a key-management service.</p>
+    <ol>
+      <li>Open <a href="/run">/run</a>, connect Phantom, paste your coin's address and press <b>Find my pool</b>. It finds the coin's biggest Meteora coin/SOL pool.</li>
+      <li>Press <b>Start</b>. Your wallet signs a message, which costs nothing and moves nothing (the wallet needs at least 0.05 SOL in it). Morph Guardian then makes your keeper wallet, in about a minute.</li>
+      <li>Send SOL to the keeper wallet with <b>Send SOL</b>, 0.6 SOL or more to start. It goes into the pool within a few minutes.</li>
+    </ol>
+    <p>The keeper then runs on Morph's server 24/7. It's the same keeper program as the download, with the download's default settings: Auto, the Swarm, Jarvis and Armor on, the extras off. Closing the website doesn't stop it. Its positions show on <a href="/me">My positions</a> under the keeper wallet's address.</p>
+    <ul>
+      <li><b>Who controls the wallet</b>: the keeper wallet is in its own Turnkey sub-organization, whose root user is your Phantom wallet's key. Morph Guardian is only a limited user there. A Turnkey policy lets it sign only Morph keeper moves in your pool (opening, filling, emptying and closing positions owned by the keeper wallet) and send funds out only to your wallet. Turnkey checks every transaction against that policy before it signs.</li>
+      <li><b>Checked before it's used</b>: before the wallet is used, the Guardian reads it back from Turnkey and refuses to use it unless it's exactly what was asked for. It also asks Turnkey to sign a 1-lamport transfer to a stranger and checks that Turnkey refuses. That transfer is never sent.</li>
+      <li><b>Withdraw</b>: press <b>Withdraw</b> and sign one message. The keeper stops, its positions are closed, and the coin and SOL go back to your wallet. If a withdraw doesn't finish after 3 tries, ask again, or move everything yourself on Turnkey: your Phantom wallet is the keeper wallet's only owner.</li>
+      <li><b>Creator fees</b>: on pump.fun, the coin's dev (the coin admin) can add the keeper wallet as a creator-fee recipient. pump.fun allows that one change after launch, then it's locked. The Guardian then pays the shares out about every 30 minutes once enough is waiting, paying the network fee itself, and the SOL lands in the keeper wallet. The keeper adds it to the pool. Only the coin's dev can set this.</li>
+      <li><b>Which coins</b>: coin/SOL pools. Token-2022 coins work if their only extensions are metadata pointer and token metadata. Pools with farming rewards aren't supported.</li>
+      <li><b>Cost</b>: Turnkey charges per signature; Morph pays it. The keeper wallet pays the normal Solana network fees for its own moves, as the downloaded keeper does.</li>
+    </ul>
+    <p><b>Download or Run it here?</b> With the download, the key stays in a file on your PC, and you can change every setting. With Run it here there's no key file: the keeper wallet is a Turnkey wallet owned by your Phantom and limited by the policy, and it runs the default settings.</p>
 
     <h2 id="settings">Keeper settings</h2>
     <p><b>Auto (the default).</b> When you find your pool on the keeper page, Jarvis reads the coin from Meteora's own data (how much the price moves an hour, the last 24 hours' change, a day's volume against the pool's liquidity, and the pool's age) and fills in every setting below, with one plain reason for each choice. You don't have to touch anything. Once the keeper runs, he re-reads the coin once a day and re-tunes the settings, always inside the limits in this table, and the keeper's log says what changed. For example: a very wild coin re-morphs later and at most 12 times a day; a coin up more than 50% in a day re-morphs at most 8 times a day so it isn't selling into the pump over and over; a thin pool gets more slippage so re-morphs don't fail.</p>
@@ -253,7 +271,7 @@
 
     <h2 id="safety">Safety and limits</h2>
     <ul>
-      <li>Your key is only ever typed into a file on your own computer. The site never sees it and Morph never holds it. Anyone with that file controls the wallet: never share or upload it.</li>
+      <li>With the downloaded keeper, your key is only ever typed into a file on your own computer. The site never sees it and Morph never holds it. Anyone with that file controls the wallet: never share or upload it.</li>
       <li>The keeper only signs transactions paid by its own wallet, and refuses any other key.</li>
       <li>Positions are standard Meteora positions owned by your wallet. You can close them on Meteora any time.</li>
       <li>The simulator is a model of DLMM, not a replay of Meteora's on-chain math, and past trading doesn't predict future trading.</li>

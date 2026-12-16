@@ -6,6 +6,7 @@ const GROUPS: [string, [string, string, string][]][] = [
     ["/launch", "Launch a coin", "pump.fun, Raydium LaunchLab and more"],
     ["/me", "My positions", "Claim, rebalance, close, PNL card"],
     ["/keeper", "Run it 24/7", "Set up the keeper"],
+    ["/run", "Run it here", "The keeper on our server, no download"],
     ["/bond", "Liquidity Bond", "Lock liquidity until a date you choose"],
   ]],
   ["Watch it work", [
