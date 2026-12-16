@@ -1,5 +1,5 @@
 import { decode, GENE_COUNT, Genes, render, Shape } from "./genome.js";
-import { DEFAULT_SIM, SimParams } from "./sim.js";
+import { DEFAULT_SIM, SimParams, solCosts } from "./sim.js";
 
 /**
  * Evolution 2: the genome no longer just draws a shape. It also decides how much of the coin to hold, when to get
@@ -132,8 +132,14 @@ export function simulatePolicy(pol: Policy, logp: Float64Array, vol: Float64Arra
   const binOf = (lp: number) => Math.floor(lp / ln1s);
   const binPrice = (k: number) => Math.exp(k * ln1s);
   const swapCost = p.baseFee + p.slippage;
+  // costs in capital units: network + priority fees per move (exit, re-entry, re-morph), opening/closing, and the
+  // refundable position rent that sits outside the pool (sim.ts SimParams; all zero unless a deposit size is given)
+  const sc = solCosts(p);
+  const perMove = sc.perRemorph;
 
   const baseW = render(shape);
+  let liveBins = 0; for (const v of baseW) if (v > 0) liveBins++;
+  const rent = sc.rentPerPosition * (p.positions && p.positions > 0 ? p.positions : Math.max(1, Math.ceil(liveBins / (p.binsPerPosition || 70))));
   const R0 = shape.halfWidth;
   // the live shape can be wider than the genome's (pump width); weights are stretched to the new width
   let R = R0, w = baseW, n = 2 * R + 1;
@@ -205,7 +211,7 @@ export function simulatePolicy(pol: Policy, logp: Float64Array, vol: Float64Arra
   {
     const f = lpMode ? targetShare("chop", lp0, 0) : null;
     const want = f == null ? naturalShare(lp0) : f;
-    deposit(1 - Math.abs(want - 0.5) * swapCost, lp0, f);
+    deposit(1 - Math.abs(want - 0.5) * swapCost - sc.openClose - rent, lp0, f);
   }
 
   let peakRatio = 1, maxDD = 0;
@@ -245,12 +251,12 @@ export function simulatePolicy(pol: Policy, logp: Float64Array, vol: Float64Arra
       if (lpMode && risk.exitDrawdown > 0 && drawdown >= risk.exitDrawdown) {
         // exit: pull everything; swap to SOL, or to 50/50
         const coinV = positionCoin(P);
-        const wantCoin = risk.exitTo === "sol" ? 0 : (value - p.rebalanceFixedCost) / 2;
-        const v = value - Math.abs(coinV - wantCoin) * swapCost - p.rebalanceFixedCost;
+        const wantCoin = risk.exitTo === "sol" ? 0 : (value - perMove) / 2;
+        const v = value - Math.abs(coinV - wantCoin) * swapCost - perMove;
         outX = risk.exitTo === "sol" ? 0 : v / 2 / P; outY = risk.exitTo === "sol" ? v : v / 2;
         inPool = false; outSince = t; exits++; x.fill(0); y.fill(0);
       } else if (lpMode && reg === "quiet" && risk.quietMove === "out") {
-        const coinV = positionCoin(P), v = value - Math.abs(coinV - value / 2) * swapCost - p.rebalanceFixedCost;
+        const coinV = positionCoin(P), v = value - Math.abs(coinV - value / 2) * swapCost - perMove;
         outX = v / 2 / P; outY = v / 2; inPool = false; outSince = t; exits++; x.fill(0); y.fill(0);
       } else {
         if (lpMode && reg === "dump" && deriskLeft === 0 && coinShare > 0.02) deriskLeft = risk.deriskSpeed;
@@ -264,7 +270,7 @@ export function simulatePolicy(pol: Policy, logp: Float64Array, vol: Float64Arra
           const want = (f == null ? naturalShare(lp) : f) * value;
           // coin mode never sells coin by swapping: it only re-centres what the pool holds
           const cost = lpMode ? Math.abs(want - coinV) * swapCost : 0;
-          deposit(Math.max(0, value - cost - p.rebalanceFixedCost), lp, lpMode ? f : coinV / Math.max(1e-12, value));
+          deposit(Math.max(0, value - cost - perMove), lp, lpMode ? f : coinV / Math.max(1e-12, value));
           remorphs++;
         }
       }
@@ -279,20 +285,20 @@ export function simulatePolicy(pol: Policy, logp: Float64Array, vol: Float64Arra
           const value = outX * P + outY;
           const f = targetShare(reg, lp, t);
           const want = (f == null ? naturalShare(lp) : f) * value;
-          deposit(Math.max(0, value - Math.abs(want - outX * P) * swapCost - p.rebalanceFixedCost), lp, f);
+          deposit(Math.max(0, value - Math.abs(want - outX * P) * swapCost - perMove), lp, f);
           inPool = true; entryPeak = lp; outX = 0; outY = 0; deriskLeft = 0; remorphs++;
         }
       }
     }
     // track the worst fall vs the benchmark
-    const cur = (inPool ? positionValue(P) : outX * P + outY) + fees;
+    const cur = (inPool ? positionValue(P) : outX * P + outY) + fees + rent - sc.openClose;
     const hold = 0.5 * (P / P0) + 0.5;
     const ratio = cur / hold;
     if (ratio > peakRatio) peakRatio = ratio;
     maxDD = Math.max(maxDD, 1 - ratio / peakRatio);
   }
   const Pend = Math.exp(logp[T - 1]);
-  const finalValue = (inPool ? positionValue(Pend) : outX * Pend + outY) + fees;
+  const finalValue = (inPool ? positionValue(Pend) : outX * Pend + outY) + fees + rent - sc.openClose;
   const hodlValue = 0.5 * (Pend / P0) + 0.5;
   for (const k of Object.keys(regimeTime) as Regime[]) regimeTime[k] /= Math.max(1, T - 1);
   return { finalValue, hodlValue, excess: finalValue / hodlValue - 1, fees, remorphs, exits, outShare: outSteps / Math.max(1, T - 1), maxDrawdown: maxDD, regimeTime };
