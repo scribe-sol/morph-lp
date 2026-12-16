@@ -65,7 +65,7 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
   <section>
     <ol class="flow" aria-label="Steps"><li><a href="/launch"><b>1</b>Launch a coin <span class="opt">optional</span></a></li><li><a href="/app"><b>2</b>Add liquidity</a></li><li><a href="/keeper" aria-current="step"><b>3</b>Run it 24/7</a></li></ol>
     <h1 style="font-size:clamp(28px,4vw,42px)">Run it 24/7</h1>
-    <p class="mute">The keeper moves your Morph liquidity when the price moves, from your own computer. Paste your coin, download the folder, double-click Start.</p>
+    <p class="mute">The keeper moves your Morph liquidity when the price moves, from your own computer. Paste your coin, download the folder, double-click Start. Every setting is filled in for you.</p>
     <form class="form" id="f" autocomplete="off" novalidate>
       <div><label for="mint">Coin address</label><input id="mint" type="text" required placeholder="Paste your coin's address"></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn primary" type="submit">Find my pool</button></div>
@@ -73,12 +73,13 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
       <div id="kset" hidden>
         <h3>Keeper settings</h3>
         <div id="kauto"></div>
+        <button class="btn primary" type="button" id="dl" hidden>Download my keeper</button>
         <details id="kcust"><summary>Customize</summary>
           <p class="small mute" style="margin:8px 0 12px">Change anything here and it stays the way you set it. Everything you leave alone stays on Auto.</p>
           <div id="ksf"></div>
+          <h4 id="kspecies-h" style="margin:14px 0 6px;font:500 16px Geist,sans-serif">Shape Genome and Router</h4>
+          <div id="kspecies"></div>
         </details>
-        <div id="kspecies"></div>
-        <button class="btn primary" type="button" id="dl" hidden>Download my keeper</button>
       </div>
       <details class="more" id="more"><summary>Not the dev, or another chain?</summary><div>
       <div><label for="owner">Your wallet <span class="mute">(only if you're not the coin's dev)</span></label><input id="owner" type="text" placeholder="Your wallet address, to run a keeper for your own liquidity"></div>

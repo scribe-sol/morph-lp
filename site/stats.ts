@@ -14,6 +14,15 @@ async function sym(mint: string) {
   syms.set(mint, s); return s;
 }
 
+// vs holding: against the mix the keeper's owner chose when the report has it, else against holding what went in
+const BASIS: Record<string, string> = { sol: "vs holding SOL", token: "vs holding the coin", mix: "vs holding what went in" };
+function vsCell(c: any) {
+  const b = c.vsBasisSol != null && BASIS[c.holdBasis] ? c.holdBasis : "";
+  const vs = b ? c.vsBasisSol : c.vsHoldSol, pct = b ? c.vsBasisPct : c.vsHoldPct;
+  if (vs == null) return "—";
+  return `<span class="${cls(vs)}">${sgn(vs)} SOL</span><small>${b ? `${BASIS[b]} · ` : ""}${pct != null ? `${sgn(pct, 2)}% · ` : ""}since ${new Date(c.truthSince).toLocaleDateString()}</small>`;
+}
+
 async function load() {
   try {
     const d = await (await fetch("/api/stats")).json();
@@ -25,7 +34,9 @@ async function load() {
       + st("LP fees, today", `${fmt(t.fees24hSol)} SOL`)
       + st("Lost to price moves", `${fmt(t.lostSol)} SOL`)
       + st("Net (fees minus losses)", `<span class="${cls(t.netSol)}">${sgn(t.netSol)} SOL</span>`)
-      + st("Vs simply holding", `<span class="${cls(t.vsHoldSol)}">${sgn(t.vsHoldSol)} SOL</span>`, t.holdSol ? `${fmt(t.valueSol, 2)} SOL now vs ${fmt(t.holdSol, 2)} SOL held` : "")
+      + (t.vsBasisSol != null
+        ? st("Vs holding what each chose", `<span class="${cls(t.vsBasisSol)}">${sgn(t.vsBasisSol)} SOL</span>`, t.holdBasisSol ? `${fmt(t.valueSol, 2)} SOL now vs ${fmt(t.holdBasisSol, 2)} SOL held as SOL, coin or the mix put in` : "")
+        : st("Vs simply holding", `<span class="${cls(t.vsHoldSol)}">${sgn(t.vsHoldSol)} SOL</span>`, t.holdSol ? `${fmt(t.valueSol, 2)} SOL now vs ${fmt(t.holdSol, 2)} SOL held` : ""))
       + st("Creator fees put into pools", `${fmt(t.creatorFeesSol)} SOL`)
       + st("Coins · keepers running", `${t.coins} · ${t.activeKeepers}`, `${t.keepers} reported in the last 14 days`);
     const days = d.daily || [];
@@ -40,7 +51,7 @@ async function load() {
         <td>${fmt(c.feesSol)} SOL</td>
         <td>${fmt(c.lostSol)} SOL${c.lossTrackedSince ? `<small>since ${new Date(c.lossTrackedSince).toLocaleDateString()}</small>` : ""}</td>
         <td class="${cls(c.netSol)}">${sgn(c.netSol)} SOL</td>
-        <td>${c.vsHoldSol == null ? "—" : `<span class="${cls(c.vsHoldSol)}">${sgn(c.vsHoldSol)} SOL</span><small>${c.vsHoldPct != null ? `${sgn(c.vsHoldPct, 2)}% · ` : ""}since ${new Date(c.truthSince).toLocaleDateString()}</small>`}</td>
+        <td>${vsCell(c)}</td>
         <td>${c.inRange24h == null ? "—" : `${c.inRange24h}%`}</td>
         <td>${live ? `<a href="${live}#activity">Every transaction</a><br>` : ""}<a href="https://solscan.io/account/${esc(c.owner)}" target="_blank" rel="noopener">Wallet on Solscan</a><br><a href="https://app.meteora.ag/dlmm/${esc(c.pool)}" target="_blank" rel="noopener">Pool on Meteora</a>${c.backstopPool ? ` · <a href="https://app.meteora.ag/dlmm/${esc(c.backstopPool)}" target="_blank" rel="noopener">2% pool</a>` : ""}</td></tr>`;
     }));

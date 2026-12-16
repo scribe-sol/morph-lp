@@ -12,6 +12,11 @@ const bar = (pct: number, scale = 10) => {
   return `<div class="bar"><em></em><i style="${pct >= 0 ? `left:50%;width:${w}%;background:var(--acc)` : `right:50%;width:${w}%;background:#b3261e`}"></i></div>`;
 };
 
+// the keeper owner's own benchmark (holding SOL, the coin, or the mix put in), shown under the 50/50 numbers
+const BASIS: Record<string, string> = { sol: "Holding SOL", token: "Holding the coin", mix: "Holding what went in" };
+const basisLine = (c: any) => (c.holdBasisSol != null && c.vsBasisSol != null && BASIS[c.holdBasis]
+  ? `<small>${BASIS[c.holdBasis]}: ${fmt(c.holdBasisSol)} SOL · <span class="${cls(c.vsBasisSol)}">${sgn(c.vsBasisSol, 4)} SOL</span>${c.vsBasisPct != null ? ` (${sgn(c.vsBasisPct)}%)` : ""}</small>` : "");
+
 async function live() {
   try {
     const d = await (await fetch("/api/stats")).json();
@@ -22,7 +27,7 @@ async function live() {
       const total = (Number(c.valueSol) || 0) + (Number(c.outSol) || 0);
       return `<tr><td><a href="${c.mint ? `/live?coin=${esc(c.mint)}${c.owner ? `&owner=${esc(c.owner)}` : ""}` : "#"}">${esc(syms[i])}</a>${c.active ? "" : "<small>keeper offline</small>"}</td>
         <td>${fmt(total)} SOL</td><td>${has ? `${fmt(c.hold5050Sol)} SOL` : "—"}</td>
-        <td>${has ? `<b class="${cls(c.vs5050Sol)}">${sgn(c.vs5050Sol, 4)} SOL</b><small>${sgn(c.vs5050Pct)}%</small>${bar(c.vs5050Pct, 50)}` : `<small>tracking starts with the keeper's next update</small>`}</td>
+        <td>${has ? `<b class="${cls(c.vs5050Sol)}">${sgn(c.vs5050Sol, 4)} SOL</b><small>${sgn(c.vs5050Pct)}%</small>${bar(c.vs5050Pct, 50)}` : `<small>tracking starts with the keeper's next update</small>`}${basisLine(c)}</td>
         <td class="${cls(c.priceChangePct)}">${c.priceChangePct == null ? "—" : `${sgn(c.priceChangePct, 1)}%`}</td>
         <td>${fmt(c.feesSinceSol)} SOL</td><td class="mute">${c.truthSince ? new Date(c.truthSince).toLocaleDateString([], { month: "short", day: "numeric" }) : "—"}</td></tr>`;
     }).join("") : `<tr><td colspan="7" class="mute">No keeper has reported yet.</td></tr>`;

@@ -1,7 +1,7 @@
 // Builds the static site into site/dist, and pre-bundles the serverless functions
 // into netlify/dist-functions (fully self-contained, so Netlify ships them as-is).
 import { buildSync } from "esbuild";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 const out = "site/dist";
 mkdirSync(out, { recursive: true });
 for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu", "metrics", "bond", "run", "genomes"]) {
@@ -14,6 +14,9 @@ for (const f of readdirSync("site/sdk")) if (f.endsWith(".mjs")) copyFileSync(`s
 // the published backtest results, served as-is for /metrics
 mkdirSync(`${out}/metrics`, { recursive: true });
 for (const f of readdirSync("results/evolution2")) if (f.endsWith(".json")) copyFileSync(`results/evolution2/${f}`, `${out}/metrics/${f}`);
+// the Evolution 2 policy genes (scripts/export-policy.mjs), read by /keeper when it writes settings.json
+mkdirSync(`${out}/policy`, { recursive: true });
+if (existsSync("site/policy")) for (const f of readdirSync("site/policy")) if (f.endsWith(".json")) copyFileSync(`site/policy/${f}`, `${out}/policy/${f}`);
 // the downloadable keeper program (keeper-src/), bundled into each dev's keeper folder by /keeper
 mkdirSync(`${out}/keeper`, { recursive: true });
 buildSync({ entryPoints: ["keeper-src/entry.mjs"], bundle: true, platform: "node", format: "esm", target: "node20", outfile: `${out}/keeper/morph-keeper.mjs`, logLevel: "error",

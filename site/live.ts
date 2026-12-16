@@ -324,12 +324,15 @@ function armor(a: any) {
     + st("Range Rescues", String(rg.rescues || 0), `${rg.episodes || 0} time${rg.episodes === 1 ? "" : "s"} out of range`);
   const t = a.truth;
   if (t) {
-    const cls = t.vsHoldSol > 0 ? "pos" : t.vsHoldSol < 0 ? "neg" : "";
+    const H = headline(t);
+    const cls = H.vs > 0 ? "pos" : H.vs < 0 ? "neg" : "";
+    const day = (ms: number) => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
+    const basisNote = H.basis ? `<div class="h50"><span class="mute">${H.basis === "sol" ? "Everything put in, kept as SOL" : H.basis === "token" ? `Everything put in, kept as ${esc(sym)} bought at the time` : "Everything put in, kept as it went in (SOL as SOL, coin as coin)"}: ${fmt(t.holdBasisSol)} SOL now${t.basisSource === "deposit" ? ", counted from your deposit" : ", counted from when tracking started"}${t.hbLegacy && t.hbSince ? `. Additions before ${day(t.hbSince)} count at that day's price` : ""}</span></div>` : "";
     $("trsum").textContent = `· since ${new Date(t.since).toLocaleDateString([], { month: "short", day: "numeric" })} (${t.days} days)`;
     const it = (k: string, v: string) => `<div><small>${k}</small><span class="v">${v}</span></div>`;
-    $("truth").innerHTML = `<div class="tcard"><div class="big"><b class="${cls}">${sgn(t.vsHoldSol)} SOL</b><span class="mute">vs simply holding${t.vsHoldPct != null ? ` (${sgn(t.vsHoldPct, 2)}%)` : ""}</span></div>
-      ${t.vs5050Sol != null ? `<div class="h50"><b class="${t.vs5050Sol > 0 ? "pos" : t.vs5050Sol < 0 ? "neg" : ""}">${sgn(t.vs5050Sol)} SOL</b><span class="mute">vs holding the deposits 50/50${t.vs5050Pct != null ? ` (${sgn(t.vs5050Pct, 2)}%)` : ""}: the LP + everything taken out${t.networkFeesSol ? " − network fees" : ""} (${fmt(t.valueSol + t.outSol - (t.networkFeesSol || 0))} SOL) against each deposit kept as half SOL, half ${esc(sym)} (${fmt(t.hold5050Sol)} SOL now)${t.h50Legacy ? `. Additions before ${new Date(t.h50Since).toLocaleDateString([], { month: "short", day: "numeric" })} count from that day` : ""}</span></div>` : ""}
-      ${it("Value now", `${fmt(t.valueSol)} SOL`)}${it("Holding instead", `${fmt(t.holdSol)} SOL`)}${it("LP fees earned", `${fmt(t.feesSol)} SOL`)}
+    $("truth").innerHTML = `<div class="tcard"><div class="big"><b class="${cls}">${sgn(H.vs)} SOL</b><span class="mute">${H.label}${H.pct != null ? ` (${sgn(H.pct, 2)}%)` : ""}</span></div>
+      ${basisNote}${t.vs5050Sol != null ? `<div class="h50"><b class="${t.vs5050Sol > 0 ? "pos" : t.vs5050Sol < 0 ? "neg" : ""}">${sgn(t.vs5050Sol)} SOL</b><span class="mute">vs holding the deposits 50/50${t.vs5050Pct != null ? ` (${sgn(t.vs5050Pct, 2)}%)` : ""}: the LP + everything taken out${t.networkFeesSol ? " − network fees" : ""} (${fmt(t.valueSol + t.outSol - (t.networkFeesSol || 0))} SOL) against each deposit kept as half SOL, half ${esc(sym)} (${fmt(t.hold5050Sol)} SOL now)${t.h50Legacy ? `. Additions before ${new Date(t.h50Since).toLocaleDateString([], { month: "short", day: "numeric" })} count from that day` : ""}</span></div>` : ""}
+      ${it("Value now", `${fmt(t.valueSol)} SOL`)}${it("Holding instead", `${fmt(H.hold)} SOL`)}${it("LP fees earned", `${fmt(t.feesSol)} SOL`)}
       ${it("Taken out", `${fmt(t.outSol)} SOL`)}${it("Put in since", `${fmt(t.putInSol)} SOL${t.putInCoin ? ` + ${fmt(t.putInCoin)} ${esc(sym)}` : ""}`)}${it("Creator fees added", `${fmt(t.creatorFeesSol)} SOL`)}
       ${it("Fees compounded", `${fmt(t.compoundedSol)} SOL in ${t.compounds}`)}${t.networkFeesSol != null ? it("Network fees paid", `${fmt(t.networkFeesSol)} SOL (already taken off)`) : ""}${it("Price since start", t.priceChangePct == null ? "—" : `${sgn(t.priceChangePct, 2)}%`)}${it("Time in range (24h)", pc(rg.pct24h))}</div>
       <div class="tact"><button class="btn" id="tdl">Download card</button></div>`;
@@ -337,6 +340,15 @@ function armor(a: any) {
   }
   const ev = (a.events || []).slice().reverse();
   $("alerts").innerHTML = ev.length ? ev.map((e: any) => `<tr><td style="white-space:nowrap" class="mute">${since(e.at)}</td><td>${esc(e.text)}</td></tr>`).join("") : `<tr><td class="mute">Nothing yet.</td></tr>`;
+}
+// the headline: vs holding the mix the user chose (holdBasis) when the keeper reports it, else vs holding what went in
+function headline(t: any) {
+  if (t.vsBasisSol != null && t.holdBasisSol != null) {
+    const b = t.holdBasis === "sol" || t.holdBasis === "token" ? t.holdBasis : "mix";
+    return { vs: t.vsBasisSol, pct: t.vsBasisPct ?? null, hold: t.holdBasisSol, basis: b,
+      label: b === "sol" ? "vs holding SOL" : b === "token" ? "vs holding the coin" : "vs holding what you put in" };
+  }
+  return { vs: t.vsHoldSol, pct: t.vsHoldPct ?? null, hold: t.holdSol, basis: "", label: "vs simply holding" };
 }
 // a shareable 1200×675 image of the card
 function cardImage(t: any, rg: any) {
@@ -348,10 +360,11 @@ function cardImage(t: any, rg: any) {
     if (logo) g.drawImage(logo, 60, 48, 190, 190 * logo.height / logo.width);
     g.fillStyle = ink; g.font = "700 46px Geist, sans-serif"; g.fillText(`$${sym} Truth Card`, 290, 100);
     g.fillStyle = mute; g.font = "24px Geist, sans-serif"; g.fillText(`Morph liquidity vs simply holding · since ${new Date(t.since).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}`, 290, 140);
-    g.fillStyle = t.vsHoldSol >= 0 ? acc : "#b3261e"; g.font = "700 96px Geist, sans-serif";
-    g.fillText(`${sgn(t.vsHoldSol)} SOL`, 60, 320);
-    g.fillStyle = mute; g.font = "28px Geist, sans-serif"; g.fillText(`vs holding${t.vsHoldPct != null ? ` (${sgn(t.vsHoldPct, 2)}%)` : ""}`, 64, 365);
-    const cells: [string, string][] = [["Value now", `${fmt(t.valueSol)} SOL`], ["Holding instead", `${fmt(t.holdSol)} SOL`], ["LP fees earned", `${fmt(t.feesSol)} SOL`],
+    const H = headline(t);
+    g.fillStyle = H.vs >= 0 ? acc : "#b3261e"; g.font = "700 96px Geist, sans-serif";
+    g.fillText(`${sgn(H.vs)} SOL`, 60, 320);
+    g.fillStyle = mute; g.font = "28px Geist, sans-serif"; g.fillText(`${H.basis ? H.label.replace("the coin", `$${sym}`) : "vs holding"}${H.pct != null ? ` (${sgn(H.pct, 2)}%)` : ""}`, 64, 365);
+    const cells: [string, string][] = [["Value now", `${fmt(t.valueSol)} SOL`], ["Holding instead", `${fmt(H.hold)} SOL`], ["LP fees earned", `${fmt(t.feesSol)} SOL`],
       ["Time in range 24h", rg.pct24h == null ? "tracking" : `${rg.pct24h}%`], ["Fees compounded", `${fmt(t.compoundedSol)} SOL`], ["Price since start", t.priceChangePct == null ? "—" : `${sgn(t.priceChangePct, 2)}%`]];
     cells.forEach(([k, v], i) => {
       const x = 60 + (i % 3) * 370, y = 440 + Math.floor(i / 3) * 100;

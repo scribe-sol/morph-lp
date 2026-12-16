@@ -1,7 +1,7 @@
 // "Run it here": a keeper that runs on Morph Guardian, so nothing needs downloading. See netlify/lib/hosted.mjs.
 import { connectWallet, findProvider, toast, canWalletSend, walletSendOne } from "./wallet";
 import bs58 from "bs58";
-import { hostedMessage } from "../netlify/lib/hosted.mjs";
+import { hostedMessage, cleanHostedOptions } from "../netlify/lib/hosted.mjs";
 import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./genome-ui";
 
 declare const solanaWeb3: any;
@@ -9,7 +9,7 @@ const $ = (id: string) => document.getElementById(id) as HTMLInputElement;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" } as any)[c]);
 const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 let wallet: { provider: any; address: string } | null = null;
-let found: { pool: string; name: string; symbol: string; tvl: number } | null = null;
+let found: { pool: string; name: string; symbol: string; tvl: number; price?: number | null } | null = null;
 let timer = 0;
 let hostedGenome: GenomeChoice | null = null;
 let keepers: any[] = [];
@@ -18,20 +18,59 @@ let picker: ReturnType<typeof genomePicker>;
 const b64 = (u: Uint8Array) => { let s = ""; u.forEach((c) => (s += String.fromCharCode(c))); return btoa(s); };
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
+// ---- Deposit choice, the same as /app: SOL · Tokens · SOL + Tokens. Exactly what you send goes in; nothing is swapped.
+// /app links here with &mix=<sol|token|both>&dep=<sol>,<coin>,<price>,<at>; both only prefill this page.
+type Mix = "sol" | "token" | "both";
+const MIXES: Mix[] = ["sol", "token", "both"];
+const MIX_NAME: Record<Mix, string> = { sol: "SOL only", token: "Tokens only", both: "SOL + Tokens" };
+const QS = new URL(location.href).searchParams;
+const urlMix = (MIXES as string[]).includes(QS.get("mix") || "") ? (QS.get("mix") as Mix) : null;
+const urlDep = (() => {
+  const p = (QS.get("dep") || "").split(",").map(Number);
+  return p.length >= 3 && p.slice(0, 4).every((x) => Number.isFinite(x) && x >= 0) ? { sol: p[0], coin: p[1], price: p[2], at: p[3] || 0 } : null;
+})();
+let mixTouched = false;
+const numIn = (id: string) => { const el = document.getElementById(id) as HTMLInputElement | null; const n = Number(el?.value); return el && el.value.trim() !== "" && Number.isFinite(n) && n > 0 ? n : 0; };
+const chosenMix = (): Mix => ((document.getElementById("h-mix") as HTMLSelectElement | null)?.value as Mix) || urlMix || "sol";
+// a plain number for an input box (never 1.8e-7)
+const plain = (n: number) => (n >= 1e-6 || n === 0 ? String(n) : n.toFixed(20).replace(/0+$/, "").replace(/\.$/, ""));
+function mixUI() {
+  const m = chosenMix();
+  const sol = document.getElementById("h-sol-l"), coin = document.getElementById("h-coin-l"), max = document.getElementById("h-max");
+  if (sol) sol.querySelector("span")!.textContent = m === "token" ? "SOL for network fees" : "SOL";
+  if (coin) coin.hidden = m === "sol";
+  if (max) max.hidden = m === "sol";
+}
+/** The deposit typed on the found card for this pool (amounts the mix doesn't use are 0), or undefined if none. */
+function typedDeposit(pool: string, at: number) {
+  if (!found || found.pool !== pool) return undefined;
+  const m = chosenMix(), sol = numIn("h-sol"), coin = m === "sol" ? 0 : numIn("h-coin");
+  if (!(sol > 0) && !(coin > 0)) return undefined;
+  const price = Number(found.price) > 0 ? Number(found.price) : urlDep?.price || 0;
+  return { sol: m === "token" ? 0 : sol, coin, price, at };
+}
+
 // Options chosen on this page for a start (enroll / resume): the genome only when picked, the Router only when the
 // user changed the checkbox and it differs from what this keeper already has (off for a new one). Leaving it out keeps
-// the keeper's current Router setting. Nothing chosen = the same message as before.
+// the keeper's current Router setting. Nothing chosen = the same message as before. A new keeper always gets its
+// deposit choice (mix, SOL only unless picked); a restart only when it was changed here.
 let routerTouched = false;
 const routerBox = () => document.getElementById("h-router") as HTMLInputElement | null;
 const routerOf = (pool: string) => keepers.find((k) => k.pool === pool)?.settings?.router === true;
-function startOptions(pool: string): { genome?: any; router?: boolean } {
-  const out: { genome?: any; router?: boolean } = {};
+function startOptions(action: "enroll" | "resume", pool: string, at: number): { genome?: any; router?: boolean; mix?: Mix; deposit?: any } {
+  const out: { genome?: any; router?: boolean; mix?: Mix; deposit?: any } = {};
   const g = genomeSetting(hostedGenome); if (g !== undefined) out.genome = g;
   if (routerTouched) {
     const want = !!routerBox()?.checked;
     if (want !== routerOf(pool)) out.router = want;
   }
-  return out;
+  const cur = keepers.find((k) => k.pool === pool)?.settings?.mix;
+  if (action === "enroll" || (mixTouched && chosenMix() !== cur)) out.mix = chosenMix();
+  const d = typedDeposit(pool, at); if (d) out.deposit = d;
+  // the exact values both sides print in the signed message (12 significant digits, whole ms)
+  const { options, error } = cleanHostedOptions(out);
+  if (error) throw new Error(error);
+  return options;
 }
 // until the user touches it, the checkbox shows the keepers' current Router setting (when they all agree)
 function syncRouterBox() {
@@ -50,7 +89,7 @@ async function sign(action: "enroll" | "withdraw" | "resume", pool: string) {
       throw new Error("Not started: pick a genome or start without one.");
   }
   const at = Date.now();
-  const opts = action === "withdraw" ? {} : startOptions(pool);
+  const opts = action === "withdraw" ? {} : startOptions(action, pool, at);
   const signed = await wallet!.provider.signMessage(new TextEncoder().encode(hostedMessage(action, { owner: wallet!.address, pool, at, ...opts })), "utf8");
   const sig = bs58.encode(signed.signature ?? signed);
   const r = await fetch("/api/hosted", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, owner: wallet!.address, pool, at, sig, ...opts }) });
@@ -66,11 +105,31 @@ async function find() {
     const r = await fetch(`/api/hosted?find=${encodeURIComponent(coin)}`); const j = await r.json();
     if (!r.ok) throw new Error(j.error || "couldn't find a pool");
     found = j;
+    const m0 = (document.getElementById("h-mix") as HTMLSelectElement | null)?.value || urlMix || "sol";
+    const sol0 = urlDep?.sol ? plain(urlDep.sol) : "", coin0 = urlDep?.coin ? plain(urlDep.coin) : "";
     $("found").innerHTML = `<div class="card"><b>${esc(j.name)}</b> <span class="mute">pool ${esc(short(j.pool))}</span>
+      <div class="dep"><label>Deposit <select id="h-mix">${MIXES.map((m) => `<option value="${m}"${m === m0 ? " selected" : ""}>${m === "sol" ? "SOL" : m === "token" ? "Tokens" : "SOL + Tokens"}</option>`).join("")}</select></label>
+        <label id="h-sol-l"><span>SOL</span> <input id="h-sol" type="number" min="0" step="0.01" placeholder="0.6" value="${esc(sol0)}"></label>
+        <label id="h-coin-l"><span>Tokens</span> <input id="h-coin" type="number" min="0" step="any" placeholder="0" value="${esc(coin0)}"></label>
+        <button class="btn" type="button" id="h-max">Max</button></div>
+      <p class="small mute">Exactly what you send goes into the pool; nothing is swapped. Amounts are optional here: you send them once your keeper wallet is ready.</p>
       <div class="acts"><button class="btn primary" id="enroll">Start</button></div></div>`;
     document.getElementById("enroll")!.addEventListener("click", enroll);
+    document.getElementById("h-mix")!.addEventListener("change", () => { mixTouched = true; mixUI(); });
+    document.getElementById("h-max")!.addEventListener("click", maxCoin);
+    mixUI();
   } catch (e: any) { $("found").innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
   finally { $("findbtn").disabled = false; }
+}
+
+// Max: the wallet's whole coin balance
+async function maxCoin() {
+  if (!wallet) { const c = await connectWallet(); if (!c) return; wallet = c; $("conn").textContent = short(c.address); refresh(); }
+  try {
+    const r = await fetch(`/api/balance?owner=${wallet.address}&mint=${encodeURIComponent($("coin").value.trim())}`); const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "couldn't read your balance");
+    ($("h-coin") as HTMLInputElement).value = plain(Number(j.token) || 0);
+  } catch (e: any) { toast(esc(e.message), "err"); }
 }
 
 async function enroll() {
@@ -87,18 +146,23 @@ const STATUS: Record<string, string> = {
 
 async function deposit(pool: string) {
   const sol = Number(($(`sol-${pool}`) as HTMLInputElement).value) || 0;
-  if (!(sol > 0)) { toast("Set how much SOL to send."); return; }
+  const coinEl = document.getElementById(`coin-${pool}`) as HTMLInputElement | null, coin = Math.max(0, Number(coinEl?.value) || 0);
+  if (!(sol > 0) && !(coin > 0)) { toast(coinEl ? "Set how much to send." : "Set how much SOL to send."); return; }
   try {
-    const r = await fetch(`/api/hosted?deposit=1&owner=${wallet!.address}&pool=${pool}&sol=${sol}&coin=0`); const j = await r.json();
+    const r = await fetch(`/api/hosted?deposit=1&owner=${wallet!.address}&pool=${pool}&sol=${sol}&coin=${plain(coin)}`); const j = await r.json();
     if (!r.ok) throw new Error(j.error || "couldn't build the deposit");
     const tx = solanaWeb3.Transaction.from(unb64(j.tx));
     // check it before the wallet sees it: only a transfer from you to your own keeper wallet (and its coin account)
-    const okProgs = ["11111111111111111111111111111111", "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", "ComputeBudget111111111111111111111111111111"];
+    const TOKEN22 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+    const okProgs = ["11111111111111111111111111111111", "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", "ComputeBudget111111111111111111111111111111", TOKEN22];
+    const keeperAccts = new Set<string>(); // the keeper wallet's own coin account (made by the associated-token instruction)
     for (const ix of tx.instructions) {
       const p = ix.programId.toBase58();
       if (!okProgs.includes(p)) throw new Error("unexpected program in the deposit; not signing");
       if (p === okProgs[0] && ix.keys[1]?.pubkey.toBase58() !== j.keeper) throw new Error("the SOL isn't going to your keeper wallet; not signing");
-      if (p === okProgs[2] && ix.keys[2]?.pubkey.toBase58() !== j.keeper) throw new Error("unexpected token account; not signing");
+      if (p === okProgs[2]) { if (ix.keys[2]?.pubkey.toBase58() !== j.keeper) throw new Error("unexpected token account; not signing"); keeperAccts.add(ix.keys[1].pubkey.toBase58()); }
+      // a coin transfer (transferChecked: source, mint, destination, owner) only into that keeper account
+      if ((p === okProgs[1] || p === TOKEN22) && !keeperAccts.has(ix.keys[2]?.pubkey.toBase58() || "")) throw new Error("the coins aren't going to your keeper wallet; not signing");
     }
     if (tx.feePayer?.toBase58() !== wallet!.address) throw new Error("not paid by your wallet; not signing");
     let sig: string;
@@ -135,7 +199,7 @@ async function refresh() {
         <p class="small mute">Creator fees: on pump.fun, add this keeper wallet as your coin's fee recipient (pump.fun allows one change after launch). Fees then go into the pool automatically.</p>` : ""}
         ${k.note && ["failed", "withdrawing"].includes(k.status) ? `<p class="small mute">${esc(k.note)}</p>` : ""}
         ${settingsLine(k.settings)}
-        ${k.keeper && ["ready", "running"].includes(k.status) ? `<div class="dep"><label>SOL (0.6+ to start) <input id="sol-${esc(k.pool)}" type="number" min="0" step="0.01" placeholder="0.6"></label><button class="btn primary" data-dep="${esc(k.pool)}">Send SOL</button></div>` : ""}
+        ${k.keeper && ["ready", "running"].includes(k.status) ? sendRow(k) : ""}
         <div class="acts">${k.keeper && k.status !== "withdrawn" ? `<button class="btn" data-act="withdraw" data-pool="${esc(k.pool)}">${k.status === "withdrawing" ? "Ask again to withdraw" : "Withdraw"}</button>` : ""}
         ${k.keeper && ["withdrawn", "failed"].includes(k.status) ? `<button class="btn" data-act="resume" data-pool="${esc(k.pool)}">Start again</button>` : ""}
         ${!k.keeper && k.status === "failed" ? `<button class="btn primary" data-retry="${esc(k.pool)}">Sign again</button>` : ""}</div></div>`;
@@ -144,12 +208,23 @@ async function refresh() {
   } catch { timer = window.setTimeout(refresh, 15000); }
 }
 
-// what a hosted keeper was started with (genome, Router), from the site's public summary
+// the send row: SOL, plus tokens for a keeper whose deposit choice takes them; prefilled with the signed deposit
+function sendRow(k: any) {
+  const s = k.settings || {}, m: Mix | null = (MIXES as string[]).includes(s.mix) ? s.mix : null, d = s.deposit || null;
+  const p = esc(k.pool), sol = d && m !== "token" && d.sol > 0 ? plain(d.sol) : "", coin = d && d.coin > 0 ? plain(d.coin) : "";
+  const tok = m === "token" || m === "both";
+  return `<div class="dep"><label>${m === "token" ? "SOL for network fees" : "SOL (0.6+ to start)"} <input id="sol-${p}" type="number" min="0" step="0.01" placeholder="${m === "token" ? "0.1" : "0.6"}" value="${esc(sol)}"></label>
+    ${tok ? `<label>Tokens <input id="coin-${p}" type="number" min="0" step="any" placeholder="0" value="${esc(coin)}"></label>` : ""}
+    <button class="btn primary" data-dep="${p}">${tok ? "Send" : "Send SOL"}</button></div>`;
+}
+
+// what a hosted keeper was started with (genome, Router, deposit choice), from the site's public summary
 function settingsLine(s: any) {
-  if (!s || (!s.genome && s.router == null)) return "";
+  if (!s || (!s.genome && s.router == null && !s.mix)) return "";
   const g = s.genome ? (s.genome.id ? `genome <a href="/genomes">${esc(short(s.genome.id.split(":")[0]))}</a> (Copy-Swarm)` : `genome \u201c${esc(s.genome.name || "from a file")}\u201d (file)`) : "";
   const r = s.router == null ? "" : `Multi-pool Router ${s.router ? "on" : "off"}`;
-  return `<p class="small mute">Started with: ${[g, r].filter(Boolean).join(" · ")}</p>`;
+  const m = (MIXES as string[]).includes(s.mix) ? `deposit ${MIX_NAME[s.mix as Mix]}` : "";
+  return `<p class="small mute">Started with: ${[m, g, r].filter(Boolean).join(" · ")}</p>`;
 }
 
 // ---- options for the next start: a genome to start from, and the opt-in Multi-pool Router ----
@@ -159,7 +234,7 @@ function settingsLine(s: any) {
     <p class="small mute" style="margin:6px 0 0">These go with your next Start (or Start again). Hosted keepers: newborn agents inherit from similar coins' genomes. The Router box shows your keeper's current setting; it only changes if you change it.</p>`;
   routerBox()?.addEventListener("change", () => { routerTouched = true; });
   picker = genomePicker(document.getElementById("h-genome")!, {
-    initial: new URL(location.href).searchParams.get("genome"),
+    initial: QS.get("genome"),
     onChange: (c) => { hostedGenome = c; },
     note: "Your hosted keeper starts its Swarm from this genome and keeps evolving it on your pool. It's part of the message your wallet signs.",
   });
@@ -179,7 +254,7 @@ $("mine").addEventListener("click", (e: Event) => {
     .catch((e: any) => toast(/reject|denied|cancel/i.test(String(e?.message)) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"));
 });
 (async () => {
-  const q = new URL(location.href).searchParams.get("coin"); if (q) { $("coin").value = q; find(); }
+  const q = QS.get("coin") || QS.get("mint"); if (q) { $("coin").value = q; find(); }
   const p = await findProvider(1500);
   if (p) { try { const r = await p.connect({ onlyIfTrusted: true }); const a = (r?.publicKey ?? p.publicKey)?.toString(); if (a) { wallet = { provider: p, address: a }; $("conn").textContent = short(a); refresh(); } } catch {} }
 })();

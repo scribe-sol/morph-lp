@@ -83,6 +83,15 @@ SITE ENGINE ("shape": { "engine": "site" }, off unless you ticked it on the keep
   re-morphs more than it earns. It re-morphs at the shape's own point and searches again before a re-morph that
   price forces, at most every 12 hours ("shape.refreshHours"). The Swarm, quiet/sleep shapes and the Backstop are off.
 
+DEPOSIT AND POLICY (in settings.json)
+- "mix": what went into the pool: "sol" (SOL only, the default), "token" (coin only) or "both". The keeper deploys
+  exactly that and never swaps. "deposit" records what you put in (SOL, coins, price), so the Truth Card compares
+  your liquidity with holding that same mix.
+- "coinCap": the most of the position that may sit in your coin (0 to 1). 0 by default, so coin exposure is opt-in.
+- "policy": the Evolution 2 rules, evolved in the backtest (/metrics). "mode": "lp" for liquidity on someone else's coin.
+  Exits are off ("allowExit": false): it stays in the pool. Set "allowExit": true only if you want it to pull out in a dump.
+- "marketMaker": off unless you turned it on; then it adds coin from your wallet above price.
+
 RISK
 - LP can lose money compared with just holding when the price moves a lot. Fees don't always make up for it.
 - Only add what you can afford to lose. Not financial advice.
@@ -143,6 +152,15 @@ THAT IS IT
 - Your computer has to stay on and awake.
 - Everything it does is written to keeper-log.txt.
 - To stop: close the window.
+
+DEPOSIT AND POLICY (in settings.json)
+- "mix": what went into the pool: "sol" (SOL only, the default), "token" (coin only) or "both". The keeper deploys
+  exactly that and never swaps. "deposit" records what you put in (SOL, coins, price), so the Truth Card compares
+  your liquidity with holding that same mix.
+- "coinCap": the most of the position that may sit in your coin (0 to 1). 0 by default, so coin exposure is opt-in.
+- "policy": the Evolution 2 rules, evolved in the backtest (/metrics). "mode": "coin" for your own coin: it only changes
+  the shape's width and how often it re-morphs; it never pulls your liquidity out and never sells your coin.
+- "marketMaker": off unless you turned it on; then it adds coin from your wallet above price.
 
 ARMOR (in settings.json, "armor")
 - Range Rescue: if price leaves the shape after the daily re-morph limit is used up, it rebuilds anyway, up to 6 times a day.
@@ -212,6 +230,36 @@ function zip(files: { name: string; data: Uint8Array }[]): Blob {
 
 let setup: any = null;
 
+// ---- Deposit choice (from /app: &mix=<sol|token|both>&dep=<sol>,<coin>,<price>,<at>) and the Evolution 2 policy ----
+type Mix = "sol" | "token" | "both";
+const MIXES: Mix[] = ["sol", "token", "both"];
+const MIX_NAME: Record<Mix, string> = { sol: "SOL only", token: "Tokens only", both: "SOL + Tokens" };
+const QS = new URLSearchParams(location.search);
+const urlMix: Mix = (MIXES as string[]).includes(QS.get("mix") || "") ? (QS.get("mix") as Mix) : "sol";
+/** What the user put in at deploy, from &dep (price = SOL per coin); null when the link didn't carry it. */
+const urlDeposit = (() => {
+  const p = (QS.get("dep") || "").split(",").map((x) => Number(x));
+  if (p.length < 3 || !p.slice(0, 4).every((x) => Number.isFinite(x) && x >= 0)) return null;
+  const r = (x: number) => Number(x.toPrecision(12));
+  return { sol: r(p[0]), coin: r(p[1]), price: r(p[2]), at: Math.round(p[3] || 0) || null };
+})();
+const kMix = (): Mix => { const v = (document.getElementById("ks-mix") as HTMLSelectElement | null)?.value as Mix; return (MIXES as string[]).includes(v) ? v : urlMix; };
+// the dev's own coin pool runs "coin" mode (never exits, never sells coin); a community LP on someone else's coin, "lp"
+const policyMode = () => (setup?.community ? "lp" : "coin") as "lp" | "coin";
+/** settings.policy: the evolved genes shipped with the site (site/policy/<mode>.json), exits always off by default. */
+async function kPolicy() {
+  const mode = policyMode();
+  let file: any = null;
+  try { const r = await fetch(`/policy/${mode}.json`); if (r.ok) file = await r.json(); } catch {}
+  const genes = file?.genes && typeof file.genes === "object" ? file.genes : undefined;
+  return { mode, ...(genes ? { genes } : {}), source: (genes && file?.source) || "default", allowExit: false };
+}
+/** settings.json keys for the deposit choice: mix, coinCap 0 (coin exposure is opt-in), deposit when the link had it. */
+function kMixSettings() {
+  const mix = kMix();
+  return { mix, coinCap: 0, ...(urlDeposit ? { deposit: urlDeposit } : {}) };
+}
+
 
 // ---- Keeper settings: chosen on this page, written into settings.json for you ----
 type KF = { id: string; label: string; def: number | boolean; min?: number; max?: number; step?: number; unit?: string; help?: string };
@@ -234,6 +282,8 @@ function renderKS() {
     h += `</div>`;
     if (setup.create) h += chk({ id: "ks-create", label: "Open a v3 pool at the v2 price", def: true, help: "Only after the v2 price holds steady." });
   } else {
+    h = `<div class="ksg"><div class="ksf"><label for="ks-mix">What's in your liquidity</label><select id="ks-mix">${MIXES.map((m) => `<option value="${m}"${m === urlMix ? " selected" : ""}>${MIX_NAME[m]}</option>`).join("")}</select>
+      <small>${QS.get("mix") ? "From the app. " : ""}The keeper re-deploys exactly this and never swaps.</small></div></div>` + h;
     h += chk({ id: "ks-engine", label: "Website engine instead of the Swarm", def: new URLSearchParams(location.search).get("engine") === "site",
       help: "The keeper runs the website's shape search itself, on your pool's own candles from Meteora. It keeps whichever shape scored best on the part of the history it didn't learn from (the evolved shape or a plain Meteora shape), re-morphs at that shape's own point, and searches again before a re-morph that price forces, at most every 12 hours. The Swarm, its quiet and sleep shapes and the Backstop are off in this mode." });
     if (lp) h += `<div class="ksg">${num({ id: "ks-back", label: "Share of your LP fees put back into your shape", def: 50, min: 0, max: 95, step: 5, unit: "%", help: "The rest goes to your wallet. 5% always goes to the Morph treasury." })}
@@ -267,6 +317,7 @@ function renderKS() {
     const box = $("ksf").querySelector(`.kxf[data-for="${c.id}"]`) as HTMLElement;
     c.addEventListener("change", () => { box.hidden = !c.checked; });
   });
+  document.getElementById("ks-mix")?.addEventListener("change", () => renderAuto());
   // show the limit right away when a number is out of range
   $("ksf").querySelectorAll('input[type="number"]').forEach((el: HTMLInputElement) => {
     el.addEventListener("change", () => { if (el.value.trim() !== "") el.value = String(kv(el.id, Number(el.value))); });
@@ -291,21 +342,23 @@ async function loadAuto() {
     for (const [id, key] of AUTO_FIELDS) document.getElementById(id)?.addEventListener("change", () => { locked.add(key); renderAuto(); });
     renderAuto();
   } catch (e: any) {
-    box.innerHTML = `<div class="ka"><b>Auto</b><p class="small mute" style="margin:6px 0 0">Couldn't read the coin right now (${esc(e?.message ?? e)}), so the standard settings are filled in. The keeper re-tunes itself once it's running.</p></div>`;
+    box.innerHTML = `<div class="ka"><b>Auto</b><p class="small mute" style="margin:6px 0 0">Couldn't read the coin right now (${esc(e?.message ?? e)}), so the standard settings are filled in. The keeper re-tunes itself once it's running.</p><p class="small mute" style="margin:6px 0 0">${esc(policyLine())}</p></div>`;
   }
 }
+const policyLine = () => `Deposit: ${MIX_NAME[kMix()]}, nothing swapped. Rules: ${policyMode() === "coin" ? "your coin's pool, so it never pulls out and never sells your coin" : "stays in the pool (exits off)"}.${QS.get("genome") ? " Starts from the genome in your link." : ""}`;
 function renderAuto() {
   if (!auto) return;
   const why = auto.reasons.map((x: string) => `<li>${esc(x)}</li>`).join("");
   $("kauto").innerHTML = `<div class="ka"><b>Auto: Jarvis set everything for ${esc(auto.symbol || "this coin")}</b>
     <p class="small mute" style="margin:6px 0 0">Nothing to fill in. He re-checks the coin every day once the keeper runs and re-tunes it.${locked.size ? ` You changed ${locked.size} setting${locked.size > 1 ? "s" : ""}; ${locked.size > 1 ? "those stay" : "that stays"} the way you set ${locked.size > 1 ? "them" : "it"}.` : ""}</p>
-    <ul>${why}</ul></div>`;
+    <ul>${why}<li>${esc(policyLine())}</li></ul></div>`;
 }
 // ---- Species (phase 4): start the Swarm from a genome, inherited newborns, the opt-in Multi-pool Router ----
 let keeperGenome: GenomeChoice | null = null;
 function renderSpecies() {
   const box = $("kspecies") as HTMLElement;
   keeperGenome = null;
+  const head = document.getElementById("kspecies-h"); if (head) head.hidden = !setup || !!setup.evm;
   if (!setup || setup.evm) { box.innerHTML = ""; return; }
   box.innerHTML = `<div id="kgenome"></div>
     <label class="kck"><input id="ks-inherit" type="checkbox" checked> <span>Newborns inherit<small>When Jarvis retires an agent, the newborn takes its width from the best genome of a coin like this one (Copy-Swarm), instead of a random width.</small></span></label>
@@ -445,17 +498,20 @@ async function download() {
     const sym = ($("sym").value.trim() || "coin").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10) || "COIN";
     const lp = !!setup.community;
     const back = kv("ks-back", 50) / 100;
+    const policy = await kPolicy();
     const split: any = { pool: back, owner: Math.round((0.95 - back) * 100) / 100, treasury: 0.05, treasuryWallet: setup.treasury || null };
     if (setup.referrer && setup.treasury) { split.referrer = setup.referrer; split.referral = setup.referralShare || 0.02; }
     const settings: any = lp ? {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.wallet,
       ...kBase(), creatorFeesToPool: false, topUpAtSol: 0, feeSplit: split, ...kExtras(), ...kArmor(),
       walletBudgetSol: Math.max(0, kv("ks-budget", 0)), ...(kv("ks-budget", 0) > 0 ? { walletSolReserve: 0.1, sweepMinSol: Math.min(0.2, Math.max(0.01, kv("ks-budget", 0))) } : {}),
+      ...kMixSettings(), policy,
       ...kSpecies(),
       auto: { enabled: true, locked: [...locked], profile: auto?.profile || null, at: auto?.at || null },
     } : {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.devWallet,
       ...kBase(), creatorFeesToPool: kc("ks-cfees", true), topUpAtSol: kv("ks-topup", 0.05), ...kExtras(), ...kArmor(),
+      ...kMixSettings(), policy,
       ...kSpecies(),
       auto: { enabled: true, locked: [...locked], profile: auto?.profile || null, at: auto?.at || null },
     };
@@ -489,7 +545,7 @@ async function download() {
     $("log").innerHTML = ""; setup = null; showDl(false);
   };
   $("net").addEventListener("change", netUI);
-  const qs = new URLSearchParams(location.search), q = qs.get("mint");
+  const qs = QS, q = qs.get("mint");
   if (qs.get("net") && NET[qs.get("net")!]) { $("net").value = qs.get("net"); netUI(); }
   if (qs.get("owner")) { $("owner").value = qs.get("owner"); ($("more") as HTMLDetailsElement).open = true; }
   if (q) { $("mint").value = q; lookup(); }

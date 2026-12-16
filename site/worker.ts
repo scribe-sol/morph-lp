@@ -1,7 +1,7 @@
 // Runs evolution off the main thread so the app stays smooth.
 import { decode } from "../src/core/genome.js";
 import { Candles, MarketPath, mirrorPath, synthPath, REGIMES, windowsFromCandles } from "../src/core/market.js";
-import { presetGrid, bidAskSol, SOL_DEPTHS } from "../src/core/presets.js";
+import { presetGrid, oneSidedByName, oneSidedGrid } from "../src/core/presets.js";
 import { makeRng } from "../src/core/rng.js";
 import { DEFAULT_SIM, score, SimParams } from "../src/core/sim.js";
 import { evolve, GenerationReport } from "../src/core/evolve.js";
@@ -14,6 +14,11 @@ type Start = {
   pop: number;
   seed: number;
   risk: number;
+  /**
+   * One-sided setups to score, by row name: `solbid-<depth>` (SOL bid wall below price) and `tokask-<depth>` (token sell
+   * wall above price). Omitted → every default depth of both. Unknown names are skipped.
+   */
+  candidates?: string[];
 };
 
 let gen: Generator<GenerationReport> | null = null;
@@ -81,10 +86,14 @@ onmessage = (e: MessageEvent) => {
     const f = p.name.split("-")[0];
     if (!fam.has(f) || fam.get(f)!.s.fitness < sc.fitness) fam.set(f, { name: p.name, s: sc, genes: Array.from(p.genes) });
   }
-  // One-sided SOL Bid-Ask ladders, placed once: judged against simply holding the SOL.
-  for (const d of SOL_DEPTHS) {
-    const shape = bidAskSol(d, sim.binStep);
-    fam.set(`solbid${d}`, { name: `solbid-${d}`, s: score(shape, test, sim, risk), genes: undefined as any, shape } as any);
+  // One-sided Bid-Ask walls, placed once. With the default "deposit" yardstick each is judged against holding its own
+  // side: a SOL bid wall (solbid-*) against holding the SOL, a token sell wall (tokask-*) against holding the coin.
+  const oneSided = s.candidates
+    ? s.candidates.map((n) => oneSidedByName(n, sim.binStep)).filter((r): r is NonNullable<typeof r> => !!r)
+    : oneSidedGrid(sim.binStep);
+  for (const r of oneSided) {
+    if (fam.has(r.name)) continue;
+    fam.set(r.name, { name: r.name, s: score(r.shape, test, sim, risk), genes: undefined as any, shape: r.shape, side: r.side, depth: r.depth } as any);
   }
   postMessage({ type: "presets", rows: [...fam.values()] });
   gen = evolve(train, { population: s.pop, generations: s.gens, seed: s.seed, riskAversion: risk, immigrants: 3, sim });

@@ -44,7 +44,15 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
 <style>
 #morph1 h1{font-size:clamp(30px,4.4vw,46px)}
 #morph1 .lead{max-width:760px;margin:6px 0 16px}
-#morph1 .src .sol{width:170px;flex:none}
+#morph1 .deprow{display:flex;flex-wrap:wrap;align-items:flex-end}
+#morph1 .deprow .grow{flex:1 1 280px}
+#morph1 .deprow .depsel{width:160px;flex:none}
+#morph1 .deprow .sol{width:150px;flex:none}
+#morph1 .deprow .tok{width:200px;flex:none}
+.toklbl{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.tokmax{background:none;border:0;padding:0;font:500 14px Geist,sans-serif;color:var(--acc);cursor:pointer;text-decoration:underline}
+.depnote{font-size:14px;color:var(--mute);margin:8px 0 0;min-height:1.4em}
+.depmore{margin-top:6px}
 #morph1 #morphit{min-width:150px;font-size:17px;white-space:nowrap}
 .msteps{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:8px}
 .msteps li{display:flex;gap:10px;align-items:baseline;font-size:15px}
@@ -55,34 +63,28 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
 .msteps li.err{color:#b3261e}
 .msteps li small{color:var(--mute)}
 @keyframes spin{to{transform:translateY(4px) rotate(360deg)}}
-.mopts{margin-top:12px}
-.mopts summary{cursor:pointer;font-size:15px;min-height:32px}
-.mgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:10px}
 .mf{display:flex;flex-direction:column;gap:6px}
 .mf small{color:var(--mute);font-size:13px;line-height:1.35}
 .mf select,.mf input[type=number]{min-height:40px}
 .mck{display:flex;align-items:center;gap:8px}
 .mck input{width:18px;height:18px;accent-color:var(--acc)}
 .mrow{display:flex;align-items:center;gap:8px}.mrow input{width:90px}
-@media(max-width:780px){.mgrid{grid-template-columns:1fr}}
-@media(max-width:640px){#morph1 .src .sol{width:100%;grid-column:1/-1}#morph1 #morphit{grid-column:1/-1;width:100%;min-width:0}}
+@media(max-width:640px){#morph1 .deprow .grow{flex-basis:100%}#morph1 .deprow .depsel,#morph1 .deprow .sol,#morph1 .deprow .tok{flex:1 1 140px;width:auto}#morph1 #morphit{flex-basis:100%;width:100%;min-width:0}}
 </style>
     <ol class="flow" aria-label="Steps"><li><a href="/launch"><b>1</b>Launch a coin <span class="opt">optional</span></a></li><li><a href="/app" aria-current="step"><b>2</b>Add liquidity</a></li><li><a href="/keeper"><b>3</b>Run it 24/7</a></li></ol>
     <h1>Add Morph liquidity</h1>
-    <p class="mute lead">Any coin, any wallet. Paste the coin's address, choose how much SOL, press Deploy. Morph reads the coin (holders, authorities, volume, how hard it swings), picks a shape from its real trading and deploys it. You approve each step in your wallet.</p>
-    <div class="src">
+    <p class="mute lead">Any coin, any wallet. Paste the coin's address, choose what to put in (SOL, the coin, or both) and how much, press Deploy. Morph reads the coin (holders, authorities, volume, how hard it swings), picks a shape from its real trading and deploys it. You approve each step in your wallet.</p>
+    <div class="src deprow">
       <div class="grow"><label for="coin">Coin address</label><input id="coin" type="text" autocomplete="off" spellcheck="false" placeholder="Paste a token address"></div>
-      <div class="sol"><label for="solin">SOL to put in</label><input id="solin" type="number" min="0" step="any" value="0.5"></div>
+      <div class="depsel"><label for="depmix">Deposit</label><select id="depmix"><option value="sol">SOL</option><option value="token">Tokens</option><option value="both">SOL + Tokens</option></select></div>
+      <div class="sol" id="solbox"><label for="solin">SOL to put in</label><input id="solin" type="number" min="0" step="any" value="0.5"></div>
+      <div class="tok" id="tokbox" hidden><div class="toklbl"><label for="tokin">Tokens to put in</label><button type="button" class="tokmax" id="tokmax">Max</button></div><input id="tokin" type="number" min="0" step="any" placeholder="0"></div>
       <button class="btn primary" id="morphit">Deploy</button>
     </div>
-    <details class="mopts" id="mopts"><summary>Coin options <span class="mute">(optional)</span></summary>
-      <div class="mgrid">
-        <div class="mf"><label for="coinin">Also add coin from your wallet</label><input id="coinin" type="number" min="0" step="any" placeholder="auto"><small>Empty: Morph uses the coin you already hold, up to what the shape needs. 0: SOL only.</small></div>
-        <div class="mf"><label for="coingap">Coin side starts</label><select id="coingap"><option value="0">at the price</option><option value="5">5% above the price</option><option value="10">10% above the price</option><option value="20">20% above the price</option></select><small>Your coin only starts selling once the price has risen that much.</small></div>
-        <div class="mf mbuy"><label class="mck"><input id="buyon" type="checkbox"> Also buy some of the coin</label><div class="mrow"><input id="buypct" type="number" min="1" max="50" step="1" value="25" disabled><span>% of the SOL above</span></div><small>A one-time swap on the coin's own Meteora pool before the deposit, so a wallet with none of the coin still gets both sides. Max 50%. Refused if it would move the price more than 3%. You approve it in your wallet.</small></div>
-        <div class="mf"><label class="mck"><input id="forceon" type="checkbox"> Deploy anyway</label><small>Morph stops when the coin read finds warning signs (a live freeze authority, a fresh graduation, a fast drop). Tick this to deploy past them, at your own risk.</small></div>
-      </div>
-    </details>
+    <p class="depnote" id="depnote"></p>
+    <details class="more depmore" id="depmore" hidden><summary>More options</summary><div>
+      <div class="mf mbuy"><label class="mck"><input id="buyon" type="checkbox"> Also buy some of the coin</label><div class="mrow"><input id="buypct" type="number" min="1" max="50" step="1" value="25" disabled><span>% of the SOL above</span></div><small>Off unless you tick it. A one-time swap on the coin's own Meteora pool before the deposit. Max 50%. Refused if it would move the price more than 3%. You approve it in your wallet.</small></div>
+    </div></details>
     <div id="genomebox"></div>
     <ol class="msteps" id="msteps"></ol>
   </section>
