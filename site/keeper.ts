@@ -1,4 +1,5 @@
 import { getRef } from "./ref";
+import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./genome-ui";
 // One-click keeper: paste a coin address, download a ready-to-run keeper folder for it.
 // The folder holds the keeper program, settings filled in for this coin, and an empty dev-key.txt.
 // The dev's private key is only ever typed into that file on their own PC; this page never sees it.
@@ -66,6 +67,13 @@ PHASE 2
   price re-morphs (out of range still rebuilds straight away), 3% slippage and no market-maker top-ups.
 - JIT Watch: reads the pool's recent transactions and counts wallets that add liquidity right before swaps and pull
   it out seconds later. Shown on the dashboard; nothing to set.
+
+SPECIES (phase 4)
+- "genome": the Shape Genome the Swarm starts from (a Copy-Swarm id "<pool>:<owner>", or a genome object from a file).
+  Only set if you picked one on the keeper page. The Swarm keeps evolving it on your own pool.
+- "inherit": when Jarvis retires an agent, the newborn takes its width from the best genome of a similar coin. On by default.
+- "router": the Multi-pool Router moves liquidity between this coin's pools, toward where its volume trades. Off unless you
+  ticked it ("router": { "enabled": true }).
 
 SITE ENGINE ("shape": { "engine": "site" }, off unless you ticked it on the keeper page)
 - Instead of the Swarm, the keeper runs the website's shape search itself on this pool's own 5-minute candles
@@ -151,6 +159,13 @@ PHASE 2
   price re-morphs (out of range still rebuilds straight away), 3% slippage and no market-maker top-ups.
 - JIT Watch: reads the pool's recent transactions and counts wallets that add liquidity right before swaps and pull
   it out seconds later. Shown on the dashboard; nothing to set.
+
+SPECIES (phase 4)
+- "genome": the Shape Genome the Swarm starts from (a Copy-Swarm id "<pool>:<owner>", or a genome object from a file).
+  Only set if you picked one on the keeper page. The Swarm keeps evolving it on your own pool.
+- "inherit": when Jarvis retires an agent, the newborn takes its width from the best genome of a similar coin. On by default.
+- "router": the Multi-pool Router moves liquidity between this coin's pools, toward where its volume trades. Off unless you
+  ticked it ("router": { "enabled": true }).
 
 SITE ENGINE ("shape": { "engine": "site" }, off unless you ticked it on the keeper page)
 - Instead of the Swarm, the keeper runs the website's shape search itself on this pool's own 5-minute candles
@@ -286,7 +301,27 @@ function renderAuto() {
     <p class="small mute" style="margin:6px 0 0">Nothing to fill in. He re-checks the coin every day once the keeper runs and re-tunes it.${locked.size ? ` You changed ${locked.size} setting${locked.size > 1 ? "s" : ""}; ${locked.size > 1 ? "those stay" : "that stays"} the way you set ${locked.size > 1 ? "them" : "it"}.` : ""}</p>
     <ul>${why}</ul></div>`;
 }
-const showDl = (v: boolean) => { $("dl").hidden = !v; $("kset").hidden = !v; if (v) { renderKS(); loadAuto(); } };
+// ---- Species (phase 4): start the Swarm from a genome, inherited newborns, the opt-in Multi-pool Router ----
+let keeperGenome: GenomeChoice | null = null;
+function renderSpecies() {
+  const box = $("kspecies") as HTMLElement;
+  keeperGenome = null;
+  if (!setup || setup.evm) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div id="kgenome"></div>
+    <label class="kck"><input id="ks-inherit" type="checkbox" checked> <span>Newborns inherit<small>When Jarvis retires an agent, the newborn takes its width from the best genome of a coin like this one (Copy-Swarm), instead of a random width.</small></span></label>
+    ${routerCheckbox("ks-router")}`;
+  genomePicker($("kgenome"), {
+    initial: new URLSearchParams(location.search).get("genome"),
+    onChange: (c) => { keeperGenome = c; },
+    note: "The keeper starts its Swarm from this genome (widths and shares) and keeps evolving it on your pool. A Copy-Swarm genome goes into settings.json as its id and gives its creator credit; a file goes in as the genome itself.",
+  });
+}
+/** Species keys for settings.json: genome only when chosen, router only when ticked. */
+function kSpecies() {
+  const g = genomeSetting(keeperGenome);
+  return { ...(g !== undefined ? { genome: g } : {}), inherit: { enabled: kc("ks-inherit", true) }, ...(kc("ks-router", false) ? { router: { enabled: true } } : {}) };
+}
+const showDl = (v: boolean) => { $("dl").hidden = !v; $("kset").hidden = !v; if (v) { renderKS(); renderSpecies(); loadAuto(); } };
 // a number field clamped to its own min/max; the default when empty
 const kv = (id: string, d: number) => {
   const el = document.getElementById(id) as HTMLInputElement | null; if (!el) return d;
@@ -416,10 +451,12 @@ async function download() {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.wallet,
       ...kBase(), creatorFeesToPool: false, topUpAtSol: 0, feeSplit: split, ...kExtras(), ...kArmor(),
       walletBudgetSol: Math.max(0, kv("ks-budget", 0)), ...(kv("ks-budget", 0) > 0 ? { walletSolReserve: 0.1, sweepMinSol: Math.min(0.2, Math.max(0.01, kv("ks-budget", 0))) } : {}),
+      ...kSpecies(),
       auto: { enabled: true, locked: [...locked], profile: auto?.profile || null, at: auto?.at || null },
     } : {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.devWallet,
       ...kBase(), creatorFeesToPool: kc("ks-cfees", true), topUpAtSol: kv("ks-topup", 0.05), ...kExtras(), ...kArmor(),
+      ...kSpecies(),
       auto: { enabled: true, locked: [...locked], profile: auto?.profile || null, at: auto?.at || null },
     };
     const enc = new TextEncoder();

@@ -14,6 +14,7 @@ const GROUPS: [string, [string, string, string][]][] = [
     ["/live#swarm", "The Swarm", "Agents, Jarvis, memory"],
     ["/replay", "Replays", "Every re-morph, rebuilt from chain"],
     ["/coins", "Coins on Morph", "Every coin running Morph"],
+    ["/genomes", "Genomes", "Copy a Swarm that works"],
     ["/stats", "Stats and proof", "Totals, weekly, signed reports"],
     ["/metrics", "Metrics", "Morph vs holding 50/50, live and tested"],
   ]],

@@ -32,7 +32,7 @@
 </nav></header>
 <main class="wrap doc">
   <nav aria-label="Docs sections">
-    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#hosted">Run it here</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
+    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#hosted">Run it here</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#genome">Shape Genome</a><a href="#inherit">Inherited newborns</a><a href="#copy-swarm">Copy-Swarm</a><a href="#router">Multi-pool Router</a><a href="#api">API and webhooks</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
   </nav>
   <article>
     <h2 id="start">Quick start</h2>
@@ -170,6 +170,63 @@
     <p><b>Launch Armor.</b> A pool's first hours are its wildest. For the first 6 hours after the Meteora pool was created, the keeper runs a shape 50% wider for the first half, easing back to normal by the end; waits 3 minutes after a re-morph before re-morphing again for a price drift (out of range still rebuilds straight away); allows 3% slippage on its own moves; and pauses market-maker top-ups. Change it with <code>"launchArmor": { "hours": 6, "widen": 1.5, "minMinutesBetween": 3, "slippagePct": 3 }</code>, or turn it off on the keeper page.</p>
     <p><b>Regime.</b> Every 5 minutes the keeper reads the pool's last two hours of 5-minute candles and names what the market is doing: <i>pump</i> or <i>dump</i> (15% or more in an hour, mostly one way), <i>trend up</i> or <i>trend down</i> (4% or more, mostly one way), <i>chop</i> (back and forth) or <i>quiet</i> (trading under a quarter of the hour before). When the regime changes, two reads in a row, the Swarm evolves right away (once the generation is 15 minutes old) instead of waiting for the end of the hour, so the shape adapts to the new market instead of re-centring the old one. Each change is in the alerts. Turn it off with <code>"regime": { "enabled": false }</code>.</p>
     <p>All of phase 2 is on by default in keepers downloaded from Dec 15, 2026.</p>
+
+    <h2 id="genome">Shape Genome</h2>
+    <p>Phase 4 of the roadmap, Species, lets a Swarm that works on one coin be copied to another. A <b>Shape Genome</b> is what a Swarm learned on one pool, in one small JSON file: each agent's half-width (bins either side of price) and share of the liquidity, the share held in the Backstop's 2% pool, and the quiet and sleep thresholds. It also records where it came from (<code>origin</code>), what it was copied from (<code>parent</code>), the pool's traits when it was taken, and its results.</p>
+    <pre><code>{
+  "kind": "morph-genome",
+  "v": 1,
+  "name": "Generation 42",
+  "widths": { "scalper": 12, "flank": 30, "backstop": 48 },
+  "weights": { "scalper": 0.45, "flank": 0.35, "backstop": 0.2 },
+  "fee": { "backstopShare": 0.15 },
+  "sleep": { "enterPct": 0.4, "exitPct": 0.7, "sleepPct": 0.15, "wakePct": 0.35 },
+  "origin": { "pool": "&lt;pool&gt;", "owner": "&lt;wallet&gt;", "mint": "&lt;coin&gt;", "generation": 42 },
+  "traits": { "turnover": 3.2, "hourlyVolPct": 4.1, "binStep": 100 },
+  "results": { "vsHoldPct": 2.4, "feesPerSolDay": 0.012, "days": 5.5 }
+}</code></pre>
+    <p><b>Limits.</b> Every genome is checked and clamped before it is used, so a hand-edited file can never make a shape the keeper wouldn't make itself: Scalper 5 to 40 bins, Flank and Backstop 10 to 60, the whole shape at most 120 bins either side of price; each share between 10% and 75%, adding up to 100%; the 2% pool's share at most 50%; sleep and quiet thresholds within the keeper's own ranges. Anything clamped is listed when you load the file.</p>
+    <p><b>Export and apply.</b> On <a href="/live">/live</a>, the Swarm tab exports the running Swarm's genome as a file. Load a genome on <a href="/app">/app</a> or <a href="/run">/run</a> (or open <code>/app?genome=&lt;id&gt;</code> or <code>/run?genome=&lt;id&gt;</code> from the <a href="/genomes">Genomes</a> board), or set it in the keeper's settings.json as <code>"genome"</code>: either the genome object itself, or a genome id (<code>"&lt;pool&gt;:&lt;owner&gt;"</code>) that the keeper fetches from <code>/api/genomes</code>. A seeded Swarm starts from the genome's widths and shares at generation 1; its fees, losses and results are its own pool's, and it keeps evolving from there.</p>
+
+    <h2 id="inherit">Inherited newborns</h2>
+    <p>When <a href="#jarvis">Jarvis</a> retires an agent that keeps failing, the newborn no longer has to start from a random width. With <code>"inherit": { "enabled": true }</code> (on by default), the keeper looks for genomes that did well on coins with similar trading: a similar day's volume relative to liquidity, similar hourly volatility, and the same bin step counting a little. The newborn takes its width from one of them. If no genome is similar enough, it falls back to a random width as before. Only the width is inherited; the newborn still starts with the minimum share and has to earn more. Turn it off with <code>"inherit": { "enabled": false }</code>.</p>
+
+    <h2 id="copy-swarm">Copy-Swarm</h2>
+    <p>The <a href="/genomes">Genomes</a> board lists the genome of every Swarm whose keeper has published a signed report in the last 3 days, for coins running on Morph: the pool and wallet must be a registered Morph coin (its dev wallet built a Morph deploy or re-morph) or a keeper run with <a href="#hosted">Run it here</a>. For each one it shows the shape, value vs simply holding (from the keeper's signed <a href="#armor">Truth Card</a>), fees per 1 SOL of liquidity per day, how many days and generations it has run, and what it was seeded from. These results are the keepers' own signed reports, not numbers Morph checked on-chain.</p>
+    <ul>
+      <li><b>Ranking.</b> A score adds value vs holding (in %) and 100 times the fees per SOL per day. A genome with less than 7 days behind it counts only in part (at least a tenth), so a lucky first day doesn't top the board.</li>
+      <li><b>Days.</b> Counted from the earliest of the lineage's first daily snapshot, the Truth Card's start and the Swarm's own generation clock, with at least one hour. Earlier start, lower per-day numbers.</li>
+      <li><b>Credit.</b> Every copy records its parent. A genome's <b>copies</b> count is how many other Swarms (registered Morph coins or hosted keepers) were seeded from it, and its creator gets a <code>genome-copied</code> webhook each time. Any genome can still be read by id to seed from, even one that isn't on the board.</li>
+    </ul>
+    <p>Results on one coin say little about the next one. A copied genome is a starting point, not a promise.</p>
+
+    <h2 id="router">Multi-pool Router</h2>
+    <p>A coin can have more than one Meteora pool. The Router is <b>off by default</b>; opt in with <code>"router": { "enabled": true }</code>. When on, the keeper weights its liquidity across the coin's pools by each pool's last 24 hours of volume, so more of it sits where the trading is. Moves between the main pool and the 2% pool use the same path as the <a href="#instinct">Fee Ladder</a>, with the same limits. The keeper's report shows the current weights under <code>router</code>.</p>
+
+    <h2 id="api">API and webhooks</h2>
+    <p>Public, read-only JSON endpoints. <code>/api/genomes</code> and <code>/api/webhooks</code> can be called from any website; the others are meant for servers.</p>
+    <div class="tw"><table>
+      <tr><th>Endpoint</th><th>Returns</th></tr>
+      <tr><td><code>GET /api/swarm?pool=&amp;owner=</code></td><td>The latest signed Swarm report for a pool and keeper wallet: <code>agents</code>, <code>history</code>, <code>armor.truth</code>, <code>instinct</code>, <code>genome</code>, <code>seededFrom</code>, <code>router</code>. <code>{ "none": true }</code> if there is none.</td></tr>
+      <tr><td><code>GET /api/genomes</code></td><td><code>{ genomes: [...], at }</code>, best first, at most 100. Each: <code>{ id, name, genome, pool, owner, mint, results: { feesPerSolDay, netPerSolDay, vsHoldPct, generations, days }, score, copies, parentId, updatedAt }</code>. Rebuilt at most every 10 minutes.</td></tr>
+      <tr><td><code>GET /api/genomes?id=&lt;pool&gt;:&lt;owner&gt;</code></td><td><code>{ genome, entry }</code>, or 404 <code>{ "none": true }</code>. <code>entry.verified</code> says whether it's a Morph coin or hosted keeper (only those are ranked).</td></tr>
+      <tr><td><code>GET /api/genomes?library=1&amp;turnover=&amp;hourlyVolPct=&amp;binStep=&amp;exclude=</code></td><td><code>{ genomes: [{ id, name, genome, score, similarity }] }</code>: up to 30 genomes with a score above 0 and similarity of at least 0.3 to the traits given, best similarity × score first.</td></tr>
+      <tr><td><code>GET /api/positions?pool=&amp;owner=</code></td><td>A wallet's positions in one pool, the shape's centre and drift.</td></tr>
+      <tr><td><code>GET /api/mine?owner=</code></td><td>Every Meteora DLMM position a wallet holds, grouped by pool.</td></tr>
+      <tr><td><code>GET /api/webhooks?owner=</code></td><td>A wallet's webhooks, each url cut down to its host.</td></tr>
+    </table></div>
+    <h3>Webhooks</h3>
+    <p>A wallet can register up to 5 https URLs to receive a POST when its Swarm does something. Events: <code>generation</code> (a new generation started), <code>death</code> (Jarvis replaced an agent), <code>rollback</code> (Jarvis brought back an earlier generation's genome), <code>sleep</code> and <code>wake</code>, <code>out-of-range</code> (price left the shape), and <code>genome-copied</code> (someone seeded a Swarm from your genome). Add <code>pool</code> to hear about one pool only. For a keeper run with <a href="#hosted">Run it here</a>, hooks on the dev wallet hear its keeper's events too.</p>
+    <p>To add one, sign the exact JSON string <code>{"kind":"morph-webhook-add","owner","url","events":[...],"pool"?,"at"}</code> with the owner wallet (ed25519, like signing a message in Phantom; <code>at</code> is the time in milliseconds and must be within 10 minutes) and send <code>POST /api/webhooks { "body": "&lt;that string&gt;", "sig": "&lt;base58 signature&gt;" }</code>. Remove one with <code>DELETE /api/webhooks</code>, signing <code>{"kind":"morph-webhook-remove","owner","url","at"}</code> the same way. Each signed request works once: its <code>at</code> must be later than the last request taken for that wallet, so sign a new one each time. URLs must be https, at most 300 characters, and point at a public address; the host is looked up again before every delivery, and a delivery is skipped if it points anywhere private.</p>
+    <p>Each delivery is a POST with a JSON body <code>{ "event", "pool", "owner", "at", "data" }</code> and a <code>morph-webhooks</code> user agent, sent when the keeper's next signed report arrives. It waits at most 3 seconds, doesn't follow redirects and isn't retried, so treat webhooks as a quick heads-up and read <code>/api/swarm</code> for the full state.</p>
+    <h3>JS client</h3>
+    <pre><code>import { getGenomes, getGenome, getLibrary, getSwarm, getPositions, addWebhook, removeWebhook } from "https://morphliquidity.fun/sdk/morph.mjs";
+
+const { genomes } = await getGenomes();
+const best = await getGenome(genomes[0].id);           // { genome, entry }
+// signer: sign the exact body string with the owner wallet, return the base58 signature
+const signer = async (body) =&gt; bs58.encode((await window.solana.signMessage(new TextEncoder().encode(body))).signature);
+await addWebhook(signer, { owner: window.solana.publicKey.toBase58(), url: "https://example.com/morph", events: ["death", "out-of-range"] });</code></pre>
 
     <h2 id="extras">Extras (off unless you turn them on)</h2>
     <h3>Market maker</h3>

@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genomes · Copy-Swarm · Morph liquidity</title>
+<meta name="description" content="Shape Genomes from every live Morph Swarm, ranked by value vs holding and fees per SOL per day. Download one, or seed your own Swarm from it.">
+<link rel="icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+.livehead{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;margin:26px 0 6px}
+.livehead h1{font-size:clamp(28px,4.4vw,46px);margin:0}
+.totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:20px 0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.stat small{display:block;color:var(--mute);font-size:13px;margin-bottom:4px}
+.stat b{font:500 22px/1.2 Geist,sans-serif;font-variant-numeric:tabular-nums}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px;margin:10px 0 40px}
+.g{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;scroll-margin-top:20px}
+.g:target{border-color:var(--acc)}
+.gh{display:flex;align-items:flex-start;gap:12px;margin-bottom:12px}
+.rk{font:600 15px Geist,sans-serif;color:var(--acc);padding-top:3px}
+.nm{font:500 18px/1.2 Geist,sans-serif}.sub{color:var(--mute);font-size:13px}.sub a{color:inherit}
+.cp{margin-left:auto;flex:none;font-size:12px;padding:3px 9px;border-radius:999px;background:light-dark(#e9ddff,#2d2340);color:var(--acc)}
+.shape{display:grid;gap:6px;margin:0 0 12px}
+.ag{position:relative;display:grid;grid-template-columns:80px 1fr auto;gap:8px;font-size:14px;padding:5px 8px;border-radius:6px;overflow:hidden;border:1px solid var(--line)}
+.ag span{color:var(--mute)}.ag b{font-weight:500;font-variant-numeric:tabular-nums}.ag i{font-style:normal;font-variant-numeric:tabular-nums}
+.ag em{position:absolute;left:0;bottom:0;height:3px;background:var(--acc);opacity:.7}
+.g dl{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;margin:0 0 10px}
+.g dt{color:var(--mute);font-size:12px}.g dd{margin:0;font:500 15px Geist,sans-serif;font-variant-numeric:tabular-nums}
+.g dd.good{color:light-dark(#1d7a3a,#7bd88f)}.g dd.bad{color:var(--bad)}
+.lin{font-size:13px;margin-bottom:12px}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+.btn.sm{min-height:36px;padding:0 14px;font-size:14px}
+.empty,.cta{background:var(--card);border:1px dashed var(--acc);border-radius:14px;padding:18px}
+.cta{margin-bottom:40px}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <div><a class="btn primary" href="/app">Start</a><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
+</nav></header>
+<main class="wrap">
+  <div class="livehead"><h1>Genomes</h1></div>
+  <p class="mute">A Shape Genome is what a Swarm learned on one pool: each agent's width and share of the liquidity, plus its fee and sleep settings, in one small file. You can seed your own Swarm from any genome below; your pool's results then count only for your pool. The creator is credited on every copy, and the copies count shows how many Swarms were seeded from it.</p>
+  <p class="mute small">Ranked by a score that adds value vs simply holding (from each keeper's signed Truth Card) and fees per 1 SOL of liquidity per day. A genome counts fully once it has run 7 days. Past results on one coin say little about the next coin. LP positions can lose money. <a href="/docs#copy-swarm">How the board works</a></p>
+  <div class="totals">
+    <div class="stat"><small>Genomes on the board</small><b id="t-n">—</b></div>
+    <div class="stat"><small>Copies made</small><b id="t-copies">—</b></div>
+    <div class="stat"><small>Top vs holding</small><b id="t-best">—</b></div>
+    <div class="stat"><small>Last update</small><b id="t-upd">—</b></div>
+  </div>
+  <div class="grid" id="grid"><p class="mute">Loading…</p></div>
+  <div class="cta"><b>Put your genome on the board.</b> <span class="mute">Run the Swarm with a keeper and its genome shows up here from its signed reports. Developers: the board is also at <code>/api/genomes</code> (<a href="/docs#api">API and webhooks</a>).</span></div>
+</main>
+<footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs">Docs</a></span></div></footer>
+<script src="/genomes.js"></script>
+<script src="/menu.js" defer></script>
+</body>
+</html>

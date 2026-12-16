@@ -2,6 +2,7 @@
 import { connectWallet, findProvider, toast, canWalletSend, walletSendOne } from "./wallet";
 import bs58 from "bs58";
 import { hostedMessage } from "../netlify/lib/hosted.mjs";
+import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./genome-ui";
 
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id) as HTMLInputElement;
@@ -10,15 +11,49 @@ const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 let wallet: { provider: any; address: string } | null = null;
 let found: { pool: string; name: string; symbol: string; tvl: number } | null = null;
 let timer = 0;
+let hostedGenome: GenomeChoice | null = null;
+let keepers: any[] = [];
+let picker: ReturnType<typeof genomePicker>;
 
 const b64 = (u: Uint8Array) => { let s = ""; u.forEach((c) => (s += String.fromCharCode(c))); return btoa(s); };
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
+// Options chosen on this page for a start (enroll / resume): the genome only when picked, the Router only when the
+// user changed the checkbox and it differs from what this keeper already has (off for a new one). Leaving it out keeps
+// the keeper's current Router setting. Nothing chosen = the same message as before.
+let routerTouched = false;
+const routerBox = () => document.getElementById("h-router") as HTMLInputElement | null;
+const routerOf = (pool: string) => keepers.find((k) => k.pool === pool)?.settings?.router === true;
+function startOptions(pool: string): { genome?: any; router?: boolean } {
+  const out: { genome?: any; router?: boolean } = {};
+  const g = genomeSetting(hostedGenome); if (g !== undefined) out.genome = g;
+  if (routerTouched) {
+    const want = !!routerBox()?.checked;
+    if (want !== routerOf(pool)) out.router = want;
+  }
+  return out;
+}
+// until the user touches it, the checkbox shows the keepers' current Router setting (when they all agree)
+function syncRouterBox() {
+  const box = routerBox(); if (!box || routerTouched) return;
+  const vals = [...new Set(keepers.filter((k) => k.settings && typeof k.settings.router === "boolean").map((k) => k.settings.router as boolean))];
+  box.checked = vals.length === 1 ? vals[0] : false;
+}
+
 async function sign(action: "enroll" | "withdraw" | "resume", pool: string) {
+  if (action !== "withdraw") {
+    // a ?genome= link must have loaded first (or the user must agree to start without it)
+    const l = picker.link();
+    if (l.state === "loading") { toast("Loading genome…"); await l.wait; }
+    const now = picker.link();
+    if (now.state === "failed" && !hostedGenome && !confirm(`The genome from your link didn't load (${now.error}). Start without it?`))
+      throw new Error("Not started: pick a genome or start without one.");
+  }
   const at = Date.now();
-  const signed = await wallet!.provider.signMessage(new TextEncoder().encode(hostedMessage(action, { owner: wallet!.address, pool, at })), "utf8");
+  const opts = action === "withdraw" ? {} : startOptions(pool);
+  const signed = await wallet!.provider.signMessage(new TextEncoder().encode(hostedMessage(action, { owner: wallet!.address, pool, at, ...opts })), "utf8");
   const sig = bs58.encode(signed.signature ?? signed);
-  const r = await fetch("/api/hosted", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, owner: wallet!.address, pool, at, sig }) });
+  const r = await fetch("/api/hosted", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, owner: wallet!.address, pool, at, sig, ...opts }) });
   const j = await r.json(); if (!r.ok) throw new Error(j.error || "that didn't go through");
   return j;
 }
@@ -92,11 +127,14 @@ async function refresh() {
   try {
     const r = await fetch(`/api/hosted?owner=${wallet.address}`); const j = await r.json();
     const list = (j.keepers || []) as any[];
+    keepers = list;
+    syncRouterBox();
     $("mine").innerHTML = !list.length ? "" : `<h2>Your keepers</h2>` + list.map((k) => {
       return `<div class="card"><div class="row"><b>Pool ${esc(short(k.pool))}</b><span class="tag ${k.status === "failed" ? "warn" : k.status === "running" ? "ok" : ""}">${esc(STATUS[k.status] || k.status)}</span></div>
         ${k.keeper ? `<p class="small">Keeper wallet <a href="https://solscan.io/account/${esc(k.keeper)}" target="_blank" rel="noopener">${esc(short(k.keeper))}</a> · <a href="/me?wallet=${esc(k.keeper)}">positions</a> · <a href="#" data-copy="${esc(k.keeper)}">copy</a></p>
         <p class="small mute">Creator fees: on pump.fun, add this keeper wallet as your coin's fee recipient (pump.fun allows one change after launch). Fees then go into the pool automatically.</p>` : ""}
         ${k.note && ["failed", "withdrawing"].includes(k.status) ? `<p class="small mute">${esc(k.note)}</p>` : ""}
+        ${settingsLine(k.settings)}
         ${k.keeper && ["ready", "running"].includes(k.status) ? `<div class="dep"><label>SOL (0.6+ to start) <input id="sol-${esc(k.pool)}" type="number" min="0" step="0.01" placeholder="0.6"></label><button class="btn primary" data-dep="${esc(k.pool)}">Send SOL</button></div>` : ""}
         <div class="acts">${k.keeper && k.status !== "withdrawn" ? `<button class="btn" data-act="withdraw" data-pool="${esc(k.pool)}">${k.status === "withdrawing" ? "Ask again to withdraw" : "Withdraw"}</button>` : ""}
         ${k.keeper && ["withdrawn", "failed"].includes(k.status) ? `<button class="btn" data-act="resume" data-pool="${esc(k.pool)}">Start again</button>` : ""}
@@ -104,6 +142,27 @@ async function refresh() {
     }).join("");
     if (list.some((k) => ["creating", "withdrawing"].includes(k.status))) timer = window.setTimeout(refresh, 5000);
   } catch { timer = window.setTimeout(refresh, 15000); }
+}
+
+// what a hosted keeper was started with (genome, Router), from the site's public summary
+function settingsLine(s: any) {
+  if (!s || (!s.genome && s.router == null)) return "";
+  const g = s.genome ? (s.genome.id ? `genome <a href="/genomes">${esc(short(s.genome.id.split(":")[0]))}</a> (Copy-Swarm)` : `genome \u201c${esc(s.genome.name || "from a file")}\u201d (file)`) : "";
+  const r = s.router == null ? "" : `Multi-pool Router ${s.router ? "on" : "off"}`;
+  return `<p class="small mute">Started with: ${[g, r].filter(Boolean).join(" · ")}</p>`;
+}
+
+// ---- options for the next start: a genome to start from, and the opt-in Multi-pool Router ----
+{
+  const box = $("hopts") as unknown as HTMLElement;
+  box.innerHTML = `<div id="h-genome"></div>${routerCheckbox("h-router", "A hosted keeper wallet's Turnkey policy only allows its own pool, so moves into the coin's other pools are refused for now.")}
+    <p class="small mute" style="margin:6px 0 0">These go with your next Start (or Start again). Hosted keepers: newborn agents inherit from similar coins' genomes. The Router box shows your keeper's current setting; it only changes if you change it.</p>`;
+  routerBox()?.addEventListener("change", () => { routerTouched = true; });
+  picker = genomePicker(document.getElementById("h-genome")!, {
+    initial: new URL(location.href).searchParams.get("genome"),
+    onChange: (c) => { hostedGenome = c; },
+    note: "Your hosted keeper starts its Swarm from this genome and keeps evolving it on your pool. It's part of the message your wallet signs.",
+  });
 }
 
 $("findbtn").addEventListener("click", find);

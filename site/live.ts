@@ -1,4 +1,6 @@
 // Public live view of a coin's Morph liquidity, read from Solana.
+import { normalizeGenome } from "../netlify/lib/genome.mjs";
+import { shapeHtml, downloadGenome, ensureGenomeCss } from "./genome-ui";
 // /live            → $MORPH
 // /live?coin=MINT  → any coin deployed with Morph (its dev wallet's positions in its coin/SOL pool)
 const $ = (id: string) => document.getElementById(id)!;
@@ -146,6 +148,7 @@ async function swarm() {
     if (r.none || !r.agents) return noKeeper();
     keeperPanel(r);
     armor(r.armor);
+    species(r);
     if (r.engine) { engineView(r.engine); instinct(null); phase2(r); return; }
     const mins = Math.max(0, Math.round((r.nextEvolutionAt - Date.now()) / 60000));
     $("swgen").textContent = `· generation ${r.generation} · next evolution in ${mins} min`;
@@ -206,7 +209,8 @@ function keeperPanel(r: any) {
   const mins = Math.max(0, Math.round((r.nextEvolutionAt - Date.now()) / 60000));
   if (r.engine) card("Shape", "Website engine", r.engine.at ? `Last search ${since(Number(r.engine.at))}: ${r.engine.picked === "evolved" ? "evolved shape" : `Meteora ${esc(String(r.engine.picked).replace("-R", " ±"))} bins`}.` : "First search running.");
   else card("Swarm", `Generation ${r.generation}`, `Next evolution in ${mins} min (every ${r.minutes || 60} min).`);
-  if (r.jarvis?.streak) { const s = r.jarvis.streak; const w = Object.entries(s).filter(([, n]: any) => n > 0).map(([k, n]: any) => `${k[0].toUpperCase() + k.slice(1)} ${n}`).join(", "); card("Jarvis", w ? "Strikes" : "No strikes", w || "Every agent earned last generation."); }
+  if (r.jarvis?.streak) { const s = r.jarvis.streak; const w = Object.entries(s).filter(([, n]: any) => n > 0).map(([k, n]: any) => `${k[0].toUpperCase() + k.slice(1)} ${n}`).join(", "); const nb = newbornLine(r.jarvis); card("Jarvis", w ? "Strikes" : "No strikes", (w || "Every agent earned last generation.") + (nb ? `<br>${nb}` : "")); }
+  if (r.router) card("Multi-pool Router", r.router.enabled === false ? "Off" : "On", r.router.enabled === false ? "Liquidity stays in this pool." : routerShares(r.router));
   if (r.feeSplit) card("LP fee split", `${Math.round(r.feeSplit.pool * 100)} / ${Math.round(r.feeSplit.owner * 100)} / ${Math.round(r.feeSplit.treasury * 100)}`, `Back into the shape / to the wallet / Morph treasury. Sent to the treasury so far: ${fmt(r.feeSplit.toTreasury || 0)} SOL.`);
   if (r.armor) card("Armor", "On", `Range Rescue, auto-compound and the Truth Card. Time in range today: ${r.armor.range?.pct24h ?? "tracking"}${r.armor.range?.pct24h != null ? "%" : ""}.`);
   else card("Armor", "Not yet", `This keeper is an older version. <a href="${keeperUrl()}">Download the new one</a> and swap the program file (keep your key and state).`);
@@ -216,6 +220,59 @@ function keeperPanel(r: any) {
   if (r.quiet && "sleep" in r.quiet) card("Sleep mode", r.quiet.sleep ? `<span class="warn">Asleep</span>` : "Awake", r.quiet.sleep ? `Since ${r.quiet.sleepSince ? new Date(r.quiet.sleepSince).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "recently"}. One tight band at price, evolution paused until volume is back over 35% of normal.` : "Winds the shape down when an hour trades under 15% of normal.");
   $("kpanel").innerHTML = `<div class="kgrid">${cards.join("")}</div><p class="mute small" style="margin-top:14px">Want different settings? <a href="${keeperUrl()}">Download the keeper again</a> with new settings and swap the folder (keep your key file).</p>`;
 }
+// ---- Species (phase 4): the Swarm's genome, where it was seeded from, inherited newborns, the Multi-pool Router ----
+// All optional: a report from an older keeper has none of these fields and this section stays empty.
+const shortA = (a: string) => (a && a.length > 10 ? `${a.slice(0, 4)}…${a.slice(-4)}` : String(a || ""));
+const pctOf = (v: any) => { const n = Number(v); if (!Number.isFinite(n)) return "—"; return `${Math.round((n <= 1 ? n * 100 : n) * 10) / 10}%`; };
+const AGENT_NAME: Record<string, string> = { scalper: "Scalper", flank: "Flank", backstop: "Backstop" };
+/** "Newborn Flank took its width from genome X (a coin 82% alike)", for the latest inherited death. */
+function newbornLine(jv: any): string {
+  const d = (jv?.deaths || []).slice().reverse().find((x: any) => x && x.inheritedFrom);
+  if (!d) return "";
+  const f = d.inheritedFrom, sim = Number(f.similarity);
+  return `Newborn ${esc(AGENT_NAME[d.agent] || d.agent || "agent")} took its width${d.newWidth != null ? ` (${esc(d.newWidth)} bins)` : ""} from genome <a href="/genomes">${esc(f.name || shortA(f.id || ""))}</a>${Number.isFinite(sim) ? ` (a coin ${Math.round((sim <= 1 ? sim * 100 : sim))}% alike)` : ""}.`;
+}
+// the keeper reports percents (volSharePct 0-100); older shapes used fractions (0-1)
+const frac = (pct: any, f: any) => (pct != null && Number.isFinite(Number(pct)) ? Number(pct) / 100 : f ?? null);
+function routerShares(rt: any): string {
+  const pools = Array.isArray(rt?.pools) ? rt.pools : [];
+  if (!pools.length) return "Watching where this coin's volume trades.";
+  return pools.slice(0, 4).map((p: any) => `<a href="https://app.meteora.ag/dlmm/${esc(p.pool)}" target="_blank" rel="noopener">${esc(shortA(p.pool))}</a>${p.feePct != null ? ` (${esc(p.feePct)}% fee)` : ""}: volume ${pctOf(frac(p.volSharePct, p.volumeShare))}, ours ${pctOf(frac(p.ourSharePct, p.ourShare))}${frac(p.targetPct, p.target) != null ? `, target ${pctOf(frac(p.targetPct, p.target))}` : ""}`).join("<br>");
+}
+let copiesAt = 0, copies: number | null = null;
+async function loadCopies() {
+  if (Date.now() - copiesAt < 10 * 60_000) return;
+  copiesAt = Date.now();
+  try {
+    const r = await fetch(`/api/genomes?id=${encodeURIComponent(`${poolAddr}:${dev}`)}`);
+    if (!r.ok) return;
+    const b = await r.json();
+    if (b?.entry?.copies != null) { copies = Number(b.entry.copies); const el = document.getElementById("gcopies"); if (el) el.textContent = String(copies); }
+  } catch { /* the board is optional */ }
+}
+function species(r: any) {
+  const el = $("species");
+  const { genome: g } = r.genome ? normalizeGenome(r.genome) : { genome: null };
+  const nb = newbornLine(r.jarvis);
+  if (!g && !r.seededFrom && !nb && !r.router) { el.innerHTML = ""; return; }
+  ensureGenomeCss();
+  const sf = r.seededFrom;
+  const seeded = sf ? `<dt>Seeded from</dt><dd><a href="/genomes">${esc(sf.name || "a genome")}</a>${sf.pool ? ` · pool <a href="https://app.meteora.ag/dlmm/${esc(sf.pool)}" target="_blank" rel="noopener">${esc(shortA(sf.pool))}</a>` : ""}</dd>` : "";
+  let h = "";
+  if (g) {
+    loadCopies();
+    h += `<div class="agent gcard" style="margin-top:12px"><div class="ahead"><b>Genome</b><span class="pct" style="font-size:18px">${esc(g.name)}</span></div>
+      <small>The Swarm's shape as a portable file: each agent's half-width and share of the liquidity. Other pools can start from it on Copy-Swarm.</small>
+      ${shapeHtml(g)}
+      <dl><dt>Generation</dt><dd>${esc(r.generation ?? (g as any).origin?.generation ?? "—")}</dd>${seeded}<dt>Copies</dt><dd id="gcopies">${copies != null ? copies : "—"}</dd></dl>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button class="btn" id="gdl">Download genome</button><a class="btn" href="/genomes">View on Copy-Swarm</a></div></div>`;
+  } else if (sf) h += `<p class="small mute" style="margin:12px 0 0">Seeded from <a href="/genomes">${esc(sf.name || "a genome")}</a>${sf.pool ? ` (pool ${esc(shortA(sf.pool))})` : ""}.</p>`;
+  if (nb) h += `<p class="small" style="margin:10px 0 0">${nb}</p>`;
+  if (r.router) h += `<p class="small" style="margin:10px 0 0"><b>Multi-pool Router:</b> ${r.router.enabled === false ? "off (liquidity stays in this pool)." : `on${r.router.moves === "report-only" ? " (report only)" : ""}.<br>${routerShares(r.router)}`}</p>`;
+  el.innerHTML = h;
+  document.getElementById("gdl")?.addEventListener("click", () => downloadGenome(g, `${sym}-${g!.name}`));
+}
+
 // ---- Instinct: fees vs what price moves took (markout), and the pool's price vs the wider market ----
 function instinct(x: any) {
   const el = $("instinct");

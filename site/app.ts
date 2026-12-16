@@ -6,6 +6,8 @@ import type { Candles } from "../src/core/market.js";
 import type { Score } from "../src/core/sim.js";
 import { amountsFor, planSegments, coinGapBins, withCoinGap } from "../src/deploy/plan.js";
 import { poolEconomics } from "../netlify/lib/economics.mjs";
+import { genomePicker, genomeParam, GenomeChoice } from "./genome-ui";
+import { genomePlan, BUILD_MAX_LEGS } from "./genome-shape.mjs";
 
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)!;
@@ -44,6 +46,10 @@ const presetLabel = (name: string) => name.startsWith("solbid-") ? `Bid-Ask, SOL
 let doneResolve: ((ok: boolean) => void) | null = null;
 let shortCap = 0;
 let wallet: any = null;
+// "Start from a genome" (phase 4, Species): when chosen, the deploy uses its Swarm shape instead of the shape search
+let genomeChoice: GenomeChoice | null = null;
+let genomeBox: ReturnType<typeof genomePicker> | null = null;
+let genomeFailOk = ""; // the failed ?genome= link the user already agreed to deploy without
 
 const status = (msg: string, err = false) => { const s = $("status"); s.textContent = msg; s.className = "status" + (err ? " err" : ""); };
 
@@ -540,6 +546,15 @@ function strategyFromGenes(owner: string, positions: string[], genes: Genes | nu
     halfWidth: shape.halfWidth, trigger: shape.rebalanceTrigger, genes: Array.from(genes as ArrayLike<number>),
   };
 }
+// a genome's segments (already gapped) as the re-morph strategy; trigger: the keeper's default (60% of the way to the edge)
+function strategyFromSegments(owner: string, positions: string[], segs: { fromOffset: number; toOffset: number; xValueShare: number; yValueShare: number; valueShare: number }[], halfWidth: number, gapBins = 0, coinSide: "x" | "y" = "x"): Strategy | null {
+  if (!pool) return null;
+  return {
+    pool: pool.address, owner, positions, slippagePct: 1, savedAt: new Date().toISOString(), gapBins: gapBins || undefined, coinSide: gapBins ? coinSide : undefined,
+    legs: segs.map((g) => ({ fromOffset: g.fromOffset, toOffset: g.toOffset, xValueShare: g.xValueShare, yValueShare: g.yValueShare, valueShare: g.valueShare })),
+    halfWidth, trigger: 0.6, genes: [],
+  };
+}
 function saveStrategy(owner: string, positions: string[]) { const st = strategyFromChampion(owner, positions); if (st) storeStrategy(st); }
 
 let strategy: Strategy | null = null;
@@ -662,8 +677,8 @@ function downloadKeeper() {
   const owner = wallet.publicKey.toString();
   const coin = pool.mintX !== SOL ? pool.mintX : pool.mintY;
   // an evolved or Meteora shape: the keeper can keep running the same search (a SOL-only ladder is placed once, so not then)
-  const engine = champ && !champ.shape ? "&engine=site" : "";
-  location.href = `/keeper?mint=${encodeURIComponent(coin)}&owner=${encodeURIComponent(owner)}${engine}`;
+  const engine = champ && !champ.shape && !genomeChoice ? "&engine=site" : "";
+  location.href = `/keeper?mint=${encodeURIComponent(coin)}&owner=${encodeURIComponent(owner)}${engine}${genomeParam(genomeChoice)}`;
 }
 
 // ---------------- Morph it: the whole flow from one button ----------------
@@ -1007,6 +1022,8 @@ async function morphIt() {
   const gapPct = [0, 5, 10, 20].includes(Number(($("coingap") as HTMLSelectElement).value)) ? Number(($("coingap") as HTMLSelectElement).value) : 0;
   const buyPct = ($("buyon") as HTMLInputElement).checked ? Math.round(Math.min(50, Math.max(1, Number(($("buypct") as HTMLInputElement).value) || 0))) : 0;
   const wantCoin = (coinWant ?? 0) > 0 || buyPct > 0;
+  // a ?genome= link must have loaded (or the user must agree to go without it) before anything deploys
+  if (!(await genomeLinkReady())) return;
   if (!wallet) await connect();
   if (!wallet) return;
   morphing = true; ($("morphit") as HTMLButtonElement).disabled = true;
@@ -1083,7 +1100,17 @@ async function morphIt() {
       }
     } else S.done("couldn't read holder data; using the default caution");
 
-    // 3) evolve, then deploy whichever shape scored best on the most recent trading
+    // 3) evolve, then deploy whichever shape scored best on the most recent trading (or the chosen genome's shape)
+    const gsel = genomeChoice;
+    let win: { name: string; fit: number; genes: number[]; shape?: Shape };
+    let cands: { name: string; fit: number; genes: number[]; shape?: Shape }[] = [];
+    const best = (list: typeof cands) => list.reduce((a, b) => (b.fit > a.fit ? b : a));
+    if (gsel) {
+      S.step("Using your genome's shape");
+      const g = gsel.genome;
+      win = { name: `genome \u201c${g.name}\u201d`, fit: 0, genes: [] };
+      S.done(`${esc(g.name)}: Scalper ±${g.widths.scalper} bins ${Math.round(g.weights.scalper * 100)}%, Flank ±${g.widths.flank} bins ${Math.round(g.weights.flank * 100)}%, Backstop ±${g.widths.backstop} bins ${Math.round(g.weights.backstop * 100)}%. No shape search this time.${gsel.problems.length ? ` Adjusted to the keeper's limits: ${esc(gsel.problems.join("; "))}.` : ""}`);
+    } else {
     S.step("Finding the best liquidity shape");
     ($("gens") as HTMLInputElement).value = "60";
     // never hang: give the search 20 seconds, then go with the best shape found so far
@@ -1092,15 +1119,15 @@ async function morphIt() {
       sleep(20000).then(() => false),
     ]);
     if (!finishedOk) { doneResolve = null; worker?.terminate(); worker = null; running = false; syncButtons(); }
-    const cands: { name: string; fit: number; genes: number[]; shape?: Shape }[] = [
+    cands = [
       ...(champ && !champ.shape ? [{ name: "Morph's evolved shape", fit: champ.test.fitness, genes: champ.genes as unknown as number[] }] : []),
       ...meteoraPresets().map((p) => ({ name: presetLabel(p.name), fit: p.s.fitness, genes: p.genes! })),
       // a SOL-only ladder has no coin side: not a candidate when the user asked to add or buy coin
       ...(wantCoin ? [] : solLadders().map((p) => ({ name: presetLabel(p.name), fit: p.s.fitness, genes: [] as number[], shape: p.shape })))];
     if (!cands.length) cands.push({ name: "Meteora spot ±34 bins", fit: 0, genes: Array.from(encode(spot(34, 1.0))) });
-    const best = (list: typeof cands) => list.reduce((a, b) => (b.fit > a.fit ? b : a));
-    let win = best(cands);
+    win = best(cands);
     S.done(win.name.startsWith("Morph") ? "Morph's evolved shape won" : win.shape ? `a SOL-only Bid-Ask ladder won this time (${esc(win.name.split(", ")[2] ?? "")}): no swap, it only buys below today's price` : `a standard ${esc(win.name.split(" ")[1] ?? "")} shape won this time`);
+    }
 
     // 4) pool economics, before anything deposits: will this pool pay at this size, which position type fits, how wide
     S.step("Checking whether this pool pays");
@@ -1113,7 +1140,10 @@ async function morphIt() {
     const suggested = r0.find((r) => r.startsWith("Suggested:")) ?? "";
     const regimeWhy = r0.find(isRegimeLine) ?? "";
     let solOnly = false, typeNote = "";
-    if (autoType && type === "sol-bid-ask") {
+    if (gsel) {
+      // a genome keeps its own shape; the position type still decides whether any coin goes in
+      if (autoType && type === "sol-bid-ask") { solOnly = true; typeNote = " No coin goes in, so only the genome's SOL side (below the price) is filled."; }
+    } else if (autoType && type === "sol-bid-ask") {
       solOnly = true;
       const ladders = cands.filter((c) => c.shape);
       if (ladders.length && !win.shape) { win = best(ladders); typeNote = ` Using ${esc(win.name)} instead of the top scorer.`; }
@@ -1126,22 +1156,32 @@ async function morphIt() {
     const typeLine = `Position type: <b>${esc(TYPE_LABEL[type] ?? type)}</b> (${autoType ? "picked automatically" : "suggestion only: keeping your coin options"}). ${esc(suggested.replace(/^Suggested:\s*/, ""))} ${esc(regimeWhy)}${autoType ? typeNote : ""}`;
 
     // width: the chosen shape, scaled by the economics' width factor, inside /api/build's ±200 bins
-    const baseShape = win.shape ?? decode(win.genes as unknown as Genes);
     const gap = win.shape ? 0 : coinGapBins(gapPct, pool!.binStep / 10_000);
-    const shape = scaleShape(baseShape, e0.widthFactor, 200 - Math.max(0, gap - 1));
-    const segN = segsFor(shape);
-    const applied = shape.halfWidth / baseShape.halfWidth;
     const because: string[] = r0.filter((r) => /^(Thin, quiet pool|Deep, busy pool)/.test(r)).map((r) => r.replace(/\.$/, ""));
     if (e0.poolFeesDayUsd != null && econ.input.poolLiqUsd) {
       const density = (e0.poolFeesDayUsd / econ.input.poolLiqUsd) * 100, f = Math.min(1.25, Math.max(0.8, Math.pow(density, 0.25)));
       if (Math.abs(f - 1) >= 0.01) because.push(`the pool pays about ${pctP(density)} of its liquidity in fees a day (1% is neutral), so ${f > 1 ? "a wider" : "a tighter"} shape`);
     }
-    const widthLine = shape.halfWidth === baseShape.halfWidth
-      ? `Width: unchanged (${segN > 3 ? `${segN} positions, ` : ""}${shape.oneSided ? shape.halfWidth : 2 * shape.halfWidth + 1} bins)${e0.widthFactor !== 1 ? `; the suggested ×${e0.widthFactor.toFixed(2)} rounds to the same bins` : ""}.`
-      : `Width ×${applied.toFixed(2)} (${shape.oneSided ? baseShape.halfWidth : 2 * baseShape.halfWidth + 1} → ${shape.oneSided ? shape.halfWidth : 2 * shape.halfWidth + 1} bins) because ${esc(because.join("; ") || "of the pool's depth and fees")}${Math.abs(applied - e0.widthFactor) > 0.02 ? ` (suggested ×${e0.widthFactor.toFixed(2)}, kept within Meteora's limits)` : ""}.`;
+    // a genome: its bands first (Scalper, Flank, Backstop, as the keeper's Swarm lays them out), then every band scaled
+    // by the same economics width factor; at most 8 positions (7 when a coin-side gap may split the Scalper band)
+    const gp = gsel ? genomePlan(gsel.genome, { factor: e0.widthFactor, maxR: 200 - Math.max(0, gap - 1), maxLegs: gap > 0 ? BUILD_MAX_LEGS - 1 : BUILD_MAX_LEGS }) : null;
+    if (gsel && !gp) throw new Error("The chosen genome couldn't be read. Clear it and try again.");
+    const baseShape = gp ? null : win.shape ?? decode(win.genes as unknown as Genes);
+    const shape = baseShape ? scaleShape(baseShape, e0.widthFactor, 200 - Math.max(0, gap - 1)) : null;
+    const segN = shape ? segsFor(shape) : gp!.segments.length;
+    const gBase = gsel ? gsel.genome.widths.scalper + gsel.genome.widths.flank + gsel.genome.widths.backstop : 0;
+    const widthLine = gp ? (gp.halfWidth === gBase
+      ? `Width: the genome's own (±${gp.halfWidth} bins, ${gp.segments.length} positions)${e0.widthFactor !== 1 ? `; the suggested ×${e0.widthFactor.toFixed(2)} rounds to the same bins` : ""}. Genome shape first, then the pool-economics width factor.`
+      : `Width: genome shape first (±${gBase} bins), then ×${gp.factor.toFixed(2)} from pool economics (→ ±${gp.halfWidth} bins: Scalper ±${gp.widths.scalper}, Flank ${gp.widths.flank}, Backstop ${gp.widths.backstop}) because ${esc(because.join("; ") || "of the pool's depth and fees")}${Math.abs(gp.factor - e0.widthFactor) > 0.02 ? ` (suggested ×${e0.widthFactor.toFixed(2)}, kept within Meteora's limits)` : ""}. Shares stay the genome's.`)
+      : (() => {
+        const sh = shape!, bs = baseShape!, applied = sh.halfWidth / bs.halfWidth;
+        return sh.halfWidth === bs.halfWidth
+          ? `Width: unchanged (${segN > 3 ? `${segN} positions, ` : ""}${sh.oneSided ? sh.halfWidth : 2 * sh.halfWidth + 1} bins)${e0.widthFactor !== 1 ? `; the suggested ×${e0.widthFactor.toFixed(2)} rounds to the same bins` : ""}.`
+          : `Width ×${applied.toFixed(2)} (${sh.oneSided ? bs.halfWidth : 2 * bs.halfWidth + 1} → ${sh.oneSided ? sh.halfWidth : 2 * sh.halfWidth + 1} bins) because ${esc(because.join("; ") || "of the pool's depth and fees")}${Math.abs(applied - e0.widthFactor) > 0.02 ? ` (suggested ×${e0.widthFactor.toFixed(2)}, kept within Meteora's limits)` : ""}.`;
+      })();
 
     // size it to the SOL you put in (plus any of the coin you already hold)
-    const plan = planSegments(shape, segN);
+    const plan = gp ? { halfWidth: gp.halfWidth, segments: gp.segments } : planSegments(shape!, segN);
     const bal = await (await fetch(`/api/balance?owner=${owner}&mint=${token}`)).json();
     const solIsY = pool!.mintY === SOL, price = pool!.price; // Y per X
     const coinSide: "x" | "y" = solIsY ? "x" : "y";
@@ -1245,23 +1285,42 @@ async function morphIt() {
     try { opened = await openLegs(owner, legs, (h) => S.note(h), (s) => S.live(s)); }
     catch (e: any) {
       // stopped or failed partway: remember the positions that did open, so re-morph can find them
-      const part = strategyFromGenes(owner, e?.opened ?? [], win.genes, segN, shape, gap, coinSide);
+      const part = gp ? strategyFromSegments(owner, e?.opened ?? [], segs, gp.halfWidth, gap, coinSide) : strategyFromGenes(owner, e?.opened ?? [], win.genes, segN, shape!, gap, coinSide);
       if (part && e?.opened?.length) storeStrategy(part);
       throw e;
     }
-    const st = strategyFromGenes(owner, opened, win.genes, segN, shape, gap, coinSide); if (st) storeStrategy(st);
+    const st = gp ? strategyFromSegments(owner, opened, segs, gp.halfWidth, gap, coinSide) : strategyFromGenes(owner, opened, win.genes, segN, shape!, gap, coinSide); if (st) storeStrategy(st);
     S.done();
 
     // 5) keep re-morphing as the chart moves
     S.step("Auto-morph on");
     ($("auto") as HTMLInputElement).checked = true; setAuto(true);
     S.done(notDev
-      ? `Morph moves your liquidity while this page is open. To keep it evolving 24/7, <a href="/keeper?mint=${esc(token)}&owner=${esc(owner)}${champ && !champ.shape ? "&engine=site" : ""}">set up your keeper</a>. Find this any time under <a href="/me?wallet=${esc(owner)}">My positions</a>.`
+      ? `Morph moves your liquidity while this page is open. To keep it evolving 24/7, <a href="/keeper?mint=${esc(token)}&owner=${esc(owner)}${champ && !champ.shape && !gsel ? "&engine=site" : ""}${esc(genomeParam(gsel))}">set up your keeper</a>${gsel ? ` (it starts its Swarm from the same genome)` : ""}. Find this any time under <a href="/me?wallet=${esc(owner)}">My positions</a>.`
       : `Morph moves your liquidity when the price moves. Next: press Run it 24/7 to keep it moving without this page open. <a href="/live?coin=${esc(token)}">Your coin's dashboard</a> · <a href="/me?wallet=${esc(owner)}">My positions</a>`);
     document.getElementById("keepsec")?.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e: any) {
     S.fail(esc(e?.message ?? e));
   } finally { morphing = false; ($("morphit") as HTMLButtonElement).disabled = false; }
+}
+
+// true when the ?genome= link (if any) has loaded; while it loads, waits for it; if it failed, asks before deploying
+// Morph's own shape instead (once per failed link)
+async function genomeLinkReady(): Promise<boolean> {
+  const l = genomeBox?.link();
+  if (!l) return true;
+  if (l.state === "loading") {
+    const btn = $("morphit") as HTMLButtonElement, was = btn.textContent;
+    btn.disabled = true; btn.textContent = "Loading genome…"; toast("Loading genome…");
+    try { await l.wait; } finally { btn.disabled = false; btn.textContent = was; }
+    return genomeLinkReady();
+  }
+  if (l.state === "failed" && genomeFailOk !== l.error && !genomeChoice) {
+    const ok = await confirmBox(`The genome from your link didn't load (${esc(l.error)}). Deploy Morph's own shape instead? Or cancel, and pick a genome under "Start from a genome".`, { yes: "Deploy Morph's shape", no: "Cancel" });
+    if (!ok) return false;
+    genomeFailOk = l.error;
+  }
+  return true;
 }
 
 function confirmBox(html: string, opts: { yes?: string; no?: string; focusYes?: boolean } = {}): Promise<boolean> {
@@ -1308,6 +1367,11 @@ function confirmBox(html: string, opts: { yes?: string; no?: string; focusYes?: 
     const on = (e.target as HTMLInputElement).checked;
     if (on && !wallet) { await connect(); if (!wallet) { (e.target as HTMLInputElement).checked = false; return; } }
     setAuto(on);
+  });
+  genomeBox = genomePicker($("genomebox"), {
+    initial: new URLSearchParams(location.search).get("genome"),
+    onChange: (c) => { genomeChoice = c; },
+    note: "Deploy uses this genome's shape (each agent's band and share) instead of searching for one. Pool economics still runs: it can scale the whole shape wider or tighter, and the step says by how much. The keeper you set up afterwards starts its Swarm from the same genome.",
   });
   const q = new URLSearchParams(location.search).get("pool") || new URLSearchParams(location.search).get("token");
   if (q) { ($("pool") as HTMLInputElement).value = q; Promise.resolve(loadPool()).then(() => { if (location.hash === "#positions") $("posbtn")?.scrollIntoView({ block: "center" }); }); }

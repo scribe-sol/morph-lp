@@ -4,10 +4,13 @@ import { buildSync } from "esbuild";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 const out = "site/dist";
 mkdirSync(out, { recursive: true });
-for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu", "metrics", "bond", "run"]) {
+for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu", "metrics", "bond", "run", "genomes"]) {
   buildSync({ entryPoints: [`site/${name}.ts`], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${name}.js` });
 }
 for (const f of readdirSync("site")) if (/\.(html|css|png|jpg|webp|svg|txt)$/.test(f)) copyFileSync(`site/${f}`, `${out}/${f}`);
+// the public JS client (site/sdk/morph.mjs), served as-is at /sdk/morph.mjs
+mkdirSync(`${out}/sdk`, { recursive: true });
+for (const f of readdirSync("site/sdk")) if (f.endsWith(".mjs")) copyFileSync(`site/sdk/${f}`, `${out}/sdk/${f}`);
 // the published backtest results, served as-is for /metrics
 mkdirSync(`${out}/metrics`, { recursive: true });
 for (const f of readdirSync("results/evolution2")) if (f.endsWith(".json")) copyFileSync(`results/evolution2/${f}`, `${out}/metrics/${f}`);
