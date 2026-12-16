@@ -11,6 +11,7 @@
 import { Keypair, PublicKey, VersionedTransaction, ComputeBudgetProgram } from "@solana/web3.js";
 import BN from "bn.js";
 import { withPriority, livePriority, capCompute, snapCompute, snapLimitUp, oneComputeBudget } from "./dlmm.mjs";
+import { pickPdaPositions, openPdaPositionTx } from "./pdapos.mjs";
 // What a single open (init position + add, up to 69 bins) or withdraw (remove + claim + close) needs at most.
 // Measured on mainnet: 54k to 254k units. The SDK falls back to 1.4M when it can't simulate (the tokens
 // only reach the wallet after the withdraw), and priority fees are charged on that limit.
@@ -116,8 +117,11 @@ export async function positionsOf(dlmm, owner, only) {
  * Build the full rebalance for `owner`: remove → swap → reopen.
  * legs: the shape's segments [{ fromOffset, toOffset, xValueShare, yValueShare }] (from planSegments).
  * Returns transactions in send order; reopen transactions are partially signed by their new position keys.
+ * pdaPositions (website opt-in, never the keeper): reopen each segment at a program address (initialize_position_pda)
+ * that the wallet alone signs for; opened[].pda says which. A segment wider than PDA_MAX_WIDTH, or whose nearby
+ * addresses are all taken, keeps the position-key path (positionKeys, else a fresh key).
  */
-export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [], centerBinId = null, holdBack = 0, noScale = false, feeKeep = 0, positionKeys = null, allowSwap = false }) {
+export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [], centerBinId = null, holdBack = 0, noScale = false, feeKeep = 0, positionKeys = null, allowSwap = false, pdaPositions = false }) {
   if (!Array.isArray(legs) || !legs.length) throw new Error("no shape to rebalance into");
   await dlmm.refetchStates();
   const vol = volatilityOf(dlmm);
@@ -197,12 +201,29 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
   // holdBack: leave this share of everything in the wallet (it is moved to another pool next).
   // Coin can only sit above this pool's active bin and SOL below it, wherever the shape is centred.
   const hb = Math.min(0.5, Math.max(0, Number(holdBack) || 0)), use = keep * (1 - hb);
-  const opened = [];
+  const opened = [], plan = [];
   for (const l of legs) {
     const lo = centre + l.fromOffset, hi = centre + l.toOffset;
     const amountX = hi < activeBin.binId || xs <= 0 ? 0 : (X * use * l.xValueShare) / xs;
     const amountY = lo > activeBin.binId || ys <= 0 ? 0 : (Y * use * l.yValueShare) / ys;
     if (amountX <= 0 && amountY <= 0) continue;
+    plan.push({ lo, hi, amountX, amountY });
+  }
+  // pdaPositions: a free program address per segment, picked up front (one account lookup). An old position this
+  // batch closes still exists now, so a reopen on exactly the same bins is nudged instead of reusing its address.
+  const picks = pdaPositions
+    ? await pickPdaPositions(conn, { lbPair: dlmm.pubkey, owner, programId: dlmm.program.programId, activeId: activeBin.binId,
+      legs: plan.map((p) => ({ lo: p.lo, hi: p.hi, needX: p.amountX > 0, needY: p.amountY > 0 })) })
+    : null;
+  for (const [k, { lo, hi, amountX, amountY }] of plan.entries()) {
+    const pick = picks?.[k] ?? null;
+    if (pick) {
+      // wallet-only: the position is a program address, nothing else signs
+      const tx = await openPdaPositionTx(dlmm, { pick, user: owner, totalXAmount: toUnits(amountX, decX), totalYAmount: toUnits(amountY, decY), strategyType: 0 /* Spot */, slippage: slippagePct });
+      txs.push(tx); kinds.push("open"); signers.push(null);
+      opened.push({ position: pick.position.toBase58(), fromBinId: pick.lo, toBinId: pick.hi, amountX, amountY, pda: true });
+      continue;
+    }
     // positionKeys: the browser made these keys and signs with them AFTER the wallet signs (Phantom wants to sign first).
     // Without them (keeper), a fresh key is made here and signs before the keeper's wallet does.
     const given = positionKeys?.[opened.length] ?? null;
@@ -215,7 +236,7 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
       slippage: slippagePct,
     });
     txs.push(tx); kinds.push("open"); signers.push(position);
-    opened.push({ position: positionPubKey.toBase58(), fromBinId: lo, toBinId: hi, amountX, amountY });
+    opened.push({ position: positionPubKey.toBase58(), fromBinId: lo, toBinId: hi, amountX, amountY, ...(pdaPositions ? { pda: false } : {}) });
   }
 
   // one fresh blockhash and fee payer for the whole batch, then the new position keys sign
