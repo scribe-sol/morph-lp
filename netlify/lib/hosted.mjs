@@ -6,7 +6,7 @@
 // in between can make the guardian create, start or empty a keeper wallet that its owner didn't ask for.
 
 // Off until Morph Guardian's Turnkey self-test has passed on the live server; then flipped to true.
-export const HOSTED_OPEN = false;
+export const HOSTED_OPEN = true;
 
 export const HOSTED_ACTIONS = ["enroll", "withdraw", "resume"];
 export const SIGN_WINDOW_MS = 10 * 60_000; // a signed request is good for 10 minutes
