@@ -644,7 +644,9 @@ function downloadKeeper() {
   if (!pool || !wallet) return;
   const owner = wallet.publicKey.toString();
   const coin = pool.mintX !== SOL ? pool.mintX : pool.mintY;
-  location.href = `/keeper?mint=${encodeURIComponent(coin)}&owner=${encodeURIComponent(owner)}`;
+  // an evolved or Meteora shape: the keeper can keep running the same search (a SOL-only ladder is placed once, so not then)
+  const engine = champ && !champ.shape ? "&engine=site" : "";
+  location.href = `/keeper?mint=${encodeURIComponent(coin)}&owner=${encodeURIComponent(owner)}${engine}`;
 }
 
 // ---------------- Morph it: the whole flow from one button ----------------
@@ -911,7 +913,7 @@ async function morphIt() {
     S.step("Auto-morph on");
     ($("auto") as HTMLInputElement).checked = true; setAuto(true);
     S.done(notDev
-      ? `Morph moves your liquidity while this page is open. To keep it evolving 24/7, <a href="/keeper?mint=${esc(token)}&owner=${esc(owner)}">set up your keeper</a>. Find this any time under <a href="/me?wallet=${esc(owner)}">My positions</a>.`
+      ? `Morph moves your liquidity while this page is open. To keep it evolving 24/7, <a href="/keeper?mint=${esc(token)}&owner=${esc(owner)}${champ && !champ.shape ? "&engine=site" : ""}">set up your keeper</a>. Find this any time under <a href="/me?wallet=${esc(owner)}">My positions</a>.`
       : `Morph moves your liquidity when the price moves. Next: press Run it 24/7 to keep it moving without this page open. <a href="/live?coin=${esc(token)}">Your coin's dashboard</a> · <a href="/me?wallet=${esc(owner)}">My positions</a>`);
     document.getElementById("keepsec")?.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e: any) {

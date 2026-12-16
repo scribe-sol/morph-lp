@@ -67,6 +67,14 @@ PHASE 2
 - JIT Watch: reads the pool's recent transactions and counts wallets that add liquidity right before swaps and pull
   it out seconds later. Shown on the dashboard; nothing to set.
 
+SITE ENGINE ("shape": { "engine": "site" }, off unless you ticked it on the keeper page)
+- Instead of the Swarm, the keeper runs the website's shape search itself on this pool's own 5-minute candles
+  from Meteora (up to 7 days): it learns on the first 70% and judges on the last 30%, and keeps whichever did
+  best there, the evolved shape or a plain Meteora Spot / Curve / Bid-Ask shape.
+- Each re-morph is charged what your re-morphs really cost in network fees, so it doesn't pick a shape that
+  re-morphs more than it earns. It re-morphs at the shape's own point and searches again before a re-morph that
+  price forces, at most every 12 hours ("shape.refreshHours"). The Swarm, quiet/sleep shapes and the Backstop are off.
+
 RISK
 - LP can lose money compared with just holding when the price moves a lot. Fees don't always make up for it.
 - Only add what you can afford to lose. Not financial advice.
@@ -144,6 +152,14 @@ PHASE 2
 - JIT Watch: reads the pool's recent transactions and counts wallets that add liquidity right before swaps and pull
   it out seconds later. Shown on the dashboard; nothing to set.
 
+SITE ENGINE ("shape": { "engine": "site" }, off unless you ticked it on the keeper page)
+- Instead of the Swarm, the keeper runs the website's shape search itself on this pool's own 5-minute candles
+  from Meteora (up to 7 days): it learns on the first 70% and judges on the last 30%, and keeps whichever did
+  best there, the evolved shape or a plain Meteora Spot / Curve / Bid-Ask shape.
+- Each re-morph is charged what your re-morphs really cost in network fees, so it doesn't pick a shape that
+  re-morphs more than it earns. It re-morphs at the shape's own point and searches again before a re-morph that
+  price forces, at most every 12 hours ("shape.refreshHours"). The Swarm, quiet/sleep shapes and the Backstop are off.
+
 SAFETY
 - Your private key never leaves this computer. Morph builds the transactions; this program signs them here.
 - It only signs transactions paid by your own dev wallet, and refuses any other key.
@@ -203,6 +219,8 @@ function renderKS() {
     h += `</div>`;
     if (setup.create) h += chk({ id: "ks-create", label: "Open a v3 pool at the v2 price", def: true, help: "Only after the v2 price holds steady." });
   } else {
+    h += chk({ id: "ks-engine", label: "Website engine instead of the Swarm", def: new URLSearchParams(location.search).get("engine") === "site",
+      help: "The keeper runs the website's shape search itself, on your pool's own candles from Meteora. It keeps whichever shape scored best on the part of the history it didn't learn from (the evolved shape or a plain Meteora shape), re-morphs at that shape's own point, and searches again before a re-morph that price forces, at most every 12 hours. The Swarm, its quiet and sleep shapes and the Backstop are off in this mode." });
     if (lp) h += `<div class="ksg">${num({ id: "ks-back", label: "Share of your LP fees put back into your shape", def: 50, min: 0, max: 95, step: 5, unit: "%", help: "The rest goes to your wallet. 5% always goes to the Morph treasury." })}
       ${num({ id: "ks-budget", label: "Wallet budget: extra SOL the keeper may ever add from your wallet", def: 0, min: 0, max: 1000, step: 0.1, unit: "SOL", help: "Re-morphs only put back what they took out of your position, plus fees. At 0 the keeper never adds new SOL from your wallet. Above 0 it may move spare wallet SOL into your shape, up to this total, ever." })}</div>`;
     else h += `${chk({ id: "ks-cfees", label: "Put creator fees into the pool", def: true })}<div class="ksg">${num({ id: "ks-topup", label: "…once this much is waiting", def: 0.05, min: 0.01, max: 5, step: 0.01, unit: "SOL" })}</div>`;
@@ -278,7 +296,8 @@ const kv = (id: string, d: number) => {
 const kc = (id: string, d: boolean) => { const el = document.getElementById(id) as HTMLInputElement | null; return el ? el.checked : d; };
 function kBase() {
   return { checkEverySeconds: 60, trigger: kv("ks-trigger", 60) / 100, maxReMorphsPerDay: Math.round(kv("ks-maxday", 24)), slippagePct: kv("ks-slip", 1),
-    swarm: { enabled: true, generationMinutes: Math.round(kv("ks-gen", 60)), netFitness: kc("ks-net", true) }, jarvis: { enabled: kc("ks-jarvis", true) } };
+    swarm: { enabled: !kc("ks-engine", false), generationMinutes: Math.round(kv("ks-gen", 60)), netFitness: kc("ks-net", true) }, jarvis: { enabled: kc("ks-jarvis", true) },
+    ...(kc("ks-engine", false) ? { shape: { engine: "site" } } : {}) };
 }
 function kArmor() {
   const tok = ((document.getElementById("ks-tg-token") as HTMLInputElement | null)?.value || "").trim();
