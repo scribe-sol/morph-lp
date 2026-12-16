@@ -13,7 +13,10 @@ import { PublicKey } from "@solana/web3.js";
 // @ts-ignore
 import { CU_LIMITS as SITE_LIMITS, CU_PRICES as SITE_PRICES } from "../netlify/lib/dlmm.mjs";
 // @ts-ignore
-import { hostedMessage, guardianMessage } from "../netlify/lib/hosted.mjs";
+import { hostedMessage, guardianMessage, cleanHostedOptions, hostedSettingsSummary, plainNumber } from "../netlify/lib/hosted.mjs";
+// @ts-ignore
+import { exportPolicy } from "../scripts/export-policy.mjs";
+import { ed25519 } from "@noble/curves/ed25519";
 
 let passed = 0;
 const t = (name: string, f: () => void) => { f(); passed++; console.log("  ✓", name); };
@@ -107,5 +110,50 @@ t("Token-2022: metadata-only coins are allowed, transfer fees / hooks / delegate
   assert.match(coinRefusal(TOKEN22, tlv([14, 64])), /TransferHook/);
   assert.match(coinRefusal(TOKEN22, tlv([12, 32])), /PermanentDelegate/);
   assert.match(coinRefusal("Stake11111111111111111111111111111111111111", null), /isn't an SPL token/);
+});
+t("hosted: deposit choice (mix, deposit) is signed; no options still signs the old message byte-for-byte", () => {
+  const old = `Morph hosted keeper: resume\nStart my hosted Morph keeper again.\nwallet: ${owner}\npool: ${POOL}\ntime: 7`;
+  assert.equal(hostedMessage("resume", { owner, pool: POOL, at: 7 }), old);
+  assert.equal(hostedMessage("resume", { owner, pool: POOL, at: 7, mix: undefined, deposit: undefined }), old);
+  assert.equal(hostedMessage("resume", { owner, pool: POOL, at: 7, ...cleanHostedOptions({}).options }), old);
+  const m = hostedMessage("enroll", { owner, pool: POOL, at: 7, mix: "sol" });
+  assert.ok(m.includes("deposit mix: SOL only\n") && m.endsWith("time: 7"));
+  assert.notEqual(m, hostedMessage("enroll", { owner, pool: POOL, at: 7, mix: "both" }));
+  const { options } = cleanHostedOptions({ mix: "token", deposit: { sol: 0, coin: 1500000, price: 0.000000123456789, at: 1765000000000 } });
+  const d = hostedMessage("enroll", { owner, pool: POOL, at: 7, ...options });
+  assert.ok(d.includes("deposit mix: tokens only\ndeposit: 0 SOL + 1500000 coins at 0.000000123456789 SOL per coin, time 1765000000000\n"), d);
+  assert.ok(!/e-\d/.test(d), "plain numbers, no scientific notation");
+  assert.equal(plainNumber(1.8e-7), "0.00000018");
+});
+t("hosted: a signed mix/deposit request verifies after the trip through JSON; changed numbers don't", () => {
+  const kp = Keypair.generate(), me = kp.publicKey.toBase58();
+  // the page cleans first, signs that, and sends the cleaned values
+  const { options } = cleanHostedOptions({ mix: "both", deposit: { sol: 1.23456789012345, coin: 2e6, price: 1 / 3e7, at: 1765000000123.4 } });
+  const msg = hostedMessage("enroll", { owner: me, pool: POOL, at: 9, ...options });
+  const sig = ed25519.sign(new TextEncoder().encode(msg), kp.secretKey.slice(0, 32));
+  const body = JSON.parse(JSON.stringify({ action: "enroll", owner: me, pool: POOL, at: 9, ...options }));
+  const again = cleanHostedOptions(body);
+  assert.equal(again.error, null);
+  assert.deepEqual(again.options, options, "cleaning is idempotent");
+  const ok = (o: any) => ed25519.verify(sig, new TextEncoder().encode(hostedMessage("enroll", { owner: me, pool: POOL, at: 9, ...o })), kp.publicKey.toBytes());
+  assert.ok(ok(again.options));
+  assert.ok(!ok({ ...again.options, mix: "sol" }));
+  assert.ok(!ok({ ...again.options, deposit: { ...again.options.deposit, sol: 2 } }));
+  assert.ok(!ok({}), "options can't be dropped from a signed request");
+  assert.deepEqual(hostedSettingsSummary(options), { mix: "both", deposit: options.deposit });
+});
+t("hosted: junk mix / deposit is refused", () => {
+  for (const b of [{ mix: "all" }, { mix: 1 }, { mix: "" }, { deposit: "1,2,3" }, { deposit: [1, 2] }, { deposit: { sol: -1 } }, { deposit: { sol: "abc" } },
+    { deposit: { sol: Infinity } }, { deposit: { coin: 1e30 } }, { deposit: { price: { x: 1 } } }, { deposit: { at: -5 } }, { deposit: true }])
+    assert.ok(cleanHostedOptions(b).error, JSON.stringify(b));
+  assert.equal(cleanHostedOptions({ mix: "sol", deposit: { sol: "0.5" } }).error, null, "numeric strings are fine");
+  assert.deepEqual(cleanHostedOptions({ deposit: { sol: "0.5" } }).options.deposit, { sol: 0.5, coin: 0, price: 0, at: 0 });
+});
+t("policy export: exits forced off, neutral genes without results", () => {
+  const lp = exportPolicy("lp", { generatedAt: "G", setup: { candle: "30m" }, evolved: { risk: { exitDrawdown: 0.042, reenterCooldownSteps: 121, reenterCalm: 0.008, coinCap: 0.368, trendTilt: 0.275, deriskSpeed: 6, pumpWidth: 1.625, pumpSlow: 0.203, pumpCoinCap: 0.259, quietMove: "out", exitTo: "half" } } });
+  assert.equal(lp.genes.exitDrawdown, 0); assert.equal(lp.allowExit, false); assert.equal(lp.genes.quietMove, "stay");
+  assert.equal(lp.source, "evolved:G"); assert.equal(lp.genes.reenterCooldownHours, 60.5); assert.equal(lp.genes.coinCap, 0.368);
+  const n = exportPolicy("coin", null);
+  assert.equal(n.source, "neutral:no-results"); assert.equal(n.genes.exitDrawdown, 0); assert.equal(n.allowExit, false);
 });
 console.log(`\n${passed} passed`);

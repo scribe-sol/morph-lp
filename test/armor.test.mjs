@@ -1,6 +1,6 @@
 // node test/armor.test.mjs
 import assert from "node:assert/strict";
-import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truth50, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport } from "../keeper-src/armor.mjs";
+import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truth50, truthAdd, truthOut, truthCompound, truthCard, truthBasis, holdBasisFor, pushEvent, telegram, armorReport } from "../keeper-src/armor.mjs";
 
 let n = 0; const t = async (name, f) => { await f(); n++; console.log("  ✓", name); };
 const H = 3_600_000, T0 = Date.UTC(2026, 11, 14, 0, 0, 0);
@@ -124,5 +124,95 @@ await t("truth 50/50: older cards get the benchmark without later additions help
 await t("truth 50/50: no price, no change", () => {
   const tr = initTruth(null, { sol: 1, coin: 0, price: 0.5, now: T0 });
   truthAdd(tr, { sol: 1 }); assert.equal(tr.h50Sol, 0.5); assert.equal(tr.addedSol, 1);
+});
+
+// ---------- Truth basis: scored vs the mix the user chose ----------
+const pick = (c) => ({ holdBasis: c.holdBasis, holdBasisSol: c.holdBasisSol, vsBasisSol: c.vsBasisSol, vsBasisPct: c.vsBasisPct, basisSource: c.basisSource, hbLegacy: c.hbLegacy });
+await t("basis: settings mix maps to sol / token / mix (missing or both → mix)", () => {
+  assert.equal(holdBasisFor("sol"), "sol"); assert.equal(holdBasisFor("token"), "token");
+  assert.equal(holdBasisFor("both"), "mix"); assert.equal(holdBasisFor(undefined), "mix");
+});
+await t("basis sol: start value held as SOL; price doubles → hold stays 20 SOL", () => {
+  const tr = initTruth(null, { sol: 10, coin: 1000, price: 0.01, feesTotal: 0, now: T0, holdBasis: "sol" });
+  const c = truthCard(tr, { sol: 16, coin: 400, price: 0.02, feesTotal: 0, now: T0 + H });
+  assert.deepEqual(pick(c), { holdBasis: "sol", holdBasisSol: 20, vsBasisSol: 4, vsBasisPct: 20, basisSource: "tracking", hbLegacy: false });
+  assert.equal(c.holdSol, 30); assert.equal(c.vsHoldSol, -6); assert.equal(c.hold5050Sol, 30); // untouched
+});
+await t("basis token: start value held as coin (v0 / price)", () => {
+  const tr = initTruth(null, { sol: 10, coin: 1000, price: 0.01, feesTotal: 0, now: T0, holdBasis: "token" });
+  assert.equal(tr.hbCoin, 2000); assert.equal(tr.hbSol, 0);
+  const c = truthCard(tr, { sol: 16, coin: 400, price: 0.02, feesTotal: 0, now: T0 + H });
+  assert.equal(c.holdBasisSol, 40); assert.equal(c.vsBasisSol, -16); assert.equal(c.vsBasisPct, -40);
+});
+await t("basis mix: as it went in, equals holdSol", () => {
+  const tr = initTruth(null, { sol: 10, coin: 1000, price: 0.01, feesTotal: 0, now: T0, holdBasis: "mix" });
+  truthAdd(tr, { sol: 2, coin: 100, creatorFees: 0.5, price: 0.02 });
+  const c = truthCard(tr, { sol: 16, coin: 400, price: 0.02, feesTotal: 0, now: T0 + H });
+  assert.equal(c.holdBasisSol, c.holdSol); assert.equal(c.vsBasisSol, c.vsHoldSol); assert.equal(c.vsBasisPct, c.vsHoldPct);
+});
+await t("no basis given (old keeper) → mix, holdBasisSol === holdSol", () => {
+  const tr = initTruth(null, { sol: 3, coin: 500, price: 0.004, feesTotal: 0, now: T0 });
+  truthAdd(tr, { sol: 1, creatorFees: 0.2, coin: 50, price: 0.005 }); truthOut(tr, 0.3);
+  const c = truthCard(tr, { sol: 4, coin: 300, price: 0.006, feesTotal: 0, now: T0 + H });
+  assert.equal(c.holdBasis, "mix"); assert.equal(c.basisSource, "tracking"); assert.equal(c.holdBasisSol, c.holdSol); assert.equal(c.vsBasisSol, c.vsHoldSol);
+});
+await t("deposit older than tracking is the basis; newer or broken deposit falls back to tracking", () => {
+  const dep = { sol: 5, coin: 0, price: 0.01, at: T0 - H };
+  // pool at tracking start already moved: 4.8 SOL + 30 coin at 0.012
+  let tr = initTruth(null, { sol: 4.8, coin: 30, price: 0.012, feesTotal: 0, now: T0, holdBasis: "sol", deposit: dep });
+  assert.equal(tr.basisSource, "deposit"); assert.equal(tr.hbSol, 5);
+  let c = truthCard(tr, { sol: 4.8, coin: 30, price: 0.012, feesTotal: 0, now: T0 + H });
+  assert.equal(c.holdBasisSol, 5); assert.equal(c.vsBasisSol, 0.16); assert.equal(c.basisSource, "deposit");
+  // token basis from the deposit: 5 SOL at 0.01 → 500 coin
+  tr = initTruth(null, { sol: 4.8, coin: 30, price: 0.012, now: T0, holdBasis: "token", deposit: dep });
+  assert.equal(tr.hbCoin, 500);
+  // mix with a two-sided deposit
+  tr = initTruth(null, { sol: 4.8, coin: 30, price: 0.012, now: T0, holdBasis: "mix", deposit: { sol: 2, coin: 300, price: 0.01, at: T0 - H } });
+  assert.equal(tr.hbSol, 2); assert.equal(tr.hbCoin, 300);
+  // deposit after tracking started, or missing a price → tracking
+  tr = initTruth(null, { sol: 4.8, coin: 30, price: 0.012, now: T0, holdBasis: "sol", deposit: { ...dep, at: T0 + 1 } });
+  assert.equal(tr.basisSource, "tracking"); assert.equal(tr.hbSol, 4.8 + 30 * 0.012);
+  tr = initTruth(null, { sol: 4.8, coin: 30, price: 0.012, now: T0, holdBasis: "sol", deposit: { sol: 5, coin: 0, at: T0 - H } });
+  assert.equal(tr.basisSource, "tracking");
+});
+await t("additions go into the basis the same way (sol / token / mix)", () => {
+  const mk = (b) => initTruth(null, { sol: 10, coin: 0, price: 0.01, feesTotal: 0, now: T0, holdBasis: b });
+  const s = truthAdd(mk("sol"), { sol: 1, coin: 100, creatorFees: 0.5, price: 0.02 });
+  assert.equal(s.hbSol, 10 + 1 + 0.5 + 2); assert.equal(s.hbCoin, 0);
+  const k = truthAdd(mk("token"), { sol: 1, coin: 100, creatorFees: 0.5, price: 0.02 });
+  assert.equal(k.hbCoin, 1000 + 100 + 75); assert.equal(k.hbSol, 0);
+  const m = truthAdd(mk("mix"), { sol: 1, coin: 100, creatorFees: 0.5, price: 0.02 });
+  assert.equal(m.hbSol, 11.5); assert.equal(m.hbCoin, 100);
+  // no price: can't convert, so kept as it went in
+  const s0 = truthAdd(mk("sol"), { coin: 100 }); assert.equal(s0.hbCoin, 100); assert.equal(s0.hbSol, 10);
+  const k0 = truthAdd(mk("token"), { sol: 1 }); assert.equal(k0.hbSol, 1); assert.equal(k0.hbCoin, 1000);
+});
+await t("migration: old card gets a basis; earlier additions at today's price, flagged hbLegacy", () => {
+  const old = () => ({ startAt: T0, startPrice: 0.01, baseSol: 10, baseCoin: 1000, addedSol: 4, addedCoin: 0, creatorFeesSol: 1, outSol: 0, feesAtStart: 0, compounds: 0, compoundedSol: 0, h50Sol: 10, h50Coin: 1000 });
+  const s = truthBasis(old(), "sol", 0.02, { now: T0 + H });
+  assert.equal(s.holdBasis, "sol"); assert.equal(s.hbSol, 20 + 5); assert.equal(s.hbLegacy, true); assert.equal(s.basisSource, "tracking"); assert.equal(s.hbSince, T0 + H);
+  const k = truthBasis(old(), "token", 0.02, { now: T0 + H });
+  assert.equal(k.hbCoin, 2000 + 250); assert.equal(k.hbLegacy, true);
+  const m = truthBasis(old(), "mix", 0.02, { now: T0 + H });
+  assert.equal(m.hbSol, 15); assert.equal(m.hbCoin, 1000); assert.equal(m.hbLegacy, false);
+  const cm = truthCard(m, { sol: 20, coin: 500, price: 0.02, feesTotal: 0, now: T0 + H });
+  assert.equal(cm.holdBasisSol, cm.holdSol);
+  // already has a basis: untouched; no price: waits (except mix, which needs none)
+  assert.equal(truthBasis(s, "token", 0.05).holdBasis, "sol"); assert.equal(s.hbSol, 25);
+  assert.equal(truthBasis(old(), "sol", 0).holdBasis, undefined);
+  assert.equal(truthBasis(old(), "mix", 0).holdBasis, "mix");
+  assert.equal(truthBasis(null, "sol", 1), null);
+  // nothing added yet → not legacy; deposit older than tracking is used in migration too
+  const fresh = { ...old(), addedSol: 0, creatorFeesSol: 0 };
+  assert.equal(truthBasis(fresh, "sol", 0.02).hbLegacy, false);
+  const dp = truthBasis(old(), "sol", 0.02, { deposit: { sol: 18, coin: 0, price: 0.01, at: T0 - H }, now: T0 + H });
+  assert.equal(dp.basisSource, "deposit"); assert.equal(dp.hbSol, 18 + 5);
+});
+await t("old card with no basis at all still reports (as mix), other values unchanged", () => {
+  const tr = { startAt: T0, startPrice: 0.01, baseSol: 10, baseCoin: 1000, addedSol: 0, addedCoin: 0, creatorFeesSol: 0, outSol: 0, feesAtStart: 0, compounds: 0, compoundedSol: 0 };
+  const c = truthCard(tr, { sol: 16, coin: 400, price: 0.02, feesTotal: 0, now: T0 + H });
+  assert.equal(c.holdSol, 30); assert.equal(c.vsHoldSol, -6); assert.equal(c.hold5050Sol, undefined);
+  assert.deepEqual(pick(c), { holdBasis: "mix", holdBasisSol: 30, vsBasisSol: -6, vsBasisPct: -20, basisSource: "tracking", hbLegacy: false });
+  truthAdd(tr, { sol: 1, price: 0.02 }); assert.equal(tr.hbSol, undefined); // no basis → truthAdd doesn't invent one
 });
 console.log(`armor: ${n} passed`);
