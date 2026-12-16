@@ -6,10 +6,16 @@
 // → every transaction for one rebalance (withdraw → swap → reopen), in send order, for the wallet to sign.
 // pdaPositions: true reopens each segment at a program address (initialize_position_pda): those "open" transactions
 //   need only the wallet, and opened[].pda is true for them (false = a position key signs too, as before).
+// mix ("sol" | "token" | "both", optional): the owner's deposit choice. With it, whatever the wallet holds after the
+//   withdraw is reopened (a one-sided shape gets mirrored legs for the other token instead of stranding it), and a swap
+//   runs only on opt-in: coinTarget (0–1, buy coin toward it), allowSell (true: may sell coin toward coinTarget, or
+//   toward the shape's mix), maxSwapPct (0–50, default 50: most of the value a swap may move). allowSwap is unchanged.
+//   The answer then adds mix, heldLegs (the legs actually filled) and swap.reason. coinTarget/maxSwapPct/allowSell need mix.
+//   Without mix the answer is exactly as before.
 // simulate: true (testing only) adds simulation: [{ err, unitsConsumed, logs, signers }] per tx (each run on its own,
 //   unsigned, against today's chain, so an open that needs an earlier withdraw's funds can fail there) and registers nothing.
 import { connection, handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
-import { buildRebalance } from "../lib/rebalance.mjs";
+import { buildRebalance, MIXES, MAX_SWAP_PCT } from "../lib/rebalance.mjs";
 import { creatorFeeBalance, creatorFeeClaimIxs } from "../lib/creatorfees.mjs";
 import { Transaction } from "@solana/web3.js";
 import { registerCoin } from "../lib/registry.mjs";
@@ -28,6 +34,14 @@ export default handle(async (req) => {
       Number.isFinite(l.xValueShare) && Number.isFinite(l.yValueShare) && l.xValueShare >= 0 && l.yValueShare >= 0;
     if (!ok) throw new HttpError(400, "invalid shape segment");
   }
+  // the deposit mix and its swap opt-ins (all optional; checked strictly so a typo can't turn into a swap)
+  const has = (k) => b[k] !== undefined && b[k] !== null;
+  if (has("mix") && !MIXES.includes(b.mix)) throw new HttpError(400, `mix must be one of ${MIXES.join(", ")}`);
+  if (!has("mix") && (has("coinTarget") || has("maxSwapPct") || has("allowSell"))) throw new HttpError(400, "coinTarget, maxSwapPct and allowSell need mix");
+  if (has("coinTarget") && !(typeof b.coinTarget === "number" && b.coinTarget >= 0 && b.coinTarget <= 1)) throw new HttpError(400, "coinTarget must be a number from 0 to 1");
+  if (has("maxSwapPct") && !(typeof b.maxSwapPct === "number" && b.maxSwapPct >= 0 && b.maxSwapPct <= MAX_SWAP_PCT)) throw new HttpError(400, `maxSwapPct must be a number from 0 to ${MAX_SWAP_PCT}`);
+  if (has("allowSell") && typeof b.allowSell !== "boolean") throw new HttpError(400, "allowSell must be true or false");
+  const mixOpts = has("mix") ? { mix: b.mix, coinTarget: has("coinTarget") ? b.coinTarget : null, maxSwapPct: has("maxSwapPct") ? b.maxSwapPct : null, allowSell: b.allowSell === true } : {};
   const only = Array.isArray(b.positions) ? b.positions.slice(0, 20).map((p) => pubkey(p, "position").toBase58()) : undefined;
   const slippagePct = Math.min(5, Math.max(2.5, Number(b.slippagePct) || 2.5));
   const { dlmm } = await loadPool(b.pool);
@@ -61,9 +75,10 @@ export default handle(async (req) => {
   let r;
   const centerBinId = Number.isInteger(b.centerBinId) ? b.centerBinId : null;
   const holdBack = Math.min(0.5, Math.max(0, Number(b.holdBack) || 0));
-  // positionKeys: new position addresses made in the browser, one per shape segment (the browser signs with them after the wallet)
-  const positionKeys = Array.isArray(b.positionKeys) ? b.positionKeys.slice(0, legs.length).map((k) => pubkey(k, "position key")) : null;
-  try { r = await buildRebalance({ conn, dlmm, owner, legs, only, slippagePct, preTxs, centerBinId, holdBack, positionKeys, allowSwap: b.allowSwap === true, pdaPositions: b.pdaPositions === true, noScale: !!b.noScale, feeKeep: Math.min(1, Math.max(0, Number(b.feeKeep) || 0)),
+  // positionKeys: new position addresses made in the browser, one per shape segment (the browser signs with them after the wallet).
+  // With mix, mirrored legs can add segments (up to 8 in all), so up to 8 keys are taken; unused ones are ignored.
+  const positionKeys = Array.isArray(b.positionKeys) ? b.positionKeys.slice(0, mixOpts.mix ? 8 : legs.length).map((k) => pubkey(k, "position key")) : null;
+  try { r = await buildRebalance({ conn, dlmm, owner, legs, only, slippagePct, preTxs, centerBinId, holdBack, positionKeys, allowSwap: b.allowSwap === true, pdaPositions: b.pdaPositions === true, noScale: !!b.noScale, feeKeep: Math.min(1, Math.max(0, Number(b.feeKeep) || 0)), ...mixOpts,
     addX: (coinIsX ? addCoin : 0) + (coinIsX ? 0 : solAdd), addY: (coinIsX ? 0 : addCoin) + (coinIsX ? solAdd : 0) }); }
   catch (e) { throw new HttpError(400, e?.message ?? String(e)); }
   const simulation = b.simulate === true ? await simulateAll(conn, r.txs) : null;
@@ -72,6 +87,7 @@ export default handle(async (req) => {
     txs: r.txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),
     kinds: r.kinds, activeBinId: r.activeBinId, price: r.price, before: r.before, swap: r.swap, opened: r.opened,
     volatility: r.volatility, heldBack: r.heldBack, compounded: r.compounded, keptFees: r.keptFees, added: r.added, creatorFees,
+    ...(r.mix ? { mix: r.mix, heldLegs: r.heldLegs } : {}),
     ...(simulation ? { simulation } : {}),
   };
 });

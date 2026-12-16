@@ -3,9 +3,10 @@
 // GET  /api/hosted?owner=<wallet>          this wallet's hosted keepers
 // GET  /api/hosted?find=<coin>             the coin's biggest Meteora coin/SOL pool (to pick a pool)
 // GET  /api/hosted?guardian=1              every hosted keeper (what the guardian works from; nothing secret in it)
-// POST /api/hosted { action, owner, pool, at, sig, genome?, router? }   a request signed by the owner's wallet
+// POST /api/hosted { action, owner, pool, at, sig, genome?, router?, mix?, deposit? }   a request signed by the owner's wallet
 //      genome / router (enroll and resume only): a Shape Genome to start from (Copy-Swarm id or genome file) and the
-//      opt-in Multi-pool Router. They are part of the signed message; the guardian checks that signature itself.
+//      opt-in Multi-pool Router. mix / deposit: what goes into the pool ("sol" | "token" | "both") and what the owner
+//      puts in ({ sol, coin, price, at }). All are part of the signed message; the guardian checks that signature itself.
 // POST /api/hosted { update: {...}, gsig }                   an update signed by the guardian key
 import { getStore } from "@netlify/blobs";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -35,7 +36,14 @@ export default handle(async (req) => {
       const j = await (await fetch(`https://dlmm.datapi.meteora.ag/pools?query=${find}&sort_by=tvl:desc&page_size=10`)).json().catch(() => null);
       const p = (j?.data || []).find((x) => (x.token_x?.address === find && x.token_y?.address === SOL) || (x.token_y?.address === find && x.token_x?.address === SOL));
       if (!p) throw new HttpError(404, "No Meteora coin/SOL pool for this coin yet. Create one in the app first.");
-      return { pool: p.address, name: p.name, tvl: Number(p.tvl) || 0, binStep: p.pool_config?.bin_step, baseFeePct: p.pool_config?.base_fee_pct, symbol: (p.token_x?.address === find ? p.token_x : p.token_y)?.symbol || "" };
+      // today's price in SOL per coin, read from the pool itself (for the deposit the owner signs); left out if unreadable
+      let price = null;
+      try {
+        const { dlmm } = await loadPool(p.address);
+        const ppt = Number((await dlmm.getActiveBin()).pricePerToken); // Y per X
+        if (ppt > 0) price = dlmm.tokenX.publicKey.toBase58() === find ? ppt : 1 / ppt;
+      } catch {}
+      return { pool: p.address, name: p.name, tvl: Number(p.tvl) || 0, binStep: p.pool_config?.bin_step, baseFeePct: p.pool_config?.base_fee_pct, symbol: (p.token_x?.address === find ? p.token_x : p.token_y)?.symbol || "", price };
     }
     // an unsigned deposit for the owner's wallet: SOL (and coin) from the owner to their own keeper wallet, nothing else
     if (u.searchParams.get("deposit")) {

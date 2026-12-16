@@ -27,11 +27,15 @@ export default handleCached(120, async () => {
       truthSince: t?.since || null, creatorFeesSol: t ? r6(t.creatorFeesSol) : null, compoundedSol: t ? r6(t.compoundedSol) : null,
       outSol: t ? r6(t.outSol) : null, feesSinceSol: t ? r6(t.feesSol) : null, priceChangePct: t?.priceChangePct ?? null,
       hold5050Sol: t?.hold5050Sol != null ? r6(t.hold5050Sol) : null, vs5050Sol: t?.vs5050Sol != null ? r6(t.vs5050Sol) : null, vs5050Pct: t?.vs5050Pct ?? null,
+      // vs holding the mix the user chose (sol / token / mix); reports from before it existed: null
+      holdBasis: t && ["sol", "token", "mix"].includes(t.holdBasis) ? t.holdBasis : null,
+      holdBasisSol: t?.holdBasisSol != null ? r6(t.holdBasisSol) : null, vsBasisSol: t?.vsBasisSol != null ? r6(t.vsBasisSol) : null, vsBasisPct: t?.vsBasisPct ?? null,
       regime: r.regime?.name || null, jit24h: r.jit?.last24h ?? null,
     };
   }).filter((c) => now - c.at < 14 * 86_400_000).sort((a, b) => b.feesSol - a.feesSol);
   const sum = (k) => r6(coins.reduce((t, c) => t + (Number(c[k]) || 0), 0));
   const withTruth = coins.filter((c) => c.valueSol != null);
+  const withBasis = withTruth.some((c) => c.holdBasis != null && c.vsBasisSol != null);
   // daily: each pool's fees counter at the end of each day; a day's fees = today's counter minus the day before's
   const days = [];
   for (let i = 34; i >= 0; i--) days.push(new Date(now - i * 86_400_000).toISOString().slice(0, 10));
@@ -64,6 +68,10 @@ export default handleCached(120, async () => {
       feesSol: sum("feesSol"), lostSol: sum("lostSol"), netSol: r6(sum("feesSol") - sum("lostSol")),
       valueSol: r6(withTruth.reduce((t, c) => t + c.valueSol, 0)), holdSol: r6(withTruth.reduce((t, c) => t + c.holdSol, 0)),
       vsHoldSol: r6(withTruth.reduce((t, c) => t + c.vsHoldSol, 0)), creatorFeesSol: sum("creatorFeesSol"),
+      // each keeper against its own chosen mix; a keeper without one counts as holding what went in (its holdSol)
+      // (null until at least one keeper reports a basis)
+      holdBasisSol: withBasis ? r6(withTruth.reduce((t, c) => t + (c.holdBasisSol ?? c.holdSol), 0)) : null,
+      vsBasisSol: withBasis ? r6(withTruth.reduce((t, c) => t + (c.vsBasisSol ?? c.vsHoldSol), 0)) : null,
       fees7dSol: r6(last7.reduce((t, x) => t + x.feesSol, 0)), feesPrev7dSol: r6(prev7.reduce((t, x) => t + x.feesSol, 0)),
       fees24hSol: series[series.length - 1]?.feesSol ?? 0,
     },
