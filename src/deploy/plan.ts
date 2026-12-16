@@ -78,3 +78,38 @@ export function amountsFor(plan: DeployPlan, budgetY: number, price: number) {
     amountY: s.yValueShare * budgetY,
   }));
 }
+
+/** Bins from the price to where "p% above (or below) the price" starts, for a pool with this bin step (e.g. 0.01). */
+export function coinGapBins(pct: number, binStep: number): number {
+  if (!(pct > 0) || !(binStep > 0)) return 0;
+  return Math.ceil(Math.log(1 + pct / 100) / Math.log(1 + binStep) - 1e-9);
+}
+
+/**
+ * Leave a gap between the price and the coin side of a planned shape, so the coin only starts selling once the price
+ * has moved that far. `gap` is the bin where the first coin bin should sit (from coinGapBins); 0 leaves the plan as is.
+ * coinSide "x": the coin is token X and sits above the price (the usual coin/SOL pool); "y": the coin is token Y and
+ * sits below. The SOL side doesn't move. A piece that straddles the price is split, the active bin goes all to the SOL
+ * side (its coin half moves out with the rest of the coin), and every piece keeps its share of the value.
+ */
+export function withCoinGap(segs: Segment[], gap: number, coinSide: "x" | "y" = "x"): Segment[] {
+  if (!(gap > 0)) return segs;
+  const g = Math.round(gap);
+  if (coinSide === "y") {
+    // mirror: flip offsets and sides, apply, flip back
+    const flip = (s: Segment): Segment => ({ fromOffset: -s.toOffset, toOffset: -s.fromOffset, valueShare: s.valueShare, xValueShare: s.yValueShare, yValueShare: s.xValueShare });
+    return withCoinGap(segs.map(flip).reverse(), g, "x").map(flip).reverse();
+  }
+  const sol: Segment[] = [], coin: Segment[] = [];
+  let carry = 0; // coin value from pieces that hold no coin bins (the active bin's coin half)
+  for (const s of segs) {
+    if (s.toOffset <= 0) { sol.push({ ...s, xValueShare: 0, valueShare: s.yValueShare }); carry += s.xValueShare; continue; }
+    if (s.fromOffset >= 1) { coin.push({ ...s, yValueShare: 0, valueShare: s.xValueShare }); continue; } // nothing but coin sits above the price
+    sol.push({ fromOffset: s.fromOffset, toOffset: 0, valueShare: s.yValueShare, xValueShare: 0, yValueShare: s.yValueShare });
+    coin.push({ fromOffset: 1, toOffset: s.toOffset, valueShare: s.xValueShare, xValueShare: s.xValueShare, yValueShare: 0 });
+  }
+  if (!coin.length && carry > 0) coin.push({ fromOffset: 1, toOffset: 1, valueShare: 0, xValueShare: 0, yValueShare: 0 });
+  if (coin.length) { coin[0].xValueShare += carry; coin[0].valueShare += carry; }
+  const shift = g - 1;
+  return [...sol.filter((s) => s.valueShare > 0), ...coin.map((s) => ({ ...s, fromOffset: s.fromOffset + shift, toOffset: s.toOffset + shift }))];
+}
