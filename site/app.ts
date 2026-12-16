@@ -992,7 +992,7 @@ const segsFor = (s: Shape) => Math.max(3, Math.ceil((s.oneSided === "y" ? s.half
 
 const TYPE_LABEL: Record<string, string> = { "sol-bid-ask": "SOL-only bid-ask below the price", "two-sided-narrow": "two-sided, around the price", "sit-out": "sit out", default: "the usual shape" };
 const reasonsOf = (x: { reasons: (string | undefined)[] }) => x.reasons.filter((r): r is string => typeof r === "string" && r !== "");
-const isRegimeLine = (r: string) => /^(Dead pool|Dumping|Trending|Choppy|No clear regime|No recent price)/.test(r);
+const isRegimeLine = (r: string) => /^(Dead pool|Quiet pool|Dumping|Trending|Choppy|No clear regime|No recent price)/.test(r);
 
 async function morphIt() {
   if (morphing) return;
