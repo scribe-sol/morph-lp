@@ -18,6 +18,8 @@ import { ladderOpts, ladderTarget, ladderPlan, initLadder, recordLadder, ladderR
 import { regimeOpts, readRegime, tickRegime, regimeReport } from "./regime.mjs";
 import { launchOpts, launchPhase, launchHold, launchReport } from "./launch.mjs";
 import { engineOpts, fetchPool, fetchCandles, searchShape, describeSearch, shapeTrigger, engineReport } from "./engine.mjs";
+import { econOpts, econInputs, econDecision, econActive, econWidthLegs, econReport } from "./econ.mjs";
+import { poolEconomics } from "../netlify/lib/economics.mjs";
 import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truth50, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport } from "./armor.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
@@ -156,6 +158,7 @@ async function main() {
   const jOpt = jarvisOpts(cfg);
   const aOpt = armorOpts(cfg);
   const ldOpt = ladderOpts(cfg), laOpt = launchOpts(cfg), rgOpt = regimeOpts(cfg);
+  const ecOpt = econOpts(cfg);
   // Armor alerts: a line in the log, an entry in the public feed on /live, and a Telegram message if one is set up
   const alert = (kind, text) => {
     say(text);
@@ -168,6 +171,7 @@ async function main() {
   if (cfg.backstopPool?.enabled === true) say(`Fee Ladder: ${ldOpt.enabled ? `on. The share in the Backstop's higher-fee pool follows volatility (${Math.round(ldOpt.minShare * 100)}–${Math.round(ldOpt.maxShare * 100)}%), moved at most every ${ldOpt.everyMin} min` : "off in settings"}.`);
   say(`Regime: ${rgOpt.enabled ? `on. Reads the pool's 5-minute candles every ${rgOpt.everyMin} min; when the market switches between chop, trend, pump, dump and quiet, the Swarm evolves early` : "off in settings"}.`);
   say(`Launch Armor: ${laOpt.enabled ? `on for a pool's first ${laOpt.hours}h (wider shape, ${laOpt.minMinutesBetween} min between price re-morphs, ${laOpt.slippagePct}% slippage${laOpt.pauseMarketMaker ? ", no market-maker top-ups" : ""})` : "off in settings"}. JIT Watch: on.`);
+  say(`Pool economics: ${ecOpt.enabled ? `on. Every ${ecOpt.everyHours}h it re-reads whether this pool pays a position this size, sets the next shape's width and side from it, and warns (it never withdraws) when the pool isn't paying` : "off in settings"}.`);
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
   let legs = null; const done = [];
   let state = loadState(); // { legs, sol, coin }: the shape and amounts Morph should have in the pool
@@ -293,7 +297,7 @@ async function main() {
         ladder: bpOn() && state.bpMigrated ? ladderReport(state.ladder, state.ladderNow?.plan, state.ladderNow?.t) : undefined,
         launch: state.launchPhase ? launchReport(state.launchPhase, laOpt) : undefined,
         jit: state.jit || undefined,
-        regime: regimeReport(state.regime) || undefined, tape: TAPE.length ? TAPE.slice() : undefined });
+        regime: regimeReport(state.regime) || undefined, economics: ecOpt.enabled ? econReport(state.econ) || undefined : undefined, tape: TAPE.length ? TAPE.slice() : undefined });
       // the server takes reports up to 60 KB: the tape is the first thing to go if a report runs long
       let text = JSON.stringify(body);
       if (text.length > 55_000 && body.tape) { delete body.tape; text = JSON.stringify(body); }
@@ -465,6 +469,27 @@ async function main() {
           } catch (e) { state = { ...state, jit: { ...(state.jit || {}), at: Date.now(), error: e.message } }; }
           saveState(state);
         }
+        // Pool economics (keeper-src/econ.mjs): every economicsEveryHours, re-read whether this pool pays a position this
+        // size. It only sets the width and side of the next natural re-morph and pauses idle-SOL sweeps while the pool
+        // isn't paying: no transaction of its own, no forced re-morph, and it never withdraws.
+        const ecDueAt = state.econ?.failedAt > (state.econ?.at || 0) ? state.econ.failedAt + 30 * 60_000 : (state.econ?.at || 0) + ecOpt.everyHours * 3_600_000;
+        if (ecOpt.enabled && Date.now() >= ecDueAt) {
+          try {
+            const t1 = Math.floor(Date.now() / 1000);
+            const info = await (await fetch(`https://dlmm.datapi.meteora.ag/pools/${cfg.pool}`)).json();
+            if (!info?.address) throw new Error("Meteora didn't return this pool");
+            const cj = await fetch(`https://dlmm.datapi.meteora.ag/pools/${cfg.pool}/ohlcv?timeframe=1h&start_time=${t1 - 50 * 3600}&end_time=${t1}`).then((r) => r.json()).catch(() => null);
+            const ec = poolEconomics(econInputs({ info, candles: cj?.data, summary: s, price: pos.price }));
+            const prevEc = econActive(state.econ, ecOpt);
+            const d = econDecision(prevEc, ec, { locked: autoLocked });
+            state = { ...state, econ: { ...d, at: Date.now(), failedAt: null, why: null, reasons: ec.reasons } }; saveState(state);
+            if (d.sitOut && !prevEc?.sitOut) alert("economics", d.log); else say(d.log);
+          } catch (e) {
+            state = { ...state, econ: { ...(state.econ || {}), failedAt: Date.now(), why: String(e?.message ?? e) } }; saveState(state);
+            say(`Pool economics: couldn't read the pool right now (${String(e?.message ?? e)}). Trying again in 30 min; the last reading stays in force until it's 24h old.`);
+          }
+        }
+        const ecNow = econActive(state.econ, ecOpt);
         if (swarmOn && state.swarm) {
           let bpPos = null;
           if (bpOn() && state.bpMigrated && bpPoolAddr()) bpPos = await api(`/api/positions?pool=${bpPoolAddr()}&owner=${me}`).catch(() => null);
@@ -673,7 +698,8 @@ async function main() {
         // Tops up from the wallet when buyers have taken it, within per-top-up, daily and total limits.
         const mm = cfg.marketMaker || {};
         let addCoin = 0;
-        if (mm.enabled !== false && pos.price > 0 && !state.sleepShape && !(state.launchPhase?.on && laOpt.pauseMarketMaker)) {
+        // Pool economics "sol-bid-ask": the SOL side only, so no coin is added above price (coin already in the position stays)
+        if (mm.enabled !== false && pos.price > 0 && !state.sleepShape && !(state.launchPhase?.on && laOpt.pauseMarketMaker) && !ecNow?.solOnly) {
           const ratio = Number(mm.coinSideRatio) || 0.5, perTopUp = Number(mm.maxPerTopUp) || 2_500_000;
           const perDay = Number(mm.maxPerDay) || 5_000_000, total = Number(mm.maxTotal) || 10_000_000;
           const gapMin = Number(mm.minMinutesBetween) || 15;
@@ -702,8 +728,9 @@ async function main() {
           if (!restoring) { state = { ...state, restore: null }; saveState(state); }
         }
         // Idle SOL sweep: SOL sitting in the wallet above the gas reserve goes back into the shape
+        // (not while pool economics says to sit out: no new SOL into a pool that isn't paying)
         let sweep = false;
-        if (!restoring && cfg.walletSolReserve != null && Date.now() - (state.lastSweep || 0) > 60 * 60_000) {
+        if (!restoring && !ecNow?.sitOut && cfg.walletSolReserve != null && Date.now() - (state.lastSweep || 0) > 60 * 60_000) {
           const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
           const extra = bal ? Math.floor((bal.sol - Number(cfg.walletSolReserve)) * 1e4) / 1e4 : 0;
           // Wallet budget: the most SOL the keeper may ever add from the wallet on top of what's already in
@@ -815,6 +842,11 @@ async function main() {
             state.memory.lastLean = { at: Date.now(), k: lean, block: wl.block, why: wl.why };
             if (lean !== 1 && (!prev || prev.k !== lean)) { lesson(state.memory, `Shape ${lean > 1 ? Math.round((lean - 1) * 100) + "% wider" : Math.round((1 - lean) * 100) + "% tighter"} this ${wl.block}: ${wl.why}.`); }
             if (lean !== 1) say(`Memory: making the shape ${lean > 1 ? Math.round((lean - 1) * 100) + "% wider" : Math.round((1 - lean) * 100) + "% tighter"} (${wl.why}).`);
+          }
+          // Pool economics: the width this pool's fees and depth call for (not the sleep or quiet shapes, which are their own)
+          if (ecNow && ecNow.widthFactor !== 1 && !sleepOn && !quietOn) {
+            const ew = econWidthLegs(mainLegs, ecNow.widthFactor);
+            if (ew.k !== 1) { mainLegs = ew.legs; say(`Pool economics: shape ${ew.k > 1 ? Math.round((ew.k - 1) * 100) + "% wider" : Math.round((1 - ew.k) * 100) + "% tighter"} for this pool's fees and depth${ew.k !== ecNow.widthFactor ? ` (${ecNow.widthFactor}x asked, held to the shape limits)` : ""}.`); }
           }
           // Launch Armor: a wider shape for the pool's first hours, easing back to normal
           const lk = state.launchPhase?.on && !sleepOn ? Number(state.launchPhase.k) || 1 : 1;
