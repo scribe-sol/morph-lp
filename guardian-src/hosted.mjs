@@ -10,6 +10,8 @@ import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js"
 import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, createCloseAccountInstruction, getMint } from "@solana/spl-token";
 import { coinRefusal, TOKEN } from "../netlify/lib/token22.mjs";
 import { hostedMessage, guardianMessage, cleanHostedOptions, hostedGenome, SIGN_WINDOW_MS } from "../netlify/lib/hosted.mjs";
+// Evolution 2 risk genes for a dev's own coin (scripts/export-policy.mjs), bundled into the guardian program
+import coinPolicy from "../site/policy/coin.json" with { type: "json" };
 import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile } from "./turnkey.mjs";
 import { payOutSharedFees } from "./sharedfees.mjs";
 import { SOL_MINT, P } from "./policy.mjs";
@@ -77,6 +79,8 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     const out = {};
     if (options.genome != null) { const g = hostedGenome(options.genome); if (g) out.genome = g; }
     if (typeof options.router === "boolean") out.router = options.router;
+    if (options.mix) out.mix = options.mix;
+    if (options.deposit) out.deposit = options.deposit;
     return out;
   };
 
@@ -108,7 +112,9 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "create", owner: k.owner, pool: k.pool, at: Date.now() }) + "\n", { mode: 0o600 });
       const w = await createKeeperWallet({ key: tk, orgId: cfg.turnkeyOrgId, owner: k.owner, pool: k.pool, mintX, mintY, coinProgram,
         onSubOrg: (subOrgId, keeper) => appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "sub-org", owner: k.owner, pool: k.pool, subOrgId, keeper, at: Date.now() }) + "\n") });
-      saveRec({ owner: k.owner, pool: k.pool, mintX, mintY, coin, coinProgram, decimals, ...w, createdAt: Date.now(), stopped: false, handled: at, settings: signedOptions(k) });
+      // a new keeper deploys SOL only unless its owner signed another deposit choice
+      const opts = signedOptions(k);
+      saveRec({ owner: k.owner, pool: k.pool, mintX, mintY, coin, coinProgram, decimals, ...w, createdAt: Date.now(), stopped: false, handled: at, settings: { ...opts, mix: opts.mix || "sol" } });
       await report({ owner: k.owner, pool: k.pool, status: "ready", keeper: w.keeper, subOrgId: w.subOrgId, note: "Send SOL to your keeper wallet to start." });
     } catch (e) {
       // a half-made wallet is kept on record (never remade or reused automatically) so it can be checked by hand
@@ -122,7 +128,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     return {
       site: cfg.site, pool: rec.pool, coin: rec.coin, devWallet: rec.keeper,
       hosted: { keeper: rec.keeper, owner: rec.owner, subOrgId: rec.subOrgId, turnkeyKeyFile: tkKeyFile(dir), guardianKeyFile: join(dir, "guardian-key.json") },
-      checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 24, slippagePct: 1, // the downloadable keeper's defaults
+      checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 8, slippagePct: 1, // the downloadable keeper's defaults
       swarm: { enabled: true, generationMinutes: 60, netFitness: true }, jarvis: { enabled: true },
       creatorFeesToPool: false, topUpAtSol: 0, marketMaker: { enabled: false }, backstopPool: { enabled: false }, lastStand: { enabled: false },
       armor: { enabled: true, rangeRescue: true, rescuePerDay: 6, autoCompound: true, compoundAtSol: 0.03, compoundEveryHours: 3 },
@@ -136,6 +142,15 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       inherit: { enabled: true },
       ...(rec.settings?.genome ? { genome: rec.settings.genome } : {}),
       router: { enabled: rec.settings?.router === true },
+      // Deposit choice: keepers made before it have no mix and keep behaving exactly as before (the keeper reads a
+      // missing mix as "both"). Newer ones deploy only what the owner chose; coin exposure stays opt-in (coinCap 0),
+      // and the Evolution 2 policy runs in "coin" mode (never exits, never sells coin; a hosted keeper can't swap anyway).
+      ...(rec.settings?.mix ? {
+        mix: rec.settings.mix, coinCap: 0,
+        // the deposit typed at Start isn't passed on: the owner may send a different amount, so the Truth Card takes
+        // its basis from what the keeper actually opens with (tracking), in the mix the owner chose
+        policy: { mode: "coin", ...(coinPolicy?.genes ? { genes: coinPolicy.genes } : {}), source: coinPolicy?.source || "default", allowExit: false },
+      } : {}),
     };
   }
 
@@ -276,6 +291,8 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           // restarted only when the router setting really changed, and then only between rounds (keeperIdle).
           const opts = signedOptions(k), running = kids.has(rec.keeper);
           const routerChanged = typeof opts.router === "boolean" && opts.router !== (rec.settings?.router === true);
+          // a new deposit choice (mix / deposit) never restarts a running keeper: it goes into settings.json for the next start
+          const mixChanged = !!opts.mix && opts.mix !== rec.settings?.mix;
           const settings = Object.keys(opts).length ? { ...(rec.settings || {}), ...opts } : rec.settings;
           rec = { ...rec, stopped: false, handled: rAt, settings, restartFor: running && routerChanged ? rAt : 0 }; saveRec(rec);
           // the settings file is brought up to date now, so any later start of this keeper uses what the owner chose
@@ -284,6 +301,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
             routerChanged ? `Multi-pool Router ${opts.router ? "on" : "off"}${running ? ": the keeper restarts between rounds to apply it." : "."}` : null,
             // notes are cut at 160 characters: the shorter genome line when the router line is there too
             opts.genome ? (routerChanged ? "Genome saved for the next fresh Swarm; a running Swarm keeps its own shape." : "Genome saved: it seeds the Swarm the next time this keeper starts fresh; a running Swarm keeps evolving its own shape.") : null,
+            mixChanged && !routerChanged && !opts.genome ? `Deposit choice saved: ${opts.mix === "sol" ? "SOL only" : opts.mix === "token" ? "tokens only" : "SOL + tokens"}.` : null,
           ].filter(Boolean).join(" ") || null;
           if (running) { await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: resumeNote || "Running." }); noted = true; }
         }
