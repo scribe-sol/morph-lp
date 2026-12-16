@@ -146,6 +146,7 @@ async function swarm() {
     if (r.none || !r.agents) return noKeeper();
     keeperPanel(r);
     armor(r.armor);
+    if (r.engine) { engineView(r.engine); instinct(null); phase2(r); return; }
     const mins = Math.max(0, Math.round((r.nextEvolutionAt - Date.now()) / 60000));
     $("swgen").textContent = `· generation ${r.generation} · next evolution in ${mins} min`;
     const last = r.history?.[r.history.length - 1];
@@ -160,6 +161,20 @@ async function swarm() {
     instinct(r.instinct);
     phase2(r);
   } catch { /* keep the last report */ }
+}
+// A keeper on the website engine has no Swarm: show what its last search picked instead of agents
+function engineView(e: any) {
+  const p = (x: number | null) => (x == null ? "—" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(2)}%`);
+  $("swgen").textContent = e.at ? `· website engine · last search ${since(Number(e.at))}` : "· website engine";
+  if (!e.at) { $("swarm").innerHTML = `<p class="mute">${e.why ? `The keeper couldn't search yet: ${esc(e.why)}. It keeps the base shape until it can.` : "The keeper is running its first search on this pool's candles…"}</p>`; return; }
+  const name = e.picked === "evolved" ? "Evolved shape" : `Meteora ${esc(String(e.picked).replace("-R", " ±"))} bins`;
+  $("swarm").innerHTML = `<div class="agent"><div class="ahead"><b>Website engine</b><span class="pct">${name}</span></div><small>No Swarm in this mode. The keeper runs the website's shape search on this pool's own candles and keeps whichever shape did best on the newest 30% it didn't learn from.</small>
+    <dl><dt>Shape</dt><dd>${e.halfWidth != null ? `${2 * e.halfWidth + 1} bins, ${e.pieces} pieces` : "—"}</dd><dt>Re-morphs at</dt><dd>${e.trigger != null ? `${Math.round(e.trigger * 100)}% of the way to the edge` : "—"}</dd>
+    <dt>Searched</dt><dd>${e.generations} generations on ${e.candles} candles</dd><dt>Held-out score vs holding</dt><dd>${p(e.fitness)}</dd>
+    <dt>${e.picked === "evolved" ? "Best Meteora shape" : "Evolved shape"}</dt><dd>${p(e.picked === "evolved" ? e.presetFitness : e.evolvedFitness)}</dd>
+    <dt>In range (held-out)</dt><dd>${e.inRange != null ? Math.round(e.inRange * 100) + "%" : "—"}</dd></dl>${e.why ? `<p class="mute small">Last search attempt failed (${esc(e.why)}), so it kept this shape.</p>` : ""}
+    <p class="mute small">Scores are from past candles, not a promise. The Truth Card (Armor tab) shows how the live liquidity is really doing.</p></div>`;
+  memory(null);
 }
 // ---- tabs (also from the address: /live?coin=MINT#keeper) ----
 function showTab(name: string) {
@@ -189,12 +204,13 @@ function keeperPanel(r: any) {
   card("Status", fresh ? `<span class="ok">Online</span>` : `<span class="warn">Offline</span>`, fresh ? `Checked in ${since(Number(r.at))}.` : `Last seen ${since(Number(r.at))}. Is the keeper window still open on your computer?`);
   if (r.startedAt) card("Running since", new Date(r.startedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }));
   const mins = Math.max(0, Math.round((r.nextEvolutionAt - Date.now()) / 60000));
-  card("Swarm", `Generation ${r.generation}`, `Next evolution in ${mins} min (every ${r.minutes || 60} min).`);
+  if (r.engine) card("Shape", "Website engine", r.engine.at ? `Last search ${since(Number(r.engine.at))}: ${r.engine.picked === "evolved" ? "evolved shape" : `Meteora ${esc(String(r.engine.picked).replace("-R", " ±"))} bins`}.` : "First search running.");
+  else card("Swarm", `Generation ${r.generation}`, `Next evolution in ${mins} min (every ${r.minutes || 60} min).`);
   if (r.jarvis?.streak) { const s = r.jarvis.streak; const w = Object.entries(s).filter(([, n]: any) => n > 0).map(([k, n]: any) => `${k[0].toUpperCase() + k.slice(1)} ${n}`).join(", "); card("Jarvis", w ? "Strikes" : "No strikes", w || "Every agent earned last generation."); }
   if (r.feeSplit) card("LP fee split", `${Math.round(r.feeSplit.pool * 100)} / ${Math.round(r.feeSplit.owner * 100)} / ${Math.round(r.feeSplit.treasury * 100)}`, `Back into the shape / to the wallet / Morph treasury. Sent to the treasury so far: ${fmt(r.feeSplit.toTreasury || 0)} SOL.`);
   if (r.armor) card("Armor", "On", `Range Rescue, auto-compound and the Truth Card. Time in range today: ${r.armor.range?.pct24h ?? "tracking"}${r.armor.range?.pct24h != null ? "%" : ""}.`);
   else card("Armor", "Not yet", `This keeper is an older version. <a href="${keeperUrl()}">Download the new one</a> and swap the program file (keep your key and state).`);
-  card("Backstop's own pool", r.backstopPool ? "On" : "Off", r.backstopPool ? `<a href="https://app.meteora.ag/dlmm/${esc(r.backstopPool)}" target="_blank" rel="noopener">View the pool</a>` : "");
+  if (!r.engine) card("Backstop's own pool", r.backstopPool ? "On" : "Off", r.backstopPool ? `<a href="https://app.meteora.ag/dlmm/${esc(r.backstopPool)}" target="_blank" rel="noopener">View the pool</a>` : "");
   if (r.lastStand) card("Last Stand", r.lastStand.enabled ? (r.lastStand.awake ? `<span class="warn">Awake</span>` : "Watching") : "Off", r.lastStand.enabled ? `${esc(r.lastStand.why || "")}${r.lastStand.totalCoin ? ` · burned ${fmt(r.lastStand.totalCoin)} so far` : ""}` : "");
   if (r.quiet) card("Quiet mode", r.quiet.on ? "On" : "Off", esc(r.quiet.why || ""));
   if (r.quiet && "sleep" in r.quiet) card("Sleep mode", r.quiet.sleep ? `<span class="warn">Asleep</span>` : "Awake", r.quiet.sleep ? `Since ${r.quiet.sleepSince ? new Date(r.quiet.sleepSince).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "recently"}. One tight band at price, evolution paused until volume is back over 35% of normal.` : "Winds the shape down when an hour trades under 15% of normal.");

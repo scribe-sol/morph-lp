@@ -32,7 +32,7 @@
 </nav></header>
 <main class="wrap doc">
   <nav aria-label="Docs sections">
-    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
+    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
   </nav>
   <article>
     <h2 id="start">Quick start</h2>
@@ -110,6 +110,16 @@
     <p>Each generation (hourly by default), every agent's fitness is the fees its positions earned per SOL it was given. Capital moves toward the fittest agents, never below 10% or above 75% each, and the weakest agent mutates its width. The new shape goes in on the next re-morph.</p>
     <p><b>Optional re-morphs wait 6 hours.</b> Every re-morph pays network fees and locks in whatever price moves did to the position. So a re-morph that is only nice to have (a new Swarm split, the quiet or sleep shape, compounding, the fee ladder, adding creator fees, idle SOL or market-maker coin) waits until 6 hours after the last one. Price passing the trigger, price leaving the shape, and putting back funds a stopped re-morph left in the wallet never wait. Change it with <code>"optionalRemorphHours"</code> in settings.json (0 turns the wait off).</p>
     <p><b>Truth Card counts every cost.</b> The network fees the keeper pays for its transactions (5,000 lamports a signature plus the priority fee) come out of your wallet, not the pool, so the Truth Card takes them off before comparing with simply holding what you put in.</p>
+
+    <h2 id="engine">Website engine in the keeper</h2>
+    <p>Instead of the Swarm, the keeper can run the same shape search as the <a href="/app">app</a>, on your pool's own 5-minute candles from Meteora (up to 7 days), on your own computer. Tick <b>Website engine instead of the Swarm</b> on the keeper page; it's ticked for you when you come from the app's Run it 24/7 button after deploying an evolved or Meteora shape. In settings.json it's <code>"shape": { "engine": "site" }</code>.</p>
+    <ul>
+      <li><b>Same search, judged the same way.</b> It evolves on the older 70% of the candles and judges on the newest 30%. Meteora's Spot, Curve and Bid-Ask at five widths are judged on the same candles, and the keeper keeps whichever did best there. If a plain Meteora shape beat the evolved one, it runs the Meteora shape.</li>
+      <li><b>Real costs.</b> Each re-morph in the search is charged what your re-morphs really cost in network fees (measured from your own re-morphs; 0.003 SOL until it has one), so it doesn't pick a shape that re-morphs more than it earns.</li>
+      <li><b>When it searches.</b> At start, then again right before a re-morph that price forces, at most every 12 hours (<code>"refreshHours"</code>). It re-morphs at the picked shape's own point, kept between 30% and 100% of the way to the edge. The site doesn't widen these shapes for volatility; the search already fit them to this coin's moves.</li>
+      <li><b>What's off.</b> The Swarm, its quiet and sleep shapes, the Backstop's own pool and the Fee Ladder. Armor, Launch Armor, the Truth Card and the fee split still run. SOL-only ladders aren't used here: they are placed once and never moved, so they stay a one-time deploy from the app.</li>
+    </ul>
+    <p>A first run on the Morph pool's own 3 days of candles: in three searches the evolved shape lost to a wide Meteora Bid-Ask on the held-out part each time, so the keeper would have run Bid-Ask. That's the rule doing its job. It is a search on past candles, not a promise about the next ones.</p>
 
     <h2 id="jarvis">Jarvis</h2>
     <p>Jarvis reviews every generation and keeps the Swarm evolving in a useful direction.</p>
