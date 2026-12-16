@@ -6,6 +6,11 @@ import { addresses, condition, keeperPolicy, DLMM_OK, P, CU_LIMITS, CU_PRICES, C
 // @ts-ignore
 import { checkKeeperWallet, idlHash } from "../guardian-src/turnkey.mjs";
 // @ts-ignore
+import { coinRefusal, TOKEN, TOKEN22 } from "../netlify/lib/token22.mjs";
+// @ts-ignore
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { PublicKey } from "@solana/web3.js";
+// @ts-ignore
 import { CU_LIMITS as SITE_LIMITS, CU_PRICES as SITE_PRICES } from "../netlify/lib/dlmm.mjs";
 // @ts-ignore
 import { hostedMessage, guardianMessage } from "../netlify/lib/hosted.mjs";
@@ -29,7 +34,7 @@ t("policy: names every guard, scoped to this wallet and pool", () => {
   for (const n of DLMM_OK) assert.ok(c.includes(`'${n}'`), n);
   for (const bad of ["swap", "update_position_operator", "initialize_position_by_operator", "rebalance_liquidity"]) assert.ok(!c.includes(`'${bad}`), bad);
   assert.ok(!/[\n"`]/.test(c), "no newlines, double quotes or backticks");
-  for (const p of Object.values(P)) assert.ok(c.includes(String(p)));
+  for (const [k, p] of Object.entries(P)) if (k !== "TOKEN22") assert.ok(c.includes(String(p)), k);
 });
 t("policy: every rule is bracketed, so one with || inside can't switch off the others", () => {
   const c = condition(addresses({ keeper, owner, pool: POOL, mintX: MORPH, mintY: SOL }));
@@ -82,5 +87,25 @@ t("turnkey: a keeper wallet passes the read-back only when it is exactly what wa
   assert.notEqual(idlHash('{"a":1}'), idlHash('{"a":2}'));
   bad({ policies: [{ ...good.policies[0], policyId: "other" }] }, /replaced/);
   bad({ privateKeys: [{}] }, /private keys/);
+});
+t("Token-2022: coin accounts use the coin's own program; the policy allows Token-2022 only for such a coin", () => {
+  const classic = addresses({ keeper, owner, pool: POOL, mintX: MORPH, mintY: SOL });
+  const t22 = addresses({ keeper, owner, pool: POOL, mintX: MORPH, mintY: SOL, coinProgram: P.TOKEN22 });
+  assert.equal(t22.ownerCoin, getAssociatedTokenAddressSync(new PublicKey(MORPH), new PublicKey(owner), true, new PublicKey(P.TOKEN22)).toBase58());
+  assert.notEqual(t22.ownerCoin, classic.ownerCoin);
+  assert.equal(t22.keeperWsol, classic.keeperWsol, "wrapped SOL is always a classic token");
+  assert.ok(!condition(classic).includes(P.TOKEN22));
+  assert.ok(condition(t22).includes(P.TOKEN22));
+  assert.throws(() => addresses({ keeper, owner, pool: POOL, mintX: MORPH, mintY: SOL, coinProgram: "11111111111111111111111111111111" }), /unknown token program/);
+});
+t("Token-2022: metadata-only coins are allowed, transfer fees / hooks / delegates are not", () => {
+  const tlv = (...ents: [number, number][]) => Buffer.concat(ents.map(([type, len]) => { const b = Buffer.alloc(4 + len); b.writeUInt16LE(type, 0); b.writeUInt16LE(len, 2); return b; }));
+  assert.equal(coinRefusal(TOKEN, null), null);
+  assert.equal(coinRefusal(TOKEN22, tlv([18, 64], [19, 40])), null, "metadata pointer + token metadata (pump.fun)");
+  assert.equal(coinRefusal(TOKEN22, Buffer.alloc(0)), null);
+  assert.match(coinRefusal(TOKEN22, tlv([18, 64], [1, 108])), /TransferFeeConfig/);
+  assert.match(coinRefusal(TOKEN22, tlv([14, 64])), /TransferHook/);
+  assert.match(coinRefusal(TOKEN22, tlv([12, 32])), /PermanentDelegate/);
+  assert.match(coinRefusal("Stake11111111111111111111111111111111111111", null), /isn't an SPL token/);
 });
 console.log(`\n${passed} passed`);
