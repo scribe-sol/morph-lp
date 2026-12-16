@@ -31,8 +31,12 @@ export interface Shape {
   floor: number; // baseline weight in every bin, [0, 0.3]
   halfWidth: number; // R: bins on each side of the active bin
   rebalanceTrigger: number; // recentre when |drift| > trigger · R, [0.2, 1.5]
-  /** "y": SOL-side only — every bin above and at the price is left empty (a one-sided Bid-Ask buy ladder). Not part of the genome. */
-  oneSided?: "y";
+  /**
+   * One-sided setups (not part of the genome):
+   *  "y": SOL side only — every bin at and above the price is left empty (a SOL bid wall below price, a Bid-Ask buy ladder).
+   *  "x": token side only — every bin at and below the price is left empty (a token sell wall above price).
+   */
+  oneSided?: "y" | "x";
 }
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -94,11 +98,14 @@ export function render(s: Shape): Float64Array {
       v += k.amp * Math.exp(-Math.pow(Math.abs((x - k.mu) / k.sigma), k.p));
     }
     if (s.oneSided === "y" && i >= R) v = 0;
+    else if (s.oneSided === "x" && i <= R) v = 0;
     w[i] = v;
     sum += v;
   }
   if (sum <= 1e-12) {
-    w.fill(1 / n);
+    // flat fallback, kept on the shape's own side when it is one-sided
+    const lo = s.oneSided === "x" && R > 0 ? R + 1 : 0, hi = s.oneSided === "y" && R > 0 ? R - 1 : n - 1;
+    for (let i = lo; i <= hi; i++) w[i] = 1 / (hi - lo + 1);
   } else {
     for (let i = 0; i < n; i++) w[i] /= sum;
   }
