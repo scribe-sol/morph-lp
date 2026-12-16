@@ -19,7 +19,7 @@ const SOL = "So11111111111111111111111111111111111111112";
 const DAY = 86_400_000;
 // Morph Liquidity Bond program (bond/ in this repo). Unset until it passes an outside audit and is on mainnet;
 // until then no wallet is read as bonded.
-const BOND_PROGRAM = process.env.MORPH_BOND_PROGRAM || "";
+const BOND_PROGRAM = process.env.MORPH_BOND_PROGRAM || "J1wYTPe4CkK2QDzFS9wRWaviXW2bpyTotMx8NpuAkyz8"; // Liquidity Bond, immutable on mainnet
 const BOND_DISC = [224, 128, 48, 251, 182, 246, 111, 196]; // sha256("account:Bond")[0..8]
 const num = (v) => Number(v?.toString?.() ?? v ?? 0);
 const r4 = (v) => Math.round(v * 1e4) / 1e4;
