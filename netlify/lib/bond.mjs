@@ -1,5 +1,6 @@
 // Morph Liquidity Bond (simple lock): builds transactions for the Bond program (bond/ in this repo).
-// Nothing here signs for anyone except the throwaway keys of brand-new position accounts.
+// Nothing here signs for anyone except the throwaway keys of brand-new position accounts, and not even those
+// when the browser makes them (positionKeys): then the wallet signs first and the browser adds their signatures.
 // The dev signs everything in their wallet: create, place the shape, seal, extend, and after unlock
 // unwind and withdraw. Claiming fees can be sent by anyone; the fees only ever go to the dev.
 //
@@ -9,7 +10,7 @@ import { createHash } from "node:crypto";
 import { ComputeBudgetProgram, PublicKey, SystemProgram, SYSVAR_RENT_PUBKEY, Transaction, TransactionInstruction, Keypair } from "@solana/web3.js";
 import BN from "bn.js";
 import dlmmPkg from "./dlmm-sdk.cjs";
-import { oneComputeBudget, snapLimitUp } from "./dlmm.mjs";
+import { HttpError, oneComputeBudget, snapLimitUp } from "./dlmm.mjs";
 import { fitCompute } from "./rebalance.mjs";
 
 const { binIdToBinArrayIndex, deriveBinArray, deriveEventAuthority, LBCLMM_PROGRAM_IDS } = dlmmPkg;
@@ -168,10 +169,16 @@ const BIN_ARRAY_CU = 250_000, MAX_CU = 1_400_000;
 /**
  * Place a bond's shape from what is (or will be) in its vault, then seal it.
  * `b` is a bond object (address, program, lbPair, mints, vaults). amountX/amountY: what to place.
- * Returns unsigned transactions in send order; new position keys have already signed.
+ * Returns unsigned transactions in send order.
+ * positionKeys (optional): public keys (base58) for the new positions, one per leg in order (SOL leg first, then
+ * coin), made in the browser. Then nothing is signed here: the wallet signs first (Phantom flags transactions that
+ * arrive already signed by another key) and the browser adds the position keys' signatures after it. Extra keys
+ * (a leg with nothing to place) are ignored. Without them (keeper, tests) fresh keys are made here and have
+ * already signed.
  */
-export async function buildShape({ conn, dlmm, b, dev, amountX, amountY, depthPct = 25, seal = true }) {
+export async function buildShape({ conn, dlmm, b, dev, amountX, amountY, depthPct = 25, seal = true, positionKeys = null }) {
   dev = new PublicKey(dev);
+  const given = positionKeys == null ? null : asPositionKeys(positionKeys, dev);
   await dlmm.refetchStates();
   const pair = dlmm.lbPair, active = pair.activeId, binStep = pair.binStep;
   const tokenXProgram = dlmm.tokenX.owner ?? TOKEN_ID, tokenYProgram = dlmm.tokenY.owner ?? TOKEN_ID;
@@ -193,14 +200,16 @@ export async function buildShape({ conn, dlmm, b, dev, amountX, amountY, depthPc
     const inits = (await dlmm.initializeBinArrays(missing.map((i) => new BN(i)), dev)).filter((i) => !i.programId.equals(CB_ID));
     if (inits.length) { txs.push(newTx(inits, Math.min(MAX_CU, snapLimitUp(BIN_ARRAY_CU * inits.length)))); kinds.push("bin-arrays"); signers.push(null); }
   }
-  for (const l of legs) {
-    const position = Keypair.generate();
+  if (given && given.length < legs.length) throw new HttpError(400, `need ${legs.length} position key${legs.length === 1 ? "" : "s"} (one per side placed), got ${given.length}`);
+  for (const [k, l] of legs.entries()) {
+    const kp = given ? null : Keypair.generate();
+    const position = given ? given[k] : kp.publicKey;
     txs.push(newTx([
-      openPositionIx({ b, dev, position: position.publicKey, lowerBinId: l.lo, width: l.hi - l.lo + 1 }),
-      addLiquidityIx({ b, pair, dev, position: position.publicKey, lo: l.lo, hi: l.hi, amountX: l.amountX, amountY: l.amountY, activeId: active, bitmapExt, tokenXProgram, tokenYProgram }),
+      openPositionIx({ b, dev, position, lowerBinId: l.lo, width: l.hi - l.lo + 1 }),
+      addLiquidityIx({ b, pair, dev, position, lo: l.lo, hi: l.hi, amountX: l.amountX, amountY: l.amountY, activeId: active, bitmapExt, tokenXProgram, tokenYProgram }),
     ], 900_000));
-    kinds.push(l.side === "y" ? "place-sol" : "place-coin"); signers.push(position);
-    placed.push({ side: l.side, position: position.publicKey.toBase58(), fromBinId: l.lo, toBinId: l.hi });
+    kinds.push(l.side === "y" ? "place-sol" : "place-coin"); signers.push(kp);
+    placed.push({ side: l.side, position: position.toBase58(), fromBinId: l.lo, toBinId: l.hi });
   }
   if (seal) { txs.push(newTx([sealIx({ b, dev })], 50_000)); kinds.push("seal"); signers.push(null); }
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
@@ -208,8 +217,22 @@ export async function buildShape({ conn, dlmm, b, dev, amountX, amountY, depthPc
   // the bin-array transaction can be test-run now (it needs nothing earlier in the batch): its limit is what it used +15%.
   // If the test-run fails it keeps the per-array limit above. Before any signing: signatures cover the limit.
   if (kinds[0] === "bin-arrays") await fitCompute(conn, txs[0], MAX_CU);
-  txs.forEach((t, i) => { if (signers[i]) t.partialSign(signers[i]); });
+  txs.forEach((t, i) => { if (signers[i]) t.partialSign(signers[i]); }); // only keys made here (no positionKeys)
   return { txs, kinds, placed, activeBinId: active };
+}
+
+const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+/** Browser-made position keys: base58 public keys, at most one per side (2), all different, none the dev. */
+export function asPositionKeys(keys, dev) {
+  if (!Array.isArray(keys) || keys.length < 1 || keys.length > 2) throw new HttpError(400, "positionKeys: one or two position public keys");
+  const out = keys.map((k) => {
+    if (k instanceof PublicKey) return k;
+    if (typeof k !== "string" || !B58.test(k)) throw new HttpError(400, "invalid position key");
+    try { return new PublicKey(k); } catch { throw new HttpError(400, "invalid position key"); }
+  });
+  if (new Set(out.map((k) => k.toBase58())).size !== out.length) throw new HttpError(400, "position keys must all be different");
+  if (dev && out.some((k) => k.equals(new PublicKey(dev)))) throw new HttpError(400, "a position key can't be the dev wallet");
+  return out;
 }
 
 /** After unlock: every bond position back into the vault (fees to the dev), then closed. */
