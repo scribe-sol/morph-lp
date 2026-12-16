@@ -1,10 +1,13 @@
 // POST /api/bond — Morph Liquidity Bond (simple lock) transactions, built unsigned for the wallet that signs them.
 //   { action: "programs" }                                                     -> where the Bond is deployed
 //   { action: "read",     cluster, bond }                                        -> the bond, its positions and vault
-//   { action: "create",   cluster, dev, pool, lockDays, coin, sol, depthPct?, id? } -> txs for the dev's wallet:
+//   { action: "create",   cluster, dev, pool, lockDays, coin, sol, depthPct?, id?, positionKeys? } -> txs for the dev's wallet:
 //                                                                                   lock, place the shape, seal
-//   { action: "shape",    cluster, bond, dev, depthPct? }                        -> txs: place what's in the vault and seal
+//   { action: "shape",    cluster, bond, dev, depthPct?, positionKeys? }         -> txs: place what's in the vault and seal
 //                                                                                   (only for a bond not sealed yet)
+//   positionKeys (create, shape; optional): base58 public keys for the new positions, one per side (send two: SOL
+//   side first, then coin; one not needed is ignored), made in the browser. Then nothing is signed here: the wallet
+//   signs first and the browser adds the position keys' signatures. placed[].position are these keys.
 //   { action: "extend",   cluster, bond, dev, lockDays }                         -> tx for the dev's wallet
 //   { action: "claim",    cluster, bond, payer }                                 -> txs anyone can send; fees go to the dev
 //   { action: "unwind",   cluster, bond, dev }                                   -> txs after unlock: positions back to the vault
@@ -35,6 +38,8 @@ async function finish(conn, payer, ixs) {
   return b64(t);
 }
 const ownerTokenAccount = (owner, mint, programId) => getAssociatedTokenAddressSync(mint, owner, true, programId);
+// the browser's position keys, or null (then the server makes and signs with its own, as before)
+const positionKeysOf = (v, dev) => (v == null ? null : B.asPositionKeys(Array.isArray(v) ? v.map((k) => pubkey(k, "position key")) : v, dev));
 const lockDaysOf = (v) => {
   const d = Number(v);
   if (!(Number.isInteger(d) && d >= B.MIN_LOCK_DAYS && d <= B.MAX_LOCK_DAYS)) throw new HttpError(400, `lock must be a whole number of days from ${B.MIN_LOCK_DAYS} to ${B.MAX_LOCK_DAYS}`);
@@ -57,6 +62,7 @@ export default handle(async (req) => {
   if (q.action === "create") {
     const dev = pubkey(q.dev, "dev wallet"), poolKey = pubkey(q.pool, "pool");
     const lockDays = lockDaysOf(q.lockDays);
+    const positionKeys = positionKeysOf(q.positionKeys, dev);
     const dlmm = await pool(conn, cluster, poolKey);
     const mintX = dlmm.tokenX.publicKey, mintY = dlmm.tokenY.publicKey, px = dlmm.tokenX.owner, py = dlmm.tokenY.owner;
     const solIsX = mintX.equals(NATIVE_MINT), solIsY = mintY.equals(NATIVE_MINT);
@@ -77,7 +83,7 @@ export default handle(async (req) => {
     const { bond, ix } = B.createBondIx({ program, dev, lbPair: poolKey, mintX, mintY, devX, devY, tokenXProgram: px, tokenYProgram: py, id, lockDays, amountX, amountY });
     ixs.push(ix);
     const b = { address: bond, program, lbPair: poolKey, mintX, mintY, vaultX: B.vaultPda(program, bond, mintX), vaultY: B.vaultPda(program, bond, mintY) };
-    const shape = await B.buildShape({ conn, dlmm, b, dev, amountX, amountY, depthPct: q.depthPct });
+    const shape = await B.buildShape({ conn, dlmm, b, dev, amountX, amountY, depthPct: q.depthPct, positionKeys });
     return {
       cluster, bond: bond.toBase58(), id: id.toString(), unlocksAt: Date.now() + lockDays * 86_400_000,
       txs: [await finish(conn, dev, ixs), ...shape.txs.map(b64)], kinds: ["lock", ...shape.kinds], placed: shape.placed,
@@ -112,9 +118,10 @@ export default handle(async (req) => {
 
   if (q.action === "shape") {
     const dev = mustBeDev(q.dev);
+    const positionKeys = positionKeysOf(q.positionKeys, dev);
     if (b.sealed) throw new HttpError(400, "this bond is sealed (or its 1-hour placement window has closed): its shape can't change");
     const [vx, vy] = await Promise.all([conn.getTokenAccountBalance(b.vaultX), conn.getTokenAccountBalance(b.vaultY)]);
-    const r = await B.buildShape({ conn, dlmm, b, dev, amountX: BigInt(vx.value.amount), amountY: BigInt(vy.value.amount), depthPct: q.depthPct });
+    const r = await B.buildShape({ conn, dlmm, b, dev, amountX: BigInt(vx.value.amount), amountY: BigInt(vy.value.amount), depthPct: q.depthPct, positionKeys });
     return { cluster, txs: r.txs.map(b64), kinds: r.kinds, placed: r.placed };
   }
 
