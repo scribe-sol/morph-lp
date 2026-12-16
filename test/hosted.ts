@@ -2,7 +2,11 @@
 import assert from "node:assert/strict";
 import { Keypair } from "@solana/web3.js";
 // @ts-ignore plain JS modules
-import { addresses, condition, keeperPolicy, DLMM_OK, P } from "../guardian-src/policy.mjs";
+import { addresses, condition, keeperPolicy, DLMM_OK, P, CU_LIMITS, CU_PRICES, CB_DATA } from "../guardian-src/policy.mjs";
+// @ts-ignore
+import { checkKeeperWallet } from "../guardian-src/turnkey.mjs";
+// @ts-ignore
+import { CU_LIMITS as SITE_LIMITS, CU_PRICES as SITE_PRICES } from "../netlify/lib/dlmm.mjs";
 // @ts-ignore
 import { hostedMessage, guardianMessage } from "../netlify/lib/hosted.mjs";
 
@@ -39,5 +43,31 @@ t("hosted: what the owner signs names the action, wallet, pool and time", () => 
   assert.throws(() => hostedMessage("drain", { owner, pool: POOL, at: 1 }));
   assert.notEqual(hostedMessage("enroll", { owner, pool: POOL, at: 1 }), hostedMessage("resume", { owner, pool: POOL, at: 1 }));
   assert.ok(guardianMessage({ owner, pool: POOL, status: "ready", keeper, at: 5 }).includes(`keeper: ${keeper}`));
+});
+t("policy: compute budget values are exactly the ones the site snaps transactions onto", () => {
+  assert.deepEqual(CU_LIMITS, SITE_LIMITS);
+  assert.deepEqual(CU_PRICES, SITE_PRICES);
+  assert.ok(CB_DATA.includes("02801a0600"), "400,000 units");
+  assert.ok(CB_DATA.includes("03a086010000000000"), "100,000 micro-lamports");
+  const c = condition(addresses({ keeper, owner, pool: POOL, mintX: MORPH, mintY: SOL }));
+  assert.ok(c.includes("'02801a0600'") && c.includes("count() <= 2"));
+});
+t("turnkey: a keeper wallet passes the read-back only when it is exactly what was made", () => {
+  const pol = keeperPolicy({ keeper, owner, pool: POOL, mintX: MORPH, mintY: SOL }, "u2");
+  const want = { ownerUserId: "u1", daUserId: "u2", keeper, ownerHex: "aa", guardianHex: "bb", policy: pol, dlmm: P.DLMM, idl: "{}" };
+  const user = (id: string, k: string) => ({ userId: id, apiKeys: [{ credential: { publicKey: k } }], authenticators: [], oauthProviders: [] });
+  const good = { rootQuorum: { threshold: 1, userIds: ["u1"] }, users: [user("u2", "BB"), user("u1", "aa")], policies: [{ effect: pol.effect, condition: pol.condition, consensus: pol.consensus }],
+    wallets: [{ walletId: "w" }], accounts: [{ address: keeper, addressFormat: "ADDRESS_FORMAT_SOLANA" }], interfaces: [{ smartContractAddress: P.DLMM, smartContractInterface: "{}" }], privateKeys: [] };
+  assert.deepEqual(checkKeeperWallet(good, want), []);
+  const bad = (patch: object, msg: RegExp) => assert.match(checkKeeperWallet({ ...good, ...patch }, want).join("; "), msg);
+  bad({ rootQuorum: { threshold: 1, userIds: ["u1", "u2"] } }, /root quorum/);
+  bad({ policies: [{ ...good.policies[0], condition: pol.condition + " || true" }] }, /policy was changed/);
+  bad({ policies: [...good.policies, { effect: "EFFECT_ALLOW", condition: "true", consensus: "true" }] }, /other policies/);
+  bad({ users: [...good.users, user("u3", "cc")] }, /other users/);
+  bad({ users: [user("u2", "BB"), { ...user("u1", "aa"), authenticators: [{}] }] }, /owner user/);
+  bad({ accounts: [{ address: owner, addressFormat: "ADDRESS_FORMAT_SOLANA" }] }, /address/);
+  bad({ wallets: [{}, {}] }, /other wallets/);
+  bad({ interfaces: [] }, /interface/);
+  bad({ privateKeys: [{}] }, /private keys/);
 });
 console.log(`\n${passed} passed`);
