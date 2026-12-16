@@ -53,3 +53,4 @@ export default handle(async (req) => {
   tx.feePayer = user; tx.recentBlockhash = blockhash; tx.lastValidBlockHeight = lastValidBlockHeight;
   return { quote, tx: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64") };
 });
+export const config = { path: "/api/swap" };
