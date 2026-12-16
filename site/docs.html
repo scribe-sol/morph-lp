@@ -32,7 +32,7 @@
 </nav></header>
 <main class="wrap doc">
   <nav aria-label="Docs sections">
-    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#hosted">Run it here</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#genome">Shape Genome</a><a href="#inherit">Inherited newborns</a><a href="#copy-swarm">Copy-Swarm</a><a href="#router">Multi-pool Router</a><a href="#api">API and webhooks</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
+    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#hosted">Run it here</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#genome">Shape Genome</a><a href="#inherit">Inherited newborns</a><a href="#copy-swarm">Copy-Swarm</a><a href="#router">Multi-pool Router</a><a href="#api">API and webhooks</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#hook">Morph Hook (beta)</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
   </nav>
   <article>
     <h2 id="start">Quick start</h2>
@@ -293,7 +293,80 @@ await addWebhook(signer, { owner: window.solana.publicKey.toBase58(), url: "http
       <li><b>Robinhood Chain</b>: Pons coins with a Uniswap v3 pool.</li>
       <li><b>BNB Chain</b>: Four.meme coins on PancakeSwap v3. Graduated Four.meme coins trade in a PancakeSwap v2 pair; the keeper can open a v3 pool next to it at the v2 price, after the v2 price holds steady, and never adds liquidity while the two prices are more than 2% apart.</li>
     </ul>
-    <p>Set a budget (native coin and/or the coin), paste your wallet's key into <code>evm-key.txt</code>, and start it. It keeps a little native coin for gas. Coins that graduate to Uniswap v4 pools aren't supported yet.</p>
+    <p>Set a budget (native coin and/or the coin), paste your wallet's key into <code>evm-key.txt</code>, and start it. It keeps a little native coin for gas. For Uniswap v4, see <a href="#hook">Morph Hook (beta)</a>.</p>
+
+    <h2 id="hook">Morph Hook (beta)</h2>
+    <p>Morph Hook is a Uniswap v4 hook: one contract that serves many pools. A pool opened with it has a <b>dynamic fee</b> (the hook sets the fee on every swap) and <b>hook-managed liquidity</b>: the owner's deposit sits in the hook's vault for that pool, and a keeper reshapes it into up to 8 ranges around the price as the Swarm evolves. It is built to be locked: a locked vault can still be reshaped and its fee tuned, but nobody can take the money out before the lock ends. It targets Base, BNB Chain and Robinhood Chain, where launchpads such as pools.trade put each launch into a v4 pool with a flat 0.25% fee.</p>
+    <p>A v4 pool's hook is fixed when the pool is created, so Morph Hook can't be added to an existing pool. It opens a second pool for the same coin against the native coin (ETH or BNB), with the dynamic-fee flag and Morph Hook, starting at the coin's current market price. Other people can still add their own liquidity to that pool in the normal Uniswap way; the hook only manages the owner's vault.</p>
+    <h3>Roles</h3>
+    <ul>
+      <li><b>Owner</b>: the wallet that creates the pool. Only the owner can deposit, set the keeper and the fee bounds, extend the lock, pause, approve a new price level and set the anchor band, hand the pool to another wallet and take funds out. Handing it over takes two steps (the owner names the new owner, that wallet accepts), and <b>changing the owner clears the keeper</b>, so the new owner sets their own.</li>
+      <li><b>Keeper</b>: a wallet the owner names, used by the keeper program on the owner's own computer. It can do two things: reshape the vault's liquidity and set the fee within the owner's bounds. It can never withdraw, deposit, change the lock or send funds anywhere, and its reshapes must follow the keeper rules below. The downloaded keeper also refuses to sign anything except those two calls on the hook address in its settings.</li>
+      <li><b>Beta admin</b>: during the beta, only wallets on an allow-list can create Morph Hook pools. One admin wallet manages that list and can open the beta to everyone (a one-way switch: it can't be closed again). The admin can only manage the list. It has no access to any pool's funds, fee, ranges or lock.</li>
+    </ul>
+    <h3 id="hook-keeper">Keeper rules: the slow reference price and the anchor band</h3>
+    <p>The hook keeps its own slow reference price for each pool, and every keeper reshape is checked against it.</p>
+    <ul>
+      <li><b>Time-weighted, and only where the vault trades.</b> On the first swap of each block, the hook looks at the price the pool held since the previous swap and moves the reference toward it by at most 1 tick for every 10 seconds that price was held (30 ticks, about 0.3%, per 5 minutes). It only counts time the price spent inside the vault's own liquidity (any range the owner placed, or a keeper range at most 8 tick spacings wide holding at least 10% of the weight): a price held in an empty stretch, in thin wide ranges, or outside the vault's ranges doesn't move the reference at all. Swaps inside one block add no weight, and quiet periods don't bank extra movement.</li>
+      <li><b>Inside the owner's anchor band.</b> The pool starts with an anchor at its opening price and a band around it (±300 ticks, about ±3%, by default; the owner can set 60 to 2,000 ticks, about ±0.6% to ±22%). The reference can never leave the band, and the keeper can only reshape while the pool price is inside it. If the price leaves the band, the keeper pauses until the owner checks the market and presses <b>Approve new price level</b> on /evm, which moves the anchor to the current reference.</li>
+      <li><b>With a budget.</b> Between two approvals, the reference can move at most twice the band in total, back and forth counted (600 ticks at the default ±3%). When the budget is spent the reference simply stops (nothing fails); the keeper keeps working around the stopped reference, and /evm asks the owner to compare the pool price with the outside market and approve. /evm and the live page show how much of the budget is used, and the keeper warns the owner from 80%.</li>
+    </ul>
+    <p>The keeper's limits then come from comparing the pool price with the reference, within a distance <code>d</code> set by the owner's minimum fee (the minimum fee in hundredths of a percent, at least 1 tick: 5 ticks at the default 0.05%):</p>
+    <ul>
+      <li><b>Near the reference</b> (the pool price is within <code>d</code> ticks of it): the keeper may place a range around the price. That range has to hold the reference too, and at least 20% of each side's liquidity has to sit in narrow ranges near the reference.</li>
+      <li><b>Away from it</b>: no keeper range may hold the price. Buys must end exactly at the lower of the two prices and sells start exactly at the higher one, each with at least 10% of its side. No gap: the keeper can't leave an empty stretch for someone to walk the price through.</li>
+      <li><b>Every 10 minutes</b>: a keeper reshapes at most once every 10 minutes. While the price is away from the reference, the Morph keeper reshapes in every 10-minute window, even before the fees cover the gas, so stale ranges never sit around for someone to walk the reference through. Near the reference it reshapes when the shape needs to move (drift, a new Swarm generation or a deposit) and the fees earned cover the gas.</li>
+    </ul>
+    <p>Why: whoever moves the pool price away from the fair price, slowly or all at once, wants the keeper to put the vault's tokens in the gap, buying above the fair price or selling below it. Under these rules the keeper never places liquidity between a pushed price and the reference, the reference only moves where the vault itself is trading (so walking the price costs the attacker real trades against the vault), and the anchor band and its budget cap how far it can move between the owner's approvals.</p>
+    <p><b>The honest bound.</b> In the hook's tests, outsiders pushing and holding the price could not make a keeper that reshapes in every allowed window lose. The bound that matters is the one for a <b>stolen keeper key</b>: someone controlling the keeper could only place what these rules allow, and between two approvals the reference can move at most twice the band, so the most the vault could lose before the owner approves again is about twice the band: about 6% at the default ±3%, about 1.2% at ±0.6%. A wider band means fewer approvals but a larger worst case; for a larger vault, pick a tighter band. Never approve a new price level without checking the outside market first: someone who held the pool price off-market wants you to.</p>
+    <p><b>Owner as keeper.</b> The owner isn't bound by these rules (only by a 1-minute limit between reshapes). For a coin that moves too fast for the slow reference, the owner can run the keeper with the owner wallet itself and reshape freely, at the cost of keeping that wallet's key on the computer running the keeper.</p>
+    <p><b>Liveness limit.</b> If the price sweeps past all of the vault's ranges, the reference stops (no vault liquidity at the price), so the keeper can't follow on its own. It resumes when the price comes back into the vault's ranges, or when the owner approves a new price level or reshapes. Each pool's live page shows the reference, the anchor band, whether the keeper is near, away or waiting for the owner, and when it may reshape next.</p>
+    <h3>Limits built into the hook</h3>
+    <ul>
+      <li><b>Fee</b>: starts at 0.25%. The owner's bounds default to 0.05% to 2% and can be set anywhere from 0.01% (the floor) to 5%. Each change is at most double or half the current fee, and at most one change every 5 minutes.</li>
+      <li><b>Reshape</b>: the keeper at most once every 10 minutes, the owner at most once a minute; at most 8 ranges, each aligned to the pool's tick spacing and within 20,000 ticks of the current price. It removes all of the vault's liquidity, collects its fees into the vault and adds it back across the new ranges, with no swaps. Funds never leave the hook.</li>
+      <li><b>Price band</b>: every reshape also names a price band (the keeper uses about 0.5% either side of the price it read). The hook rejects it if the pool's price is outside that band when it lands, so the price can't move between the keeper's read and its transaction.</li>
+      <li><b>Slow reference and anchor band</b>: keeper reshapes follow the time-weighted reference above, which is read before the first swap of each block (nothing sent in the same block can move it), only moves through the vault's own liquidity, and stays inside the owner's anchor band.</li>
+      <li><b>Pause</b>: the owner can pause a pool's reshapes and fee changes (the fee stays where it is). A pause never blocks taking funds out after the lock ends.</li>
+      <li><b>Beta cap</b>: total deposits per pool are capped, per side. A deposit over the cap is rejected.</li>
+    </ul>
+    <h3>Lock, exit and claim</h3>
+    <p>The owner can lock the vault until a date (30, 90 or 365 days on /evm). A lock can only be extended, never shortened or removed. Before it ends, nobody can take funds out, the owner included.</p>
+    <p>After it ends, taking funds out is two steps on /evm, each signed in the owner's own wallet (the site never signs):</p>
+    <ol>
+      <li><b>Exit</b>: takes all of the pool's liquidity, with its fees, out of its ranges and pauses the keeper. No tokens move: the proceeds stay with Uniswap's PoolManager as claims held by the hook for your vault. So Exit works even if one of the tokens blocks transfers. /evm then shows how much of each token is ready to claim.</li>
+      <li><b>Claim</b> each token on its own, the native coin and the coin, to a wallet of your choice. A claim pays that token's claims straight from the PoolManager, plus anything the hook held for it. One token at a time, so a token that blocks transfers can't freeze the other one.</li>
+    </ol>
+    <h3>How to start</h3>
+    <ol>
+      <li>Open <a href="/evm?mode=hook">/evm</a>, choose <b>Morph Hook (beta)</b>, pick the chain and paste the coin.</li>
+      <li><b>Create pool</b>: one transaction that opens the v4 pool at the coin's market price. Your wallet becomes its owner. During the beta your wallet has to be on the allow-list; /evm tells you if it isn't.</li>
+      <li><b>Deposit</b> native coin and/or the coin (a coin deposit asks for an exact approval first).</li>
+      <li><b>Lock</b> for 30, 90 or 365 days, if you want the liquidity locked.</li>
+      <li><b>Set keeper</b>: the address of a fresh wallet with a little gas. Its key goes on your computer, not your owner wallet's.</li>
+      <li><b>Download keeper</b>: the keeper page fills in the hook settings (<code>"mode": "hook"</code>, the hook address and the pool). Put the keeper wallet's key in <code>evm-key.txt</code> and start it.</li>
+    </ol>
+    <p>Each pool has a public page at <code>/live?chain=…&amp;hook=…&amp;coin=…</code> (linked from /evm) with its Truth Card (value now against simply holding what was deposited, and fees earned), the current fee and its history, the ranges drawn over price, the slow reference price next to the market price, and a proof tape of every reshape, fee change and deposit with its transaction.</p>
+    <h3>Status per chain</h3>
+    <table>
+      <thead><tr><th>Chain</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Base</td><td>Not deployed yet</td></tr>
+        <tr><td>BNB Chain</td><td>Not deployed yet</td></tr>
+        <tr><td>Robinhood Chain</td><td>Not deployed yet</td></tr>
+      </tbody>
+    </table>
+    <p class="small mute">The beta is deployed chain by chain. <a href="/evm?mode=hook">/evm</a> shows the live status: a chain without the hook says "not deployed yet", and a deployed one says "Beta: allow-list" or "Beta: open".</p>
+    <h3>Caveats</h3>
+    <ul>
+      <li>This is a capped beta. The hook is AI-reviewed and tested on local test chains; it has <b>not been externally audited</b>. Uniswap v4 hooks have their own attack surface. Only deposit what you can afford to lose.</li>
+      <li>You can take funds out (Exit, then claim each token) only after your lock ends. Plan the lock length before you set it; it can't be shortened.</li>
+      <li>In a fast market the keeper waits for the slow reference, so the shape can sit off-centre for a while, and if the price leaves the anchor band the keeper waits for you. That is the cost of the rules that stop the keeper from being pushed into bad trades. For fast coins, consider running the keeper with the owner wallet.</li>
+      <li>Remaining risk: someone who holds the pool price away from the market inside the vault's liquidity for a long time (trading against the vault and paying the fees) moves the reference toward their price, about 3.6% an hour at most, never past the anchor band, and never more than twice the band between your approvals. Approve a new price level only after checking the coin's price on other markets.</li>
+      <li>Liquidity can lose value compared with holding when the price moves a lot. A dynamic fee and an evolving shape don't remove that.</li>
+      <li>The Truth Card values everything at the hook's reference price (not the moment's pool price, which can be pushed): the ranges (with their uncollected fees), what waits in the vault, and anything exited but not yet claimed. Holding what went in is valued at the same price. "Fees earned" counts fees already collected, at each reshape or exit.</li>
+      <li>If your keeper stops, nothing is lost: the liquidity stays in its last ranges and the fee stays where it was until the keeper runs again.</li>
+    </ul>
 
     <h2 id="trust">Trust: Rug Radar and Proof tape</h2>
     <p><b>Rug Radar.</b> Before you deploy, the coin read now checks the pool's liquidity straight from Solana: how much of it one wallet holds (and whether that wallet launched the coin), how much is locked and until when, whether the biggest wallets have been slowly pulling liquidity out (their liquidity is recorded once a day and compared at today's price, so a price move alone doesn't count), and whether the mint or freeze authority is still live. Red flags ask you to confirm before deploying. The same read shows on each coin's dashboard under Proof tape. It flags Morph's own pool too: right now its liquidity sits with the wallet that launched the coin and isn't locked, which is what the Liquidity Bond is for.</p>

@@ -1,5 +1,6 @@
 import { getRef } from "./ref";
 import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./genome-ui";
+import { hookSettings, mergeChains, normalizeHookState, isAddr, shortAddr as shortHex, liveUrl } from "./evm-hook-lib.mjs";
 // One-click keeper: paste a coin address, download a ready-to-run keeper folder for it.
 // The folder holds the keeper program, settings filled in for this coin, and an empty dev-key.txt.
 // The dev's private key is only ever typed into that file on their own PC; this page never sees it.
@@ -105,6 +106,7 @@ SAFETY
 const NET: Record<string, { name: string; dex: string; dexName: string; native: string }> = {
   robinhood: { name: "Robinhood Chain", dex: "uniswap", dexName: "Uniswap v3", native: "ETH" },
   bsc: { name: "BNB Chain", dex: "pancake", dexName: "PancakeSwap v3", native: "BNB" },
+  base: { name: "Base", dex: "", dexName: "Uniswap v4 (Morph Hook only)", native: "ETH" }, // hook mode only: no v3 keeper on Base
 };
 const readmeEVM = (sym: string, net: string, wallet: string, create: boolean) => { const n = NET[net]; return `MORPH EVM KEEPER - keeps your ${sym} Morph liquidity evolving 24/7 on ${n.name} (${n.dexName}), from your own computer
 
@@ -136,6 +138,43 @@ SAFETY
 - Max 24 re-morphs per day (set on the keeper page before you download; also in settings.json).
 - LP can lose money compared with just holding when price moves a lot. Not financial advice.
 - Anyone with evm-key.txt controls your wallet. Never share it, upload it, or send it to anyone.
+`; };
+// Morph Hook (beta) keeper: the keeper wallet only calls reshape / setFee on the hook, for this one pool (text from keeper-evm hook mode)
+const readmeHook = (sym: string, net: string, wallet: string, hook: string) => { const n = NET[net] || { name: net, native: "ETH" }; const w = wallet ? `${wallet.slice(0, 6)}...${wallet.slice(-4)}` : "the address you set as keeper on /evm"; return `MORPH HOOK KEEPER (BETA) - keeps your ${sym} Morph Hook vault evolving 24/7 on ${n.name} (Uniswap v4), from your own computer
+
+SETUP (one time)
+1. Pick the wallet that will be the keeper (${w}). A fresh wallet is best: it never holds the vault's funds.
+2. On morphliquidity.fun/evm, with the vault OWNER wallet, set this wallet as the vault's keeper (Set keeper).
+3. Export the keeper wallet's private key, open evm-key.txt in this folder, replace the line with the key, save, close.
+4. Keep a little ${n.native} in the keeper wallet for gas. It needs nothing else.
+5. Windows: double-click "Start Morph Keeper". Mac/Linux: run ./start-morph-keeper.sh (needs Node.js 20+).
+
+WHAT IT DOES
+- The vault's funds stay inside the Morph Hook contract (${hook}). The keeper never holds them and can't withdraw them.
+- Every minute it reads the pool price and the vault. It reshapes the vault's liquidity into the Swarm's shape
+  (up to 8 ranges: Scalper on price, Flank and Backstop on each side), only when price has drifted, the Swarm evolved,
+  or new funds were deposited. Each reshape collects the fees and puts them back to work (compounding).
+- Every reshape has to pay for itself: it waits until the fees earned since the last one cover 1.5x its gas
+  (measured from the keeper's own receipts), at most 8 a day ("remorph" in settings.json).
+  One exception, for safety: while the pool price is away from the hook's slow reference price, it reshapes in
+  every allowed 10-minute window even if the fees don't cover the gas yet (stale ranges there can be exploited).
+- It sets the pool's swap fee from how much the price moves: lower in calm hours, higher in volatile ones, inside the
+  bounds the owner set (default 0.05% to 2%), at most double or half per change, at most once every 5 minutes.
+  ("dynamicFee": { "enabled": false } in settings.json turns this off; then it only reshapes.)
+- Everything is written to keeper-log.txt; report.json holds the Truth Card (value now vs holding what went in).
+  The pool's public page (morphliquidity.fun/live, linked from /evm) reads the same numbers straight from the chain.
+
+WHAT IT SIGNS (HOOK MODE)
+- Your private key never leaves this computer. The keeper builds and checks every transaction itself and signs here.
+- It only signs two calls, both to the Morph Hook address in settings.json ("hook"), with no ${n.native} attached, on ${n.name}
+  only, for this one pool ("pool"): reshape (with a 0.5% price band, so a sandwich can't move the price first) and setFee.
+  Deposits, withdrawals, approvals, the lock and ownership stay with the owner's wallet.
+- The owner can pause the vault or replace the keeper at any time. Withdrawals open after the lock the owner chose.
+- If the keeper stops, nothing is lost: the liquidity stays in its last ranges and the fee where it was.
+
+BETA
+- Morph Hook is a capped beta: AI-reviewed, not externally audited. LP can lose money compared with holding. Not financial advice.
+- Anyone with evm-key.txt controls the keeper wallet. Never share it, upload it, or send it to anyone.
 `; };
 const readme = (sym: string, dev: string) => `MORPH KEEPER - re-morphs your ${sym} Morph liquidity 24/7 from your own computer
 
@@ -277,10 +316,11 @@ function renderKS() {
     ${chk({ id: "ks-jarvis", label: "Jarvis", def: true, help: "Retires agents that keep failing and rolls back bad changes." })}
     ${chk({ id: "ks-net", label: "Instinct: score agents net of price moves", def: true, help: "Agents are judged on fees minus what price moves took from their positions, not raw fees." })}`;
   if (evm) {
-    h += `<div class="ksg">${num({ id: "ks-gas", label: "Leave this much for gas", def: 0.01, min: 0.001, max: 1, step: 0.001, unit: NET[setup.net].native })}`;
+    h += `<div class="ksg">${num({ id: "ks-gas", label: "Leave this much for gas", def: setup.hook ? 0.002 : 0.01, min: 0.001, max: 1, step: 0.001, unit: NET[setup.net]?.native || setup.native || "ETH" })}`;
     if (setup.create) h += num({ id: "ks-dev", label: "Don't add liquidity if v3 and v2 prices differ by more than", def: 2, min: 0.5, max: 2, step: 0.5, unit: "%" });
     h += `</div>`;
     if (setup.create) h += chk({ id: "ks-create", label: "Open a v3 pool at the v2 price", def: true, help: "Only after the v2 price holds steady." });
+    if (setup.hook) h += chk({ id: "ks-fee", label: "Evolve the fee", def: true, help: "Higher fee in volatile hours, lower in calm ones, always within the bounds the owner set on the hook. Off: the keeper only reshapes." });
   } else {
     h = `<div class="ksg"><div class="ksf"><label for="ks-mix">What's in your liquidity</label><select id="ks-mix">${MIXES.map((m) => `<option value="${m}"${m === urlMix ? " selected" : ""}>${MIX_NAME[m]}</option>`).join("")}</select>
       <small>${QS.get("mix") ? "From the app. " : ""}The keeper re-deploys exactly this and never swaps.</small></div></div>` + h;
@@ -424,7 +464,64 @@ async function lookupEVM() {
     showDl(true);
   } catch (err: any) { log(esc(err?.message ?? err), "err"); }
 }
+// ---- Morph Hook (beta): /keeper?mode=hook&chain=&hook=&coin=[&owner=&keeper=&ts=] from /evm ----
+const hookQ = () => QS.get("mode") === "hook" && isAddr(QS.get("hook") || "") && isAddr(QS.get("coin") || QS.get("mint") || "");
+let hookMode = false;
+async function lookupHook() {
+  const chain = QS.get("chain") || "", hook = QS.get("hook")!, coin = ($("mint").value.trim() || QS.get("coin") || QS.get("mint") || "");
+  if (!isAddr(coin)) return log("Paste the coin's 0x address.", "err");
+  const keeperQ = QS.get("keeper") || "", ownerQ = QS.get("owner") || "";
+  let chains = mergeChains(null), s: any = null, why = "";
+  try { const r = await fetch("/api/evm-hook"); if (r.ok) { const j = await r.json(); chains = mergeChains(j.chains || j); } } catch {}
+  const c: any = chains[chain];
+  if (!c) return log(`Unknown chain "${esc(chain)}". Open this from the Morph Hook panel on <a href="/evm?mode=hook">/evm</a>.`, "err");
+  if (c.hook && c.hook.toLowerCase() !== hook.toLowerCase()) return log(`That hook address isn't Morph Hook's on ${esc(c.name)}. Open this from <a href="/evm?mode=hook">/evm</a> again.`, "err");
+  try {
+    const tsQ = Number(QS.get("ts") || 0), r = await fetch(`/api/evm-hook?chain=${encodeURIComponent(chain)}&coin=${coin}&hook=${hook}${Number.isInteger(tsQ) && tsQ > 0 ? `&tickSpacing=${tsQ}` : ""}`);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) throw new Error(j.error || `HTTP ${r.status}`);
+    s = normalizeHookState(j);
+  } catch (e: any) { why = e?.message || String(e); }
+  const ts = Number(s?.tickSpacing || QS.get("ts") || 0);
+  const keeper = isAddr(keeperQ) ? keeperQ : s?.keeper || "", owner = isAddr(ownerQ) ? ownerQ : s?.owner || "";
+  $("log").innerHTML = "";
+  if (s && !s.official) return log(`${c.hook ? "That hook address isn't Morph Hook" : "Morph Hook isn't deployed"} on ${esc(c.name)}${c.hook ? "" : " yet"}. Open this from <a href="/evm?mode=hook">/evm</a> again.`, "err");
+  if (s && !s.exists) return log(`No Morph Hook pool for this coin on ${esc(c.name)} yet. Create it on <a href="/evm?mode=hook&chain=${esc(chain)}&coin=${esc(coin)}">/evm</a> first.`, "err");
+  if (!ts) return log(`Couldn't read the pool just now${why ? ` (${esc(why)})` : ""}. Try again in a minute.`, "err");
+  if (s) log(`Morph Hook pool on ${esc(c.name)}: ${esc(s.coin.symbol)}/${esc(s.native.symbol)}, fee now ${s.fee != null ? s.fee / 10000 + "%" : "—"}. Owner <code>${esc(shortHex(owner))}</code>, keeper ${keeper ? `<code>${esc(shortHex(keeper))}</code>` : "not set yet"}.`, "ok");
+  else log(`Using the pool settings from the link (couldn't read the pool just now: ${esc(why)}).`);
+  if (!keeper) log(`Set the keeper wallet on <a href="/evm?mode=hook&chain=${esc(chain)}&coin=${esc(coin)}">/evm</a> first (step 4), or the hook will refuse this keeper's moves.`, "err");
+  setup = { evm: true, hook: true, net: chain, chainName: c.name, native: s?.native?.symbol || c.native, hookAddr: hook, coin, wallet: keeper, owner, tickSpacing: ts, sym: s?.coin?.symbol || "coin" };
+  showDl(true);
+}
+async function downloadHook() {
+  const btn = $("dl"); btn.disabled = true;
+  try {
+    log("Building your Morph Hook keeper folder…");
+    const settings = hookSettings({ chain: setup.net, hook: setup.hookAddr, coin: setup.coin, keeper: setup.wallet, owner: setup.owner, tickSpacing: setup.tickSpacing,
+      extra: { allowChain: true, gasReserve: kv("ks-gas", 0.002), dynamicFee: { enabled: kc("ks-fee", true) }, ...kBase() } });
+    const prog = await fetch("/keeper/morph-evm-keeper.mjs");
+    if (!prog.ok) throw new Error("couldn't load the keeper program");
+    const sym = ($("sym").value.trim() || setup.sym || "coin").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10) || "COIN";
+    const enc = new TextEncoder(), name = `MorphHookKeeper-${sym}-${setup.net}`, dir = `${name}/`;
+    const blob = zip([
+      { name: dir + "morph-evm-keeper.mjs", data: new Uint8Array(await prog.arrayBuffer()) },
+      { name: dir + "settings.json", data: enc.encode(JSON.stringify(settings, null, 2)) },
+      { name: dir + "evm-key.txt", data: enc.encode("PASTE YOUR KEEPER WALLET PRIVATE KEY HERE (replace this whole line)\n") },
+      { name: dir + "Start Morph Keeper.bat", data: enc.encode(run(BAT, "morph-evm-keeper.mjs")) },
+      { name: dir + "start-morph-keeper.sh", data: enc.encode(run(SH, "morph-evm-keeper.mjs")) },
+      { name: dir + "README.txt", data: enc.encode(readmeHook(sym, setup.net, setup.wallet || "", setup.hookAddr)) },
+    ]);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = `${name}.zip`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    log(`Downloaded <b>${esc(name)}.zip</b>. Unzip it, paste the keeper wallet's key into evm-key.txt, then start it.`, "ok");
+    log(`Watch it on <a href="${esc(liveUrl({ chain: setup.net, hook: setup.hookAddr, coin: setup.coin }))}">the pool's live page</a>.`);
+  } catch (err: any) { log(esc(err?.message ?? err), "err"); }
+  finally { btn.disabled = false; }
+}
 async function downloadEVM() {
+  if (setup.hook) return downloadHook();
   const n = NET[setup.net], btn = $("dl"); btn.disabled = true;
   try {
     const budget = { native: Number($("bn").value) || 0, coin: Number($("bc").value) || 0 };
@@ -456,6 +553,7 @@ async function downloadEVM() {
 async function lookup(e?: Event) {
   e?.preventDefault();
   $("log").innerHTML = ""; setup = null; showDl(false);
+  if (hookMode) return lookupHook();
   if (isEVM()) return lookupEVM();
   const mint = $("mint").value.trim(), owner = $("owner").value.trim();
   if (!mint) return log("Paste your coin's address.", "err");
@@ -542,11 +640,12 @@ async function download() {
     $("evmrow").hidden = !evm; if (evm) ($("more") as HTMLDetailsElement).open = true;
     $("mint").placeholder = evm ? "The coin's 0x address" : "Your coin's mint address";
     $("owner").placeholder = evm ? "Your 0x wallet address (required on EVM)" : "Your wallet address, to run a keeper for your own liquidity";
-    $("log").innerHTML = ""; setup = null; showDl(false);
+    $("log").innerHTML = ""; setup = null; showDl(false); hookMode = false;
   };
   $("net").addEventListener("change", netUI);
   const qs = QS, q = qs.get("mint");
-  if (qs.get("net") && NET[qs.get("net")!]) { $("net").value = qs.get("net"); netUI(); }
+  if (qs.get("net") && NET[qs.get("net")!]?.dex) { $("net").value = qs.get("net"); netUI(); }
   if (qs.get("owner")) { $("owner").value = qs.get("owner"); ($("more") as HTMLDetailsElement).open = true; }
-  if (q) { $("mint").value = q; lookup(); }
+  if (hookQ()) { hookMode = true; $("mint").value = qs.get("coin") || qs.get("mint"); lookup(); }
+  else if (q) { $("mint").value = q; lookup(); }
 }

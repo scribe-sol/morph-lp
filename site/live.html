@@ -58,6 +58,9 @@ table.pos th{color:var(--mute);font-weight:500}
 .tcard .pos{color:var(--acc)}.tcard .neg{color:var(--bad)}
 .tcard .h50{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:10px 0}.tcard .h50 b{font:500 24px Geist,sans-serif;font-variant-numeric:tabular-nums}.tcard .h50 span{font-size:14px}
 .tact{display:flex;gap:10px;margin-top:12px}
+.hnote{border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:10px;padding:12px 14px;margin:14px 0;font-size:14px;background:var(--card)}
+#hchart{width:100%;height:260px;display:block}
+.hnote.warn{border-left-color:var(--bad);color:var(--bad)}
 </style>
 </head>
 <body>
@@ -71,6 +74,31 @@ table.pos th{color:var(--mute);font-weight:500}
     <span class="dot" id="live"><i></i>LIVE</span>
   </div>
   <p class="mute" id="sub">Read straight from Solana every 15 seconds. This is the coin's real Meteora liquidity, deployed and kept in shape by Morph.</p>
+  <section id="hookview" hidden>
+  <div class="hnote">Morph Hook (beta) on Uniswap v4. Capped beta: AI-reviewed, not externally audited. The keeper can only reshape this pool's liquidity and set its fee within the owner's bounds; only the owner can take funds out (Exit, then claim each token), and only after the lock ends.</div>
+  <div class="stats" id="h-stats"></div>
+  <h3>Keeper rules</h3>
+  <p class="mute small" style="margin:-4px 0 10px">The keeper follows a slow reference price kept by the hook itself. It is time-weighted and only moves while the price sits in the vault's own liquidity, at most 30 ticks (about 0.3%) every 5 minutes. It can never leave the owner's <b>anchor band</b>, and between the owner's approvals it can move at most twice the band in total (its <b>budget</b>); then it pauses until the owner compares with the outside market and approves. If the price leaves the band, the keeper waits for the owner. <b>Near the reference</b> the keeper may place a range around the price; <b>away from it</b> it may only buy below and sell above both prices, starting right at the edges so there's no gap. While the price is away from the reference, the keeper reshapes in every 10-minute window; near it, when the shape needs to move and the fees cover the gas. The owner isn't bound by these rules.</p>
+  <div class="stats" id="h-ref"></div>
+  <h3>Truth Card <span class="mute" id="h-trsum" style="font-weight:400;font-size:15px"></span></h3>
+  <p class="mute small">Value of the hook's liquidity for this pool now (in ranges, waiting in the vault, and anything exited but not yet claimed), valued at the hook's slow reference price so a pushed pool price can't flatter or sink it, against simply holding everything that was deposited. Fees are compounded into the vault, so they're already in the value; they're also shown on their own. Losses show here too.</p>
+  <div id="h-truth"><p class="mute">Loading…</p></div>
+  <h3 style="margin-top:28px">Ranges</h3>
+  <div class="chartbox">
+    <canvas id="hchart"></canvas>
+    <div class="legend"><span style="--c:#6a3fd6" id="h-lg-n">ETH side</span><span style="--c:#141216" id="h-lg-c">coin side</span><span style="--c:#b99cff">straddles price (both)</span><span style="--c:#d97706">slow reference price</span><span style="--c:rgba(217,119,6,0.35)">owner's anchor band</span></div>
+  </div>
+  <table class="pos"><thead><tr><th>Range (price)</th><th>Ticks</th><th>Weight</th><th>Holds</th></tr></thead><tbody id="h-ranges"><tr><td colspan="4" class="mute">Loading…</td></tr></tbody></table>
+  <h3 style="margin-top:28px">Fee</h3>
+  <p class="mute small" style="margin:-4px 0 10px">The keeper sets the fee from the market: higher when it's volatile, lower when it's calm. The hook only accepts a fee inside the owner's bounds, at most double or half the current one, and at most one change every 5 minutes.</p>
+  <div class="stats" id="h-fee"></div>
+  <table class="pos"><thead><tr><th>When</th><th>Fee</th><th>Transaction</th></tr></thead><tbody id="h-feehist"><tr><td colspan="3" class="mute">Loading…</td></tr></tbody></table>
+  <h3 style="margin-top:28px">Proof tape</h3>
+  <p class="mute small" style="margin:-4px 0 10px">Every reshape, fee change, deposit, lock and withdrawal on this pool, from the hook's own events, each with its transaction.</p>
+  <table class="pos"><thead><tr><th>When</th><th>What happened</th><th>Details</th><th>Transaction</th></tr></thead><tbody id="h-tape"><tr><td colspan="4" class="mute">Loading…</td></tr></tbody></table>
+  <div class="links" id="h-links"></div>
+  </section>
+  <div id="solview">
   <div class="stats">
     <div class="stat"><small>Price</small><b id="s-price">—</b></div>
     <div class="stat"><small>Liquidity in Morph positions</small><b id="s-liq">—</b></div>
@@ -135,6 +163,7 @@ table.pos th{color:var(--mute);font-weight:500}
   <div id="radar" class="mute">Loading…</div>
   </section>
   <div class="links" id="links"></div>
+  </div>
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs">Docs</a></span></div></footer>
 <script src="/live.js"></script>

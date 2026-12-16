@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Morph on EVM · BNB Chain & Robinhood Chain</title>
-<meta name="description" content="Morph liquidity on EVM chains: deploy a Morph shape as concentrated-liquidity positions on PancakeSwap v3 or Uniswap v3, on BNB Chain and Robinhood Chain.">
+<title>Morph on EVM · Base, BNB Chain & Robinhood Chain</title>
+<meta name="description" content="Morph liquidity on EVM chains: a Morph shape on PancakeSwap v3 or Uniswap v3, or Morph Hook (beta), a Uniswap v4 hook with a dynamic fee and evolving liquidity on Base, BNB Chain and Robinhood Chain.">
 <link rel="icon" href="/logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
@@ -29,6 +29,21 @@ input,select{width:100%;box-sizing:border-box;font:15px Geist,sans-serif;padding
 table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
 td,th{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line)}th{color:var(--mute);font-weight:500}
 .in{color:var(--acc);font-weight:500}
+.modes{display:flex;gap:0;margin:18px 0 6px;border:1px solid var(--line);border-radius:999px;padding:4px;width:max-content;max-width:100%;flex-wrap:wrap;background:var(--card)}
+.modes button{font:500 15px Geist,sans-serif;padding:9px 16px;border-radius:999px;border:0;background:none;cursor:pointer;color:inherit}
+.modes button[aria-selected="true"]{background:var(--acc);color:#fff}
+.note{border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:10px;padding:12px 14px;margin:14px 0;font-size:14px;background:var(--card)}
+.note b{font-weight:500}
+.tabs button[disabled]{opacity:.6;cursor:not-allowed}
+.tabs button small{font-size:12px;opacity:.8;margin-left:6px}
+ol.hsteps{list-style:none;padding:0;margin:0;counter-reset:s}
+ol.hsteps>li{border-top:1px solid var(--line);padding:16px 0;counter-increment:s}
+ol.hsteps>li:first-child{border-top:0;padding-top:4px}
+ol.hsteps>li>b{font:500 17px Geist,sans-serif}ol.hsteps>li>b::before{content:counter(s) ". ";color:var(--acc)}
+ol.hsteps>li.done>b::after{content:" · done";color:var(--acc);font-weight:400;font-size:14px}
+ol.hsteps p{margin:6px 0 10px;font-size:14px;color:var(--mute)}
+.lockbtns{display:flex;gap:8px;flex-wrap:wrap}
+.warn{color:var(--bad)}
 </style>
 </head>
 <body>
@@ -38,6 +53,8 @@ td,th{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line)}th{col
 </nav></header>
 <main class="wrap">
   <div class="h1row"><h1>Morph on EVM</h1><span class="beta">BETA</span></div>
+  <div class="modes" role="tablist" aria-label="Mode"><button role="tab" id="mode-v3" aria-selected="true">v3 shape</button><button role="tab" id="mode-hook" aria-selected="false">Morph Hook (beta) · Uniswap v4</button></div>
+  <section id="v3p">
   <p class="mute">Same Morph shape, new chains. On BNB Chain and Robinhood Chain the shape is deployed as concentrated-liquidity positions on PancakeSwap v3 or Uniswap v3: coin stacked above price, native token below, thickest right at price. Your wallet signs every step.</p>
   <div class="tabs" id="chains"></div>
   <div class="card">
@@ -67,6 +84,71 @@ td,th{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line)}th{col
     <div class="acts"><button class="btn" id="removeAll">Remove all + collect fees</button><button class="btn" id="refresh">Refresh</button></div>
     <div class="msg" id="rmsg"></div>
   </div>
+  </section>
+  <section id="hookp" hidden>
+  <p class="mute">Morph Hook is a Uniswap v4 hook. Your liquidity sits in the hook's vault for your pool; a keeper you run evolves its shape (up to 8 ranges around price) and moves the pool's fee within bounds you set. Your wallet signs every step, and only your wallet can deposit, lock or withdraw. <a href="/docs#hook">How it works</a></p>
+  <div class="note" id="hcaveat"><b>Capped beta<span id="hbeta"></span>.</b> The hook is AI-reviewed, not externally audited. Deposits per pool are capped<span id="hcap"></span>. Until the beta opens, only wallets on its allow-list can create pools. You can take funds out only after your lock ends (Exit, then claim each token). Start small; liquidity can lose value compared with holding.</div>
+  <div class="tabs" id="hchains"></div>
+  <div class="card">
+    <div class="row">
+      <div style="grid-column:1/-1"><label for="hcoin">Coin address (0x…)</label><input id="hcoin" placeholder="0x token address" autocomplete="off" spellcheck="false"></div>
+    </div>
+    <div class="acts"><button class="btn primary" id="hconnect">Connect wallet</button><button class="btn" id="hload">Check pool</button><span id="hwho" class="mute" style="align-self:center"></span></div>
+    <div class="stats" id="hstats" hidden></div>
+    <div class="msg" id="hmsg"></div>
+  </div>
+  <div class="card" id="hsteps" hidden>
+    <ol class="hsteps">
+      <li id="st-create"><b>Create the pool</b>
+        <p>Opens a Uniswap v4 pool for the coin against <span class="hnat">ETH</span>, with Morph Hook and a dynamic fee starting at 0.25%. The wallet that creates it becomes the pool's owner in the hook.</p>
+        <div class="row" id="hpricerow"><div><label for="hprice">Starting price in <span class="hnat">ETH</span> per coin</label><input id="hprice" inputmode="decimal" placeholder="the coin has no market price: enter one"></div></div>
+        <p id="hmkt" class="small" style="margin:0"></p>
+        <div class="acts"><button class="btn primary" id="hcreate">Create pool</button></div><div class="msg" id="m-create"></div></li>
+      <li id="st-dep"><b>Deposit</b>
+        <p>Goes into the hook's vault for this pool. The keeper's next reshape puts it into ranges; until then it waits in the vault. A coin deposit asks you to approve the coin first.</p>
+        <div class="row"><div><label for="hamtN"><span class="hnat">ETH</span></label><input id="hamtN" inputmode="decimal" placeholder="0"></div><div><label for="hamtC" id="hlc">Coin</label><input id="hamtC" inputmode="decimal" placeholder="0"></div></div>
+        <div class="acts"><button class="btn primary" id="hdeposit">Deposit</button></div><div class="msg" id="m-dep"></div></li>
+      <li id="st-lock"><b>Lock</b>
+        <p id="hlockst">Not locked.</p>
+        <p>A lock means nobody, you included, can withdraw before it ends. The keeper can still reshape and set the fee. A lock can only be made longer.</p>
+        <div class="lockbtns"><button class="btn" data-days="30">Lock 30 days</button><button class="btn" data-days="90">Lock 90 days</button><button class="btn" data-days="365">Lock 365 days</button></div><div class="msg" id="m-lock"></div></li>
+      <li id="st-keeper"><b>Set keeper</b>
+        <p>The address of the wallet your keeper program will sign with. Use a fresh wallet with a little <span class="hnat">ETH</span> for gas. The keeper can only reshape the liquidity and set the fee within your bounds; it can never withdraw or send funds anywhere. Its reshapes follow the hook's slow, time-weighted reference price: away from it the keeper can only buy below and sell above both prices, it reshapes at most every 10 minutes, and the reference moves at most about 0.3% every 5 minutes. <a href="/docs#hook-keeper">Keeper rules</a></p>
+        <div class="row"><div style="grid-column:1/-1"><label for="hkeeper">Keeper wallet (0x…)</label><input id="hkeeper" placeholder="0x keeper wallet address" autocomplete="off" spellcheck="false"></div></div>
+        <div class="acts"><button class="btn primary" id="hsetkeeper">Set keeper</button></div><div class="msg" id="m-keeper"></div></li>
+      <li id="st-run"><b>Run the keeper</b>
+        <p>Download the keeper with this pool's hook settings filled in, put the keeper wallet's key in <code>evm-key.txt</code> and start it on your own computer.</p>
+        <div class="acts"><a class="btn primary" id="hdl" href="/keeper">Download keeper</a><a class="btn" id="hlive" href="/live">Watch it live</a></div></li>
+    </ol>
+    <div id="hanchor" hidden style="border-top:1px solid var(--line);padding-top:14px;margin-top:4px">
+      <b>Anchor band</b>
+      <p class="small" id="hanchorband"></p>
+      <p class="small" id="hanchorst"></p>
+      <p class="small" id="hbudget"></p>
+      <p class="mute small">The keeper only works while the pool price is inside this band, and the hook's reference price can't leave it. If the price moves out, the keeper pauses until you check the coin's market price elsewhere and approve the new price level. Approve only if the price is real.</p>
+      <div class="acts"><button class="btn" id="hack">Approve new price level</button></div>
+      <div class="row" style="margin-top:12px"><div><label for="hdrift">Band width</label><select id="hdrift"></select></div></div>
+      <p class="mute small" id="hworst">Between approvals the reference can move at most twice the band in total. So if your keeper's key were ever stolen, the most the vault could lose before you approve again is about twice the band: about 6% at ±3%, about 1.2% at ±0.6%. A wider band means fewer approvals; for a larger vault, pick a tighter band. Default ±3%.</p>
+      <div class="acts"><button class="btn" id="hsetdrift">Set band width</button></div>
+      <div class="msg" id="m-anchor"></div>
+    </div>
+    <div id="hwd" hidden style="border-top:1px solid var(--line);padding-top:14px;margin-top:4px">
+      <b>Take it out</b>
+      <p class="mute small" id="hwdnote">Two steps, both signed in your own wallet. <b>Exit</b> takes all of this pool's liquidity out of its ranges and pauses the keeper; no tokens move yet, so it works even if a token blocks transfers. Then <b>claim</b> each token on its own, so a token that blocks transfers can't hold up the other one.</p>
+      <div class="acts"><button class="btn" id="hexit">1. Exit</button><span id="hclaims" class="acts" style="margin:0"></span></div>
+      <p class="small" id="hclaimable" style="margin:8px 0 0"></p>
+      <div class="msg" id="m-wd"></div>
+    </div>
+    <details id="hown" hidden style="border-top:1px solid var(--line);padding-top:14px;margin-top:14px">
+      <summary><b>Ownership</b></summary>
+      <p class="mute small">Hand this pool to another wallet in two steps: you name the new owner here, then that wallet opens this page and accepts. <b>Changing the owner clears the keeper</b>: the new owner sets their own before the Swarm runs again.</p>
+      <p class="small" id="hpending"></p>
+      <div class="row" id="hownrow"><div style="grid-column:1/-1"><label for="hnewowner">New owner wallet (0x…)</label><input id="hnewowner" placeholder="0x new owner address" autocomplete="off" spellcheck="false"></div></div>
+      <div class="acts"><button class="btn" id="htransfer">Name new owner</button><button class="btn primary" id="haccept" hidden>Accept ownership</button></div>
+      <div class="msg" id="m-own"></div>
+    </details>
+  </div>
+  </section>
   <p class="mute" style="margin:26px 0 40px">Beta: start small. Positions can lose value when price moves (impermanent loss). Morph never holds your keys; the site only prepares transactions for your wallet.</p>
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs">Docs</a></span></div></footer>

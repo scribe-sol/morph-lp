@@ -1,6 +1,7 @@
 // Public live view of a coin's Morph liquidity, read from Solana.
 import { normalizeGenome } from "../netlify/lib/genome.mjs";
 import { shapeHtml, downloadGenome, ensureGenomeCss } from "./genome-ui";
+import { normalizeHookState, truthCard, rangeBars, coinPriceAtTick, feeLabel, lockStatus, tapeLabel, txLink, addrLink, isAddr, shortAddr, mergeChains, fmtNum, referenceGap, betaLabel, ticksToPct } from "./evm-hook-lib.mjs";
 // /live            → $MORPH
 // /live?coin=MINT  → any coin deployed with Morph (its dev wallet's positions in its coin/SOL pool)
 const $ = (id: string) => document.getElementById(id)!;
@@ -183,7 +184,7 @@ function engineView(e: any) {
 function showTab(name: string) {
   document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === name)));
   document.querySelectorAll<HTMLElement>(".tabp").forEach((p) => { p.hidden = p.dataset.panel !== name; });
-  if (name === "liquidity") tick();
+  if (name === "liquidity" && !isAddr(q.get("hook") || "")) tick();
 }
 document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) => b.addEventListener("click", () => { showTab(b.dataset.tab!); history_replace(b.dataset.tab!); }));
 function history_replace(t: string) { try { window.history.replaceState(null, "", `${location.pathname}${location.search}#${t}`); } catch {} }
@@ -388,17 +389,202 @@ function memory(m: any) {
   const rows = (m.recent || []).slice().reverse().map((x: any) => `<tr><td>${t(x.at)}</td><td>${x.minutes} min</td><td>${x.scalper} / ${x.flank}</td><td>${fmt(x.fees)} SOL</td><td>${pc(x.score)}/hr</td><td>${x.inRangePct}%</td><td>${esc(x.ended)}</td></tr>`).join("");
   $("memory").innerHTML = stats + lessons + (rows ? `<table class="pos"><thead><tr><th>Shape</th><th>Lived</th><th>Scalper / Flank width</th><th>Fees</th><th>Per SOL/hr</th><th>In band</th><th>Ended by</th></tr></thead><tbody>${rows}</tbody></table>` : "");
 }
-setInterval(() => { $("s-upd").textContent = lastOk ? `${Math.round((Date.now() - lastOk) / 1000)}s ago` : "—"; }, 1000);
-setup().then(() => { tick(); swarm().then(history); radar(); setInterval(tick, 15000); setInterval(history, 60000); setInterval(swarm, 30000); setInterval(radar, 300000); addEventListener("resize", () => tick()); })
+// /live?chain=&hook=&coin=  → a Morph Hook (beta) pool on an EVM chain (read from /api/evm-hook)
+const HOOK = isAddr(q.get("hook") || "") && isAddr(q.get("coin") || "") && !!q.get("chain");
+if (HOOK) hookLive();
+else setInterval(() => { $("s-upd").textContent = lastOk ? `${Math.round((Date.now() - lastOk) / 1000)}s ago` : "—"; }, 1000);
+if (!HOOK) setup().then(() => { tick(); swarm().then(history); radar(); setInterval(tick, 15000); setInterval(history, 60000); setInterval(swarm, 30000); setInterval(radar, 300000); addEventListener("resize", () => tick()); })
   .catch((e) => { $("sub").textContent = String(e?.message ?? e); $("live").className = "dot off"; });
 
 // ---- badge for the coin's community ----
 {
   const img = document.getElementById("badge") as HTMLImageElement | null, code = document.getElementById("badgecode") as HTMLTextAreaElement | null;
-  if (img && code) {
+  if (img && code && !HOOK) {
     const src = `${location.origin}/api/badge?coin=${COIN}`, link = `${location.origin}/live?coin=${COIN}`;
     img.src = src;
     code.value = `<a href="${link}"><img src="${src}" alt="Morph liquidity" height="22"></a>`;
     code.addEventListener("focus", () => code.select());
   }
+}
+
+// ---------------- Morph Hook (beta) pool view ----------------
+async function hookLive() {
+  const chain = q.get("chain")!, hook = q.get("hook")!, coin = q.get("coin")!, ts = Number(q.get("ts") || 0);
+  const tsQ = Number.isInteger(ts) && ts > 0 ? `&tickSpacing=${ts}` : "";
+  $("solview").hidden = true; $("hookview").hidden = false;
+  let chains = mergeChains(null);
+  try { const r = await j("/api/evm-hook"); chains = mergeChains(r.chains || r); } catch { /* defaults */ }
+  const c: any = chains[chain] || { name: chain, native: "ETH", explorer: "" };
+  $("sub").textContent = `Read from ${c.name} every 20 seconds: this pool's Uniswap v4 liquidity${c.hook && c.hook.toLowerCase() === hook.toLowerCase() ? ", held by Morph Hook and shaped by its keeper" : ""}.`;
+  const ex = c.explorer || "";
+  const link = (a: string) => { const u = addrLink(ex, a); return u ? `<a href="${u}" target="_blank" rel="noopener">${esc(shortAddr(a))}</a>` : `<span class="mono">${esc(shortAddr(a))}</span>`; };
+  const txa = (h: string) => { if (!h) return ""; const u = txLink(ex, h); return u ? `<a href="${u}" target="_blank" rel="noopener">${esc(h.slice(0, 8))}…${esc(h.slice(-4))}</a>` : `<span class="mono">${esc(h.slice(0, 8))}…</span>`; };
+  const when = (t: number) => (t ? ago(t > 1e12 ? t / 1000 : t) : "—");
+  let first = true, ok = 0;
+  const load = async () => {
+    try {
+      const raw = await j(`/api/evm-hook?chain=${encodeURIComponent(chain)}&coin=${coin}&hook=${hook}${tsQ}&t=${Date.now()}`);
+      const s: any = normalizeHookState(raw);
+      if (!s.coin.address) s.coin.address = coin;
+      const nat = s.native.symbol || c.native, sym = s.coin.symbol;
+      if (first) {
+        $("title").textContent = s.official ? `$${sym} · Morph Hook (beta)` : `$${sym} · v4 hook pool (not Morph Hook)`;
+        document.title = s.official ? `$${sym} live · Morph Hook on ${c.name}` : `$${sym} live · v4 hook pool (not Morph Hook)`;
+        first = false;
+      }
+      // a hook address that isn't the chain's Morph Hook: say so plainly, above everything else
+      const hn = document.querySelector("#hookview .hnote") as HTMLElement | null;
+      if (hn && !s.official) { hn.classList.add("warn"); hn.textContent = `This hook (${hook}) is not Morph Hook on ${c.name}. Morph didn't build or review it: the numbers below are read from the chain as they are, and none of Morph Hook's limits or guarantees apply.`; $("sub").textContent = `Read from ${c.name} every 20 seconds: this pool's Uniswap v4 liquidity, as the chain reports it.`; }
+      if (!s.exists) { $("h-truth").innerHTML = `<p class="mute">No Morph Hook pool for this coin on ${esc(c.name)} yet. <a href="/evm?mode=hook&chain=${esc(chain)}&coin=${esc(coin)}">Create one on /evm</a>.</p>`; $("live").className = "dot off"; return; }
+      hookDraw(s, nat, sym, c, link, txa, when, raw);
+      ok = Date.now(); $("live").className = "dot";
+    } catch (e: any) {
+      if (Date.now() - ok > 60000) $("live").className = "dot off";
+      $("sub").textContent = `Couldn't read ${c.name} just now (${e?.message ?? e}). Retrying…`;
+      if (!ok) $("h-truth").innerHTML = `<p class="mute">Morph Hook's pool reader isn't answering yet. This page fills in once it does.</p>`;
+    }
+  };
+  $("h-links").innerHTML = [
+    `<a href="/evm?mode=hook&chain=${esc(chain)}&coin=${esc(coin)}">Manage on /evm</a>`,
+    addrLink(ex, hook) ? `<a href="${addrLink(ex, hook)}" target="_blank" rel="noopener">Hook contract</a>` : "",
+    addrLink(ex, coin) ? `<a href="${addrLink(ex, coin)}" target="_blank" rel="noopener">Coin on the explorer</a>` : "",
+    `<span class="mute">CA <span class="mono">${esc(coin)}</span></span>`, `<a href="/docs#hook">How Morph Hook works</a>`,
+  ].filter(Boolean).join("");
+  await load(); setInterval(load, 20000); addEventListener("resize", () => { if (lastHook) drawHookChart(lastHook); });
+}
+let lastHook: any = null;
+function hookDraw(s: any, nat: string, sym: string, c: any, link: (a: string) => string, txa: (h: string) => string, when: (t: number) => string, raw: any) {
+  const now = Date.now() / 1000, lk = lockStatus(s.lockUntil, now), tc = truthCard(s);
+  const st = (t: string, v: string, p = "") => `<div class="stat"><small>${t}</small><b>${v}</b>${p ? `<small>${p}</small>` : ""}</div>`;
+  const rep = raw.keeperReport || raw.report || null, fresh = rep?.at ? Date.now() - Number(rep.at) < 12 * 60_000 : null;
+  $("h-stats").innerHTML = st("Price", s.price != null && isFinite(s.price) ? `${fmtNum(s.price)} ${esc(nat)}` : "—")
+    + st("Value now", tc ? `${fmtNum(tc.value)} ${esc(nat)}` : "—")
+    + st("Fee now", feeLabel(s.fee))
+    + st("Lock", lk.locked ? "Locked" : "Unlocked", esc(lk.text))
+    + st("Ranges", String(s.ranges.length))
+    + st("Last reshape", s.lastReshape ? when(s.lastReshape) : "Not yet")
+    + st("Keeper", s.keeper ? link(s.keeper) : `<span class="warn">Not set</span>`, fresh == null ? "" : fresh ? `online, checked in ${when(Number(rep.at))}` : `offline, last seen ${when(Number(rep.at))}`)
+    + st("Owner", s.owner ? link(s.owner) : "—")
+    + (s.paused ? st("Status", `<span class="warn">Paused</span>`, s.claimReady && s.exists && !lk.locked && s.idle.coin + s.idle.native > 0 ? "the owner exited; funds wait in the vault to be claimed" : "the owner paused reshapes and fee changes") : "")
+    + (s.pendingOwner ? st("New owner pending", link(s.pendingOwner), "when it accepts, the keeper is cleared") : "")
+    + (betaLabel(s.beta?.open ?? null) ? st("Beta", esc(betaLabel(s.beta?.open ?? null).replace(/^Beta: /, "")), s.beta?.open === false ? "only allow-listed wallets can create pools" : "") : "");
+  // slow reference vs the market
+  const ref = s.reference, kb = s.keeperBounds, an = s.anchor, ed = s.keeperEdges;
+  const gap = ref ? referenceGap(kb ? kb.tick : s.tick, kb ? kb.ref : ref.tick) : null;
+  const readyAt = kb?.keeperReadyAt || 0, waitMin = readyAt ? Math.max(0, Math.ceil((readyAt - Date.now() / 1000) / 60)) : 0;
+  const waitingOwner = an ? an.spotInBand === false : false, bud = an?.budget || null, frozen = !!bud?.frozen;
+  // budget meter: reference movement since the owner's last approval, out of 2 × the band
+  const meter = bud ? `<span style="display:block;height:8px;border-radius:4px;background:var(--line);margin:6px 0 2px;overflow:hidden"><i style="display:block;height:100%;width:${Math.min(100, Math.max(0, bud.pct))}%;background:${bud.warn ? "var(--bad)" : "var(--acc)"}"></i></span>` : "";
+  const pr = (x: number) => `${fmtNum(x)} ${esc(nat)}`;
+  $("h-ref").innerHTML = ref
+    ? st("Market price", s.price != null && isFinite(s.price) ? pr(s.price) : "—", s.tick != null ? `tick ${kb ? kb.tick : s.tick}` : "")
+      + st("Reference price (time-weighted)", pr(ref.price), `tick ${kb ? kb.ref : ref.tick}${ref.advancing === false ? (frozen ? " · not moving: its budget is spent until the owner approves" : " · not moving: the price is outside the vault's ranges") : ref.advancing ? " · moving: the price sits in the vault's liquidity" : ""}`)
+      + (an ? st("Anchor band", `${pr(an.band.priceLow)} to ${pr(an.band.priceHigh)}`, `±${an.drift} ticks (about ±${an.driftPct.toFixed(2)}%) around ${pr(an.price)}, set by the owner; the reference can't leave it`) : "")
+      + (bud ? st("Reference budget", `${bud.pct}% used`, `${meter}${bud.used} of ${bud.total} ticks since the owner's last approval (2 × the band)${frozen ? ". Spent: the reference is paused until the owner compares with the outside market and approves" : bud.warn ? ". Getting close: the owner should check the market soon" : ""}`) : "")
+      + (an ? st("Keeper", waitingOwner ? `<span class="warn">Waiting for owner approval</span>` : frozen ? `<span class="warn">Reference paused</span>` : `<span class="ok">Inside the band</span>`,
+        waitingOwner ? "the price left the anchor band: the keeper is paused until the owner checks the market and approves the new price level"
+          : frozen ? "the keeper still reshapes around the paused reference; the owner should compare with the outside market and approve" : "the price is inside the owner's anchor band") : "")
+      + (gap ? st("Gap to reference", `${gap.ticks} ticks`, `about ${gap.pct.toFixed(2)}%`) : "")
+      + (kb ? st("Keeper may place", kb.near ? `<span class="ok">Around the price</span>` : `<span class="warn">Only below and above</span>`,
+        kb.near ? `the price is within ${kb.d} tick${kb.d === 1 ? "" : "s"} (about ${ticksToPct(kb.d).toFixed(2)}%) of the reference: one range may hold both`
+          : `the price is more than ${kb.d} tick${kb.d === 1 ? "" : "s"} from the reference: buys only up to ${ed ? pr(ed.bidPrice) : "the lower price"} and sells only from ${ed ? pr(ed.askPrice) : "the higher price"}, right at those edges with no gap`) : "")
+      + st("Keeper reshapes", waitingOwner ? `<span class="warn">Paused</span>` : waitMin > 0 ? "In a few minutes" : `<span class="ok">Allowed</span>`,
+        waitingOwner ? "until the owner approves the new price level" : waitMin > 0 ? `at most one per 10 minutes (every window while away from the reference): next in about ${waitMin} min` : "at most one per 10 minutes (every window while away from the reference)")
+    : `<p class="mute">The hook's reference price isn't available from the pool reader yet.</p>`;
+  // Truth Card
+  if (tc) {
+    const cls = tc.vs > 0 ? "pos" : tc.vs < 0 ? "neg" : "";
+    const it = (k: string, v: string) => `<div><small>${k}</small><span class="v">${v}</span></div>`;
+    $("h-trsum").textContent = s.deposited.native + s.deposited.coin > 0 ? `· in ${nat}, at ${s.truth?.priceBasis === "spot" ? "today's pool price" : "the hook's reference price"}` : "";
+    $("h-truth").innerHTML = s.deposited.native + s.deposited.coin > 0 ? `<div class="tcard"><div class="big"><b class="${cls}">${sgn(tc.vs)} ${esc(nat)}</b><span class="mute">vs holding what was deposited${tc.vsPct != null ? ` (${sgn(tc.vsPct, 2)}%)` : ""}</span></div>
+      ${it("Value now", `${fmtNum(tc.value)} ${esc(nat)}`)}${it("Holding instead", `${fmtNum(tc.hold)} ${esc(nat)}`)}${it("LP fees earned", `${fmtNum(tc.fees)} ${esc(nat)}`)}
+      ${it("Deposited", `${fmtNum(s.deposited.native)} ${esc(nat)} + ${fmtNum(s.deposited.coin)} ${esc(sym)}`)}${it("In ranges", `${fmtNum(s.inPositions.native)} ${esc(nat)} + ${fmtNum(s.inPositions.coin)} ${esc(sym)}`)}
+      ${it("Waiting in the vault", `${fmtNum(s.idle.native)} ${esc(nat)} + ${fmtNum(s.idle.coin)} ${esc(sym)}`)}${s.claims.coin + s.claims.native > 0 ? it("Exited, waiting to be claimed", `${fmtNum(s.claims.native)} ${esc(nat)} + ${fmtNum(s.claims.coin)} ${esc(sym)}`) : ""}${it("Fees earned", `${fmtNum(s.feesEarned.native)} ${esc(nat)} + ${fmtNum(s.feesEarned.coin)} ${esc(sym)}`)}</div>`
+      : `<p class="mute">Nothing deposited yet.</p>`;
+  } else $("h-truth").innerHTML = `<p class="mute">Waiting for a price to value the liquidity.</p>`;
+  // ranges
+  $("h-lg-n").textContent = `${nat} side`; $("h-lg-c").textContent = `${sym} side`;
+  const pAt = (t: number) => coinPriceAtTick(t, s.coinIs, s.coin.decimals, s.native.decimals);
+  const tot = s.ranges.reduce((a: number, r: any) => a + (r.liquidity || 0), 0);
+  const holds = (r: any) => r.coin != null || r.native != null ? [r.native > 0 ? `${fmtNum(r.native)} ${esc(nat)}` : "", r.coin > 0 ? `${fmtNum(r.coin)} ${esc(sym)}` : ""].filter(Boolean).join(" + ") || "0"
+    : tot > 0 ? `${((r.liquidity / tot) * 100).toFixed(1)}% of liquidity` : "0";
+  $("h-ranges").innerHTML = s.ranges.length ? s.ranges.map((r: any) => {
+    const a = pAt(r.tickLower), b = pAt(r.tickUpper), lo = Math.min(a, b), hi = Math.max(a, b);
+    const inR = s.tick != null && s.tick >= r.tickLower && s.tick < r.tickUpper;
+    return `<tr><td${inR ? ' class="ok"' : ""}>${fmtNum(lo)} to ${fmtNum(hi)} ${esc(nat)}${inR ? " · at price" : ""}</td><td>${r.tickLower} → ${r.tickUpper}</td><td>${r.weightBps ? (r.weightBps / 100).toFixed(1) + "%" : "—"}</td><td>${holds(r)}</td></tr>`;
+  }).join("") : `<tr><td colspan="4" class="mute">No ranges yet. The keeper's first reshape puts the vault's funds into ranges.</td></tr>`;
+  lastHook = s; drawHookChart(s);
+  // fee
+  const fh = s.feeHistory.length ? s.feeHistory : s.tape.filter((e: any) => /fee/i.test(e.kind) && e.data?.fee != null).map((e: any) => ({ fee: Number(e.data.fee), from: e.data.from ?? null, at: e.at, block: e.block, tx: e.tx }));
+  const at = (e: any) => (e.at ? when(e.at) : e.block != null ? `block ${e.block}` : "—");
+  const order = (x: any, y: any) => (y.at || 0) - (x.at || 0) || (y.block || 0) - (x.block || 0);
+  $("h-fee").innerHTML = st("Fee now", feeLabel(s.fee)) + st("Bounds", s.minFee != null ? `${feeLabel(s.minFee)} to ${feeLabel(s.maxFee)}` : "—", "set by the owner")
+    + st("Last change", s.lastFeeChange ? when(s.lastFeeChange) : "Not yet") + st("Changes", String(fh.length));
+  $("h-feehist").innerHTML = fh.length ? fh.slice().sort(order).slice(0, 50).map((f: any) => `<tr><td>${at(f)}</td><td>${f.from != null ? `${feeLabel(f.from)} → ` : ""}${feeLabel(f.fee)}</td><td>${txa(f.tx)}</td></tr>`).join("")
+    : `<tr><td colspan="3" class="mute">No fee changes yet. The pool started at ${feeLabel(s.fee)}.</td></tr>`;
+  // tape
+  const why = new Map<string, string>(); for (const t of (raw.keeperReport || raw.report)?.tape || []) if (t?.tx || t?.hash) why.set(String(t.tx || t.hash).toLowerCase(), String(t.why || ""));
+  const detail = (e: any) => {
+    const d = e.data || {}, k = String(e.kind).toLowerCase();
+    if (why.get(String(e.tx).toLowerCase())) return esc(why.get(String(e.tx).toLowerCase()));
+    if (k.includes("reshape")) return `${(d.ranges || []).length || d.rangeCount || "?"} range${((d.ranges || []).length || d.rangeCount) === 1 ? "" : "s"}`;
+    if (k.includes("fee") && d.fee != null) return `${d.from != null ? `${feeLabel(d.from)} → ` : ""}${feeLabel(d.fee)}`;
+    if (k.includes("deposit") && d.amounts) return [d.amounts.native > 0 ? `${fmtNum(d.amounts.native)} ${esc(nat)}` : "", d.amounts.coin > 0 ? `${fmtNum(d.amounts.coin)} ${esc(sym)}` : ""].filter(Boolean).join(" + ");
+    if (k.includes("lock") && d.until) return `until ${new Date(Number(d.until) * 1000).toISOString().slice(0, 10)}`;
+    const amt = (x: any) => (x ? [x.native > 0 ? `${fmtNum(x.native)} ${esc(nat)}` : "", x.coin > 0 ? `${fmtNum(x.coin)} ${esc(sym)}` : ""].filter(Boolean).join(" + ") : "");
+    if ((k.includes("withdrawn") || k.includes("exited")) && d.amounts) return amt(d.amounts);
+    if (k.includes("claimed") && d.amount != null) return `${fmtNum(d.amount)} ${esc(d.symbol || "")}${d.to ? ` to ${esc(shortAddr(d.to))}` : ""}`;
+    if (k.includes("configured")) return d.keeper ? `keeper ${esc(shortAddr(d.keeper))}${d.minFee != null ? `, fee ${feeLabel(d.minFee)} to ${feeLabel(d.maxFee)}` : ""}` : "keeper cleared";
+    if (k.includes("paused")) return d.paused ? "paused" : "unpaused";
+    if (k.includes("anchorset")) return `${d.price != null ? `anchor at ${fmtNum(d.price)} ${esc(nat)}` : `anchor tick ${d.anchorTick}`}${d.drift != null ? `, band ±${d.drift} ticks (about ±${ticksToPct(d.drift).toFixed(2)}%)` : ""}`;
+    return "";
+  };
+  $("h-tape").innerHTML = s.tape.length ? s.tape.slice().sort(order).slice(0, 100).map((e: any) => `<tr><td>${at(e)}</td><td>${esc(tapeLabel(e.kind))}</td><td class="mute">${detail(e)}</td><td>${txa(e.tx)}</td></tr>`).join("")
+    : `<tr><td colspan="4" class="mute">Nothing yet.</td></tr>`;
+  if (s.historyComplete === false) $("h-tape").insertAdjacentHTML("beforeend", `<tr><td colspan="4" class="mute small">Showing recent blocks only; older events are on the explorer under the hook contract.</td></tr>`);
+}
+function drawHookChart(s: any) {
+  const cv = $("hchart") as HTMLCanvasElement, dpr = devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight; if (!W || !H) return;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext("2d")!; g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+  const w0 = rangeBars(s.ranges, s.tick), rt = s.reference?.tick, ab = s.anchor?.band;
+  const { bars } = w0;
+  let min = rt != null ? Math.min(w0.min, rt - 10) : w0.min, max = rt != null ? Math.max(w0.max, rt + 10) : w0.max;
+  if (ab && isFinite(ab.tickLower) && isFinite(ab.tickUpper)) { min = Math.min(min, ab.tickLower - 10); max = Math.max(max, ab.tickUpper + 10); }
+  const base = H - 22, top = 26, span = Math.max(1, max - min);
+  // price rises left to right: when the coin is currency1, its price falls as the tick rises, so flip
+  const X = (t: number) => (s.coinIs === 1 ? (max - t) / span : (t - min) / span) * W;
+  const mx = Math.max(1e-30, ...bars.map((b) => b.liquidity || b.weightBps));
+  // the owner's anchor band, behind the ranges
+  if (ab && isFinite(ab.tickLower) && isFinite(ab.tickUpper)) {
+    const x0 = X(ab.tickLower), x1 = X(ab.tickUpper);
+    g.fillStyle = s.anchor?.spotInBand === false ? "rgba(179,38,30,0.08)" : "rgba(217,119,6,0.10)"; g.fillRect(Math.min(x0, x1), top - 4, Math.abs(x1 - x0), base - top + 4);
+    g.fillStyle = "#b45309"; g.font = "12px Geist, sans-serif"; g.fillText(s.anchor?.spotInBand === false ? "anchor band (price outside)" : "anchor band", Math.min(x0, x1) + 4, base - 6);
+  }
+  for (const b of bars) {
+    const v = b.liquidity || b.weightBps, h = (v / mx) * (base - top);
+    const x0 = X(b.tickLower), x1 = X(b.tickUpper), x = Math.min(x0, x1), w = Math.max(1, Math.abs(x1 - x0) - 1);
+    const above = s.tick != null && b.tickLower > s.tick, below = s.tick != null && b.tickUpper <= s.tick;
+    // above the current tick a range holds only currency0, below only currency1
+    const holdsNative = (above && s.coinIs === 1) || (below && s.coinIs === 0), holdsCoin = (above && s.coinIs === 0) || (below && s.coinIs === 1);
+    g.fillStyle = holdsNative ? "#6a3fd6" : holdsCoin ? "#141216" : "#b99cff";
+    g.fillRect(x, base - h, w, h);
+  }
+  g.strokeStyle = "#141216"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, base + 0.5); g.lineTo(W, base + 0.5); g.stroke();
+  const pAt = (t: number) => coinPriceAtTick(t, s.coinIs, s.coin.decimals, s.native.decimals);
+  g.fillStyle = "#5f5864"; g.font = "12px Geist, sans-serif";
+  const left = fmtNum(pAt(s.coinIs === 1 ? max : min)), right = fmtNum(pAt(s.coinIs === 1 ? min : max));
+  g.fillText(left, 4, H - 4); g.fillText(right, W - g.measureText(right).width - 4, H - 4);
+  if (s.tick != null) {
+    const px = X(s.tick);
+    g.strokeStyle = "#b99cff"; g.lineWidth = 3; g.beginPath(); g.moveTo(px, top - 18); g.lineTo(px, base); g.stroke();
+    g.fillStyle = "#6a3fd6"; g.font = "500 13px Geist, sans-serif"; g.fillText("price now", Math.min(px + 8, W - 70), top - 6);
+  }
+  if (s.reference?.tick != null) {
+    const rx = X(s.reference.tick);
+    g.strokeStyle = "#d97706"; g.lineWidth = 2; g.setLineDash?.([5, 4]); g.beginPath(); g.moveTo(rx, top - 4); g.lineTo(rx, base); g.stroke(); g.setLineDash?.([]);
+    g.fillStyle = "#d97706"; g.font = "12px Geist, sans-serif"; g.fillText("reference", Math.min(rx + 6, W - 64), top + 10);
+  }
+    if (!bars.length) { g.fillStyle = "#5f5864"; g.font = "14px Geist, sans-serif"; g.fillText("No ranges yet", 12, top + 20); }
 }
