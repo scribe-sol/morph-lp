@@ -116,6 +116,8 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       creatorFeesToPool: false, topUpAtSol: 0, marketMaker: { enabled: false }, backstopPool: { enabled: false }, lastStand: { enabled: false },
       armor: { enabled: true, rangeRescue: true, rescuePerDay: 6, autoCompound: true, compoundAtSol: 0.03, compoundEveryHours: 3 },
       launchArmor: { enabled: true }, feeLadder: { enabled: false }, auto: { enabled: true, locked: [] },
+      // pool economics: re-read every 6h; sets the next re-morph's width and side, never withdraws (keeper-src/econ.mjs)
+      economics: { enabled: true }, economicsEveryHours: 6,
       // new SOL sent to the keeper wallet goes into the pool on the next re-morph (keeps a little for fees)
       walletSolReserve: 0.05, sweepMinSol: 0.02,
     };
