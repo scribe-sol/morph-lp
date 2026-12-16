@@ -314,9 +314,10 @@ async function main() {
       amountY: ys > 0 && l.fromOffset <= 0 ? (sol * 0.995 * l.yValueShare) / ys : 0 }));
     say(`Putting the liquidity back: ${sol.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toFixed(2)} coin` : ""} in ${legsAmt.length} pieces...`);
     const b = await api("/api/build", { pool: cfg.pool, user: me, slippagePct: 2, legs: legsAmt });
-    for (const t of b.txs) {
-      const tx = Transaction.from(Buffer.from(t, "base64"));
-      { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
+    // every transaction is checked before any is sent, so a refusal never leaves the shape half put back
+    const txs = b.txs.map((t) => Transaction.from(Buffer.from(t, "base64")));
+    for (const tx of txs) { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
+    for (const tx of txs) {
       const sig = await sendSigned(await signTx(tx));
       say(`  open done  https://solscan.io/tx/${sig}`);
     }
@@ -349,10 +350,11 @@ async function main() {
   const bpOn = () => bpCfg.enabled === true;
   const bpPoolAddr = () => state.bpPool || bpCfg.pool || null;
   const signAndSend = async (b64s, kinds) => {
-    for (let i = 0; i < b64s.length; i++) {
-      const tx = Transaction.from(Buffer.from(b64s[i], "base64"));
-      { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
-      const sig = await sendSigned(await signTx(tx));
+    // every transaction is checked before any is sent (a Backstop re-centre withdraws first, then reopens)
+    const txs = b64s.map((t) => Transaction.from(Buffer.from(t, "base64")));
+    for (const tx of txs) { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
+    for (let i = 0; i < txs.length; i++) {
+      const sig = await sendSigned(await signTx(txs[i]));
       say(`  ${kinds?.[i] || "tx"} done  https://solscan.io/tx/${sig}`);
     }
   };
@@ -833,21 +835,29 @@ async function main() {
               }
               const b1 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
               llClaimed = Math.max(0, Math.floor((b1.sol - b0.sol) * 1e6) / 1e6);
-              if (llClaimed > 0) addSol += llClaimed;
+              // already in the wallet, so counted now: it must not depend on the re-morph batch landing
+              if (llClaimed > 0) { addSol += llClaimed; state = { ...state, sol: state.sol + llClaimed }; saveState(state); }
             } catch (e) { say(`  LaunchLab creator-fee claim stopped: ${e.message}`); }
           }
           const slip = state.launchPhase?.on ? Math.max(Number(cfg.slippagePct) || 1, laOpt.slippagePct) : Number(cfg.slippagePct) || 1;
           const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: slip, claimCreatorFees: useFees && !llFees, addCoin: addCoin || undefined, addSol: addSol || undefined,
             noScale: (eOpt.on && engineLive) || undefined, holdBack: migrate ? state.swarm.weights.backstop : ladderUp ? ladderUp.hold : undefined, feeKeep: split ? 1 - split.pool : undefined });
           const isMM = addCoin > 0 && !restoring;
-          state = { ...state, sol: state.sol + (r.creatorFees || 0) + addSol, coin: (state.coin || 0) + addCoin,
-            coinAdds: isMM ? [...(state.coinAdds || []), [Date.now(), addCoin]] : state.coinAdds,
-            coinAddedTotal: (state.coinAddedTotal || 0) + (isMM ? addCoin : 0) }; saveState(state);
+          // Check every transaction of the batch before sending any: a refusal halfway through would leave the
+          // withdrawn funds in the wallet and the shape not reopened.
+          const batch = r.txs.map((t) => Transaction.from(Buffer.from(t, "base64")));
+          for (const tx of batch) { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
+          // What should be in the pool counts the creator fees and what's being added once the first transaction has
+          // landed (saved before the next one goes): a batch that was refused, or whose first step failed, moved nothing
+          // (the fees weren't claimed), so counting them then would make the keeper put back SOL that isn't there.
+          const countIn = () => {
+            state = { ...state, sol: state.sol + (r.creatorFees || 0) + addSol - llClaimed, coin: (state.coin || 0) + addCoin,
+              coinAdds: isMM ? [...(state.coinAdds || []), [Date.now(), addCoin]] : state.coinAdds,
+              coinAddedTotal: (state.coinAddedTotal || 0) + (isMM ? addCoin : 0) }; saveState(state);
+          };
           let ok = true; const fees0 = FEES_PAID;
-          for (let i = 0; i < r.txs.length; i++) {
-            const tx = Transaction.from(Buffer.from(r.txs[i], "base64"));
-            { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
-            try { const sig = await sendSigned(await signTx(tx)); say(`  ${r.kinds[i]} done  https://solscan.io/tx/${sig}`); }
+          for (let i = 0; i < batch.length; i++) {
+            try { const sig = await sendSigned(await signTx(batch[i])); if (i === 0) countIn(); say(`  ${r.kinds[i]} done  https://solscan.io/tx/${sig}`); }
             catch (e) { say(`  ${r.kinds[i]} failed: ${e.message}`); ok = false; break; }
           }
           done.push(Date.now());
