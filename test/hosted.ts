@@ -4,7 +4,7 @@ import { Keypair } from "@solana/web3.js";
 // @ts-ignore plain JS modules
 import { addresses, condition, keeperPolicy, DLMM_OK, P, CU_LIMITS, CU_PRICES, CB_DATA } from "../guardian-src/policy.mjs";
 // @ts-ignore
-import { checkKeeperWallet } from "../guardian-src/turnkey.mjs";
+import { checkKeeperWallet, idlHash } from "../guardian-src/turnkey.mjs";
 // @ts-ignore
 import { CU_LIMITS as SITE_LIMITS, CU_PRICES as SITE_PRICES } from "../netlify/lib/dlmm.mjs";
 // @ts-ignore
@@ -54,7 +54,7 @@ t("policy: compute budget values are exactly the ones the site snaps transaction
 });
 t("turnkey: a keeper wallet passes the read-back only when it is exactly what was made", () => {
   const pol = keeperPolicy({ keeper, owner, pool: POOL, mintX: MORPH, mintY: SOL }, "u2");
-  const want = { ownerUserId: "u1", daUserId: "u2", keeper, ownerHex: "aa", guardianHex: "bb", policy: pol, dlmm: P.DLMM, idl: "{}" };
+  const want = { ownerUserId: "u1", daUserId: "u2", policyId: "p1", keeper, ownerHex: "aa", guardianHex: "bb", policy: pol, dlmm: P.DLMM, idl: "{}" };
   const user = (id: string, k: string) => ({ userId: id, apiKeys: [{ credential: { publicKey: k } }], authenticators: [], oauthProviders: [] });
   const good = { rootQuorum: { threshold: 1, userIds: ["u1"] }, users: [user("u2", "BB"), user("u1", "aa")], policies: [{ effect: pol.effect, condition: pol.condition, consensus: pol.consensus }],
     wallets: [{ walletId: "w" }], accounts: [{ address: keeper, addressFormat: "ADDRESS_FORMAT_SOLANA" }], interfaces: [{ smartContractAddress: P.DLMM, smartContractInterface: "{}" }], privateKeys: [] };
@@ -68,6 +68,10 @@ t("turnkey: a keeper wallet passes the read-back only when it is exactly what wa
   bad({ accounts: [{ address: owner, addressFormat: "ADDRESS_FORMAT_SOLANA" }] }, /address/);
   bad({ wallets: [{}, {}] }, /other wallets/);
   bad({ interfaces: [] }, /interface/);
+  assert.deepEqual(checkKeeperWallet({ ...good, interfaces: [{ smartContractAddress: P.DLMM, smartContractInterface: " { } " }] }, want), [], "same IDL, other formatting");
+  assert.equal(idlHash('{"b":1,"a":[1,{"d":2,"c":3}]}'), idlHash('{ "a": [1, {"c":3,"d":2}], "b": 1 }'));
+  assert.notEqual(idlHash('{"a":1}'), idlHash('{"a":2}'));
+  bad({ policies: [{ ...good.policies[0], policyId: "other" }] }, /replaced/);
   bad({ privateKeys: [{}] }, /private keys/);
 });
 console.log(`\n${passed} passed`);

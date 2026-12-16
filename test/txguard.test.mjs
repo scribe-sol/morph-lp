@@ -58,6 +58,14 @@ t("liquidity or fee claims in a pool that isn't this keeper's: refused when the 
   const addOther = new TransactionInstruction({ programId: DLMM, keys: add2(myCoin, myWsol).keys.map((k, i) => (i === 1 ? m(other) : k)), data: add2(myCoin, myWsol).data });
   assert.match(checkTx(tx(...cb(), addOther), mine), /isn't this keeper's/);
 });
+t("closing a position: rent back to this wallet passes, to anyone else refused", () => {
+  const close2 = (rent) => new TransactionInstruction({ programId: DLMM, keys: [m(pos), m(me, false, true), m(rent), m(R(), false), m(DLMM, false)], data: disc("close_position2") });
+  const closeIfEmpty = (rent) => new TransactionInstruction({ programId: DLMM, keys: [m(pos), m(me, false, true), m(rent), m(R(), false), m(DLMM, false)], data: disc("close_position_if_empty") });
+  assert.equal(ok(tx(close2(me))), null);
+  assert.equal(ok(tx(closeIfEmpty(me))), null);
+  assert.match(ok(tx(close2(evil))), /rent would go to another wallet/);
+  assert.match(ok(tx(closeIfEmpty(evil))), /rent would go to another wallet/);
+});
 t("swaps are refused (a re-morph never swaps)", () => {
   const swapDisc = Buffer.from("414b3f4ceb5b5b88", "hex");
   const sw = new TransactionInstruction({ programId: DLMM, keys: [m(pool), m(DLMM, false), m(R()), m(R()), m(myWsol), m(myCoin), m(coin, false), m(NATIVE_MINT, false), m(R()), m(DLMM, false), m(me, false, true)], data: Buffer.concat([swapDisc, Buffer.alloc(20)]) });
