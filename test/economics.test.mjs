@@ -99,3 +99,13 @@ test("widthFactor stays in [0.5, 2] and leans the right way", () => {
     noSci(r);
   }
 });
+
+test("little trading but you're most of the pool and it still pays → quiet, not dead, no sit-out", () => {
+  // $300/day of volume on a $150 pool at 1%: $3/day of fees, and a $150 position is about half the depth
+  const r = poolEconomics({ vol24Usd: 300, poolLiqUsd: 150, feePct: 1, solIn: 1, solUsd: 150, hourlyVolPct: null, change24Pct: 2, change6Pct: 0, ageHours: 48 });
+  assert.ok(r.netDayPct >= FLOOR_DAY_PCT, `net ${r.netDayPct}`);
+  assert.equal(r.regime, "quiet"); assert.equal(r.verdict, "pays"); assert.equal(r.positionType, "default");
+  assert.ok(r.reasons.some((s) => /^Quiet pool/.test(s)));
+  assert.ok(!r.reasons.some((s) => /not worth providing liquidity/.test(s)));
+  noSci(r);
+});
