@@ -7,7 +7,7 @@
 // extra approval. If that would make a transaction too big, it's left out and the position is listed in guardianLater.
 import { ComputeBudgetProgram, Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
 import BN from "bn.js";
-import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority, livePriority, capCompute } from "../lib/dlmm.mjs";
+import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority, livePriority, capCompute, snapCompute } from "../lib/dlmm.mjs";
 import { creatorOf, requireDev } from "../lib/creator.mjs";
 import { registerCoin } from "../lib/registry.mjs";
 import { referCoin } from "../lib/referral.mjs";
@@ -88,6 +88,7 @@ export default handle(async (req) => {
       if (ok) ok = await simulatesCleanly(conn, tx);
       if (!ok) { tx.instructions.pop(); if (cu) cu.data.writeUInt32LE(units, 1); guardianLater.push(positionPubKey.toBase58()); }
     }
+    snapCompute(tx); // onto the listed limits and priority fees (hosted keepers' policy allows only those)
     if (position) tx.partialSign(position);
     txs.push(tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"));
     positions.push(positionPubKey.toBase58());
