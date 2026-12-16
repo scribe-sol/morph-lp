@@ -936,7 +936,16 @@ async function morphIt() {
     };
     let legs = mkLegs(fromWallet + (quote ? quote.minOutCoin : 0));
     if (!legs.length) throw new Error("Nothing to deposit: put in some SOL, or hold some of the coin.");
-    const span = plan.halfWidth * 2 + 1 + gap, newArrays = created ? Math.ceil(span / 70) + 1 : 0;
+    const span = plan.halfWidth * 2 + 1 + gap;
+    let newArrays = created ? Math.ceil(span / 70) + 1 : 0;
+    // an existing (often thin) pool can also be missing bin arrays over this range: the deposit creates them and
+    // the wallet pays their rent, so count them too (if the pool can't be asked, they aren't counted, as before)
+    if (!created) {
+      const lo = Math.min(...legs.map((l) => l.fromOffset)), hi = Math.max(...legs.map((l) => l.toOffset));
+      const mr = await fetch(`/api/pool?address=${pool!.address}&from=${lo}&to=${hi}`).catch(() => null);
+      const mj = mr && mr.ok ? await mr.json().catch(() => null) : null;
+      if (mj && Number.isInteger(mj.missingBinArrays)) newArrays = mj.missingBinArrays;
+    }
     const rent = (legs.length + 1) * RENT_POSITION + newArrays * RENT_BINARRAY + FEE_RESERVE + (swapSol > 0 ? 0.0025 : 0);
     const solNeed = solIn + rent;
     if (bal.sol < solNeed) throw new Error(`You need about ${solNeed.toFixed(3)} SOL (${solIn} to put in plus ${rent.toFixed(3)} for Meteora's deposits and fees) but this wallet has ${bal.sol.toFixed(3)}.`);
@@ -945,7 +954,7 @@ async function morphIt() {
       quote ? `First, swap <b>${fmt(quote.inSol)} SOL</b> for about <b>${fmt(quote.outCoin)} ${symC}</b> on this pool (price impact ${quote.priceImpactPct}%, at least ${fmt(quote.minOutCoin)} with ${quote.slippagePct}% slippage). That's a separate approval.` : "",
       `Then open ${legs.length} Meteora positions in the shape Morph picked, with <b>${fmt(solLiq)} SOL</b>${coinNow > 0 ? ` and <b>${fmt(coinNow)} ${symC}</b>${quote && fromWallet > 0 ? ` (${fmt(fromWallet)} from your wallet + what the swap buys)` : quote ? " (what the swap buys)" : ""}` : ` (SOL only${coinWant === 0 ? ", as you set" : ": you hold none of the coin"}, so liquidity goes below the price)`}.`,
       gap > 0 && coinNow > 0 ? `The coin side starts ${gapPct}% ${coinSide === "x" ? "above" : "past"} today's price (${gap} bins out), so your coin only starts selling once the price has risen that much.` : "",
-      `Meteora also holds about ${(legs.length * RENT_POSITION).toFixed(2)} SOL as a refundable deposit${newArrays ? `, plus about ${(newArrays * RENT_BINARRAY).toFixed(2)} SOL one-time price storage for the new pool` : ""}. Your wallet will show every transaction.`,
+      `Meteora also holds about ${(legs.length * RENT_POSITION).toFixed(2)} SOL as a refundable deposit${newArrays ? `, plus about ${(newArrays * RENT_BINARRAY).toFixed(2)} SOL one-time price storage ${created ? "for the new pool" : "for the new price range"}` : ""}. Your wallet will show every transaction.`,
     ].filter(Boolean);
     const ok = await confirmBox(lines.join("<br><br>"));
     if (!ok) throw new Error("Stopped before depositing.");
