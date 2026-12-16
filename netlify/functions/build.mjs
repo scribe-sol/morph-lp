@@ -12,6 +12,7 @@ import { creatorOf, requireDev } from "../lib/creator.mjs";
 import { registerCoin } from "../lib/registry.mjs";
 import { referCoin } from "../lib/referral.mjs";
 import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
+import { fitCompute } from "../lib/rebalance.mjs";
 
 const toUnits = (v, d) => new BN(BigInt(Math.floor(v * 10 ** d)).toString());
 const CB = ComputeBudgetProgram.programId;
@@ -71,9 +72,14 @@ export default handle(async (req) => {
       },
       slippage,
     });
-    capCompute(tx, 400_000); // the SDK falls back to 1.4M units when it can't simulate
+    // Compute limit from a test-run of this exact transaction (+15%). A fixed cap was too low for thin pools, where
+    // the deposit also opens new bin arrays: the deposit then ran out of compute and the wallet couldn't simulate it.
+    // If the test-run can't be done, the limit stays at 800k (a deposit that fits gets a lower one).
     withPriority(tx, micro);
     tx.feePayer = user;
+    capCompute(tx, 800_000);
+    if (!tx.recentBlockhash) tx.recentBlockhash = (await conn.getLatestBlockhash("confirmed")).blockhash;
+    await fitCompute(conn, tx, 1_400_000);
     if (wantGuardian) {
       // The SDK sizes the compute limit to the deposit alone, so the extra instruction gets its own headroom. Then the
       // whole transaction is test-run here: wallets (Phantom) flag a transaction they can't simulate cleanly as
