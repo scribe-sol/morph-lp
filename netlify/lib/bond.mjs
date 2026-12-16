@@ -20,7 +20,7 @@ export const TOKEN22_ID = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpP
 export const RETIRED_PROGRAMS = ["6PuQGaJnyR68DGFKrPVqjEHRhtmzikGvL3uM9v6NyBvP"];
 export const BOND_PROGRAMS = {
   devnet: process.env.MORPH_BOND_PROGRAM_DEVNET || "",
-  "mainnet-beta": process.env.MORPH_BOND_PROGRAM || "",
+  "mainnet-beta": process.env.MORPH_BOND_PROGRAM || "J1wYTPe4CkK2QDzFS9wRWaviXW2bpyTotMx8NpuAkyz8", // deployed immutable (bond/mainnet.json)
 };
 export const MIN_LOCK_DAYS = 1, MAX_LOCK_DAYS = 3650;
 /** Same as the program: the dev can place liquidity only this long after creating the bond. */
