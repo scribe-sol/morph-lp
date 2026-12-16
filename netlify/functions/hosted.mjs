@@ -1,0 +1,93 @@
+// Hosted keepers: the site's side. Stores requests and the guardian's updates; never touches funds or keys.
+//
+// GET  /api/hosted?owner=<wallet>          this wallet's hosted keepers
+// GET  /api/hosted?find=<coin>             the coin's biggest Meteora coin/SOL pool (to pick a pool)
+// GET  /api/hosted?guardian=1              every hosted keeper (what the guardian works from; nothing secret in it)
+// POST /api/hosted { action, owner, pool, at, sig }          a request signed by the owner's wallet
+// POST /api/hosted { update: {...}, gsig }                   an update signed by the guardian key
+import { getStore } from "@netlify/blobs";
+import { ed25519 } from "@noble/curves/ed25519";
+import bs58 from "bs58";
+import { handle, HttpError, loadPool } from "../lib/dlmm.mjs";
+import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
+import { hostedMessage, guardianMessage, HOSTED_ACTIONS, SIGN_WINDOW_MS, STATUSES } from "../lib/hosted.mjs";
+
+const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const SOL = "So11111111111111111111111111111111111111112";
+const TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig), new TextEncoder().encode(msg), bs58.decode(pub)); } catch { return false; } };
+const key = (owner, pool) => `${owner}:${pool}`;
+// what anyone may see about a hosted keeper
+const pub = (r) => r && ({ owner: r.owner, pool: r.pool, mintX: r.mintX, mintY: r.mintY, status: r.status, keeper: r.keeper || null, subOrgId: r.subOrgId || null,
+  createdAt: r.createdAt, updatedAt: r.updatedAt, note: r.note || "", request: r.request || null });
+
+export default handle(async (req) => {
+  const store = getStore({ name: "hosted" });
+  const u = new URL(req.url);
+  if (req.method === "GET") {
+    const find = u.searchParams.get("find");
+    if (find) {
+      if (!B58.test(find)) throw new HttpError(400, "bad coin address");
+      const j = await (await fetch(`https://dlmm.datapi.meteora.ag/pools?query=${find}&sort_by=tvl:desc&page_size=10`)).json().catch(() => null);
+      const p = (j?.data || []).find((x) => (x.token_x?.address === find && x.token_y?.address === SOL) || (x.token_y?.address === find && x.token_x?.address === SOL));
+      if (!p) throw new HttpError(404, "No Meteora coin/SOL pool for this coin yet. Create one in the app first.");
+      return { pool: p.address, name: p.name, tvl: Number(p.tvl) || 0, binStep: p.pool_config?.bin_step, baseFeePct: p.pool_config?.base_fee_pct, symbol: (p.token_x?.address === find ? p.token_x : p.token_y)?.symbol || "" };
+    }
+    const owner = u.searchParams.get("owner");
+    if (owner) {
+      if (!B58.test(owner)) throw new HttpError(400, "bad wallet");
+      const { blobs } = await store.list({ prefix: `${owner}:` });
+      return { keepers: (await Promise.all(blobs.map((b) => store.get(b.key, { type: "json" })))).filter(Boolean).map(pub) };
+    }
+    if (u.searchParams.get("guardian")) {
+      const { blobs } = await store.list();
+      // the owner's signed request rides along, so the guardian checks it itself instead of trusting this site
+      return { keepers: (await Promise.all(blobs.map((b) => store.get(b.key, { type: "json" })))).filter(Boolean).map((r) => ({ ...pub(r), signed: r.signed || null })) };
+    }
+    throw new HttpError(400, "owner, find or guardian required");
+  }
+  if (req.method !== "POST") throw new HttpError(405, "GET or POST");
+  const b = await req.json().catch(() => null);
+  if (!b) throw new HttpError(400, "bad request");
+
+  // ---- an update from the guardian ----
+  if (b.update) {
+    const up = b.update;
+    if (!B58.test(up.owner || "") || !B58.test(up.pool || "") || !STATUSES.includes(up.status)) throw new HttpError(400, "bad update");
+    if (!verify(guardianMessage(up), String(b.gsig || ""), GUARDIAN_PUBKEY)) throw new HttpError(401, "not signed by Morph Guardian");
+    if (!(Math.abs(Date.now() - Number(up.at)) < SIGN_WINDOW_MS)) throw new HttpError(400, "stale update");
+    const k = key(up.owner, up.pool), cur = await store.get(k, { type: "json" });
+    if (!cur) throw new HttpError(404, "no such hosted keeper");
+    if (cur.keeper && up.keeper && cur.keeper !== up.keeper) throw new HttpError(409, "keeper wallet can't change");
+    const next = { ...cur, status: up.status, keeper: cur.keeper || (B58.test(up.keeper || "") ? up.keeper : null), subOrgId: cur.subOrgId || (/^[0-9a-f-]{36}$/.test(up.subOrgId || "") ? up.subOrgId : null),
+      note: String(up.note || "").slice(0, 200), updatedAt: Date.now() };
+    // a finished request is cleared
+    if (["withdrawn", "running", "failed"].includes(up.status) && cur.request && Number(up.at) >= cur.request.at) next.request = null;
+    await store.setJSON(k, next);
+    return { ok: true };
+  }
+
+  // ---- a request from the owner ----
+  const { action, owner, pool, sig } = b, at = Number(b.at);
+  if (!HOSTED_ACTIONS.includes(action) || !B58.test(owner || "") || !B58.test(pool || "")) throw new HttpError(400, "bad request");
+  if (!(Math.abs(Date.now() - at) < SIGN_WINDOW_MS)) throw new HttpError(400, "That request is too old. Try again.");
+  if (!verify(hostedMessage(action, { owner, pool, at }), String(sig || ""), owner)) throw new HttpError(401, "The signature doesn't match your wallet.");
+  const k = key(owner, pool), cur = await store.get(k, { type: "json" });
+  const signed = { action, owner, pool, at, sig };
+  if (action === "enroll") {
+    if (cur && cur.status !== "failed") return { ok: true, keeper: pub(cur) };
+    const { dlmm } = await loadPool(pool);
+    const mintX = dlmm.tokenX.publicKey.toBase58(), mintY = dlmm.tokenY.publicKey.toBase58();
+    if (mintX !== SOL && mintY !== SOL) throw new HttpError(400, "Hosted keepers run coin/SOL pools only.");
+    const coinProg = (mintX === SOL ? dlmm.tokenY : dlmm.tokenX).owner?.toBase58?.() || TOKEN;
+    if (coinProg !== TOKEN) throw new HttpError(400, "This coin is a Token-2022 coin; hosted keepers don't run those yet.");
+    const rec = { owner, pool, mintX, mintY, status: "creating", createdAt: Date.now(), updatedAt: Date.now(), signed, request: { action, at } };
+    await store.setJSON(k, rec);
+    return { ok: true, keeper: pub(rec) };
+  }
+  if (!cur || !cur.keeper) throw new HttpError(404, "No keeper wallet for this pool yet.");
+  if (action === "withdraw" && ["withdrawing", "withdrawn"].includes(cur.status)) return { ok: true, keeper: pub(cur) };
+  const next = { ...cur, status: action === "withdraw" ? "withdrawing" : cur.status, signed, request: { action, at }, updatedAt: Date.now() };
+  await store.setJSON(k, next);
+  return { ok: true, keeper: pub(next) };
+});

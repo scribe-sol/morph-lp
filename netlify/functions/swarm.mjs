@@ -6,6 +6,7 @@ import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
 import { handle, HttpError, loadPool } from "../lib/dlmm.mjs";
 import { saveLpRef, TREASURY } from "../lib/referral.mjs";
+import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
@@ -21,7 +22,16 @@ export default handle(async (req) => {
   if (!b || typeof b.report !== "string" || typeof b.sig !== "string" || b.report.length > 60000) throw new HttpError(400, "report and sig required");
   let r; try { r = JSON.parse(b.report); } catch { throw new HttpError(400, "bad report"); }
   if (!B58.test(r.pool || "") || !B58.test(r.owner || "")) throw new HttpError(400, "bad pool or owner");
-  const ok = (() => { try { return ed25519.verify(bs58.decode(b.sig), new TextEncoder().encode(b.report), bs58.decode(r.owner)); } catch { return false; } })();
+  // A hosted keeper (run by Morph Guardian from a Turnkey keeper wallet) has no key to sign with here: the guardian signs
+  // its report, and it's only taken for a keeper wallet the guardian really runs (listed in the hosted store).
+  const signer = b.hostedBy ? GUARDIAN_PUBKEY : r.owner;
+  if (b.hostedBy) {
+    if (b.hostedBy !== GUARDIAN_PUBKEY) throw new HttpError(401, "not Morph Guardian");
+    const { blobs } = await getStore({ name: "hosted" }).list();
+    const recs = await Promise.all(blobs.map((x) => getStore({ name: "hosted" }).get(x.key, { type: "json" })));
+    if (!recs.some((h) => h && h.keeper === r.owner && h.pool === r.pool)) throw new HttpError(401, "not a hosted keeper wallet");
+  }
+  const ok = (() => { try { return ed25519.verify(bs58.decode(b.sig), new TextEncoder().encode(b.report), bs58.decode(signer)); } catch { return false; } })();
   if (!ok) throw new HttpError(401, "signature does not match the owner wallet");
   if (!(Math.abs(Date.now() - Number(r.at)) < 10 * 60_000)) throw new HttpError(400, "stale report");
   // stored per pool AND wallet: the dashboard asks for the coin's dev wallet, so another wallet can't overwrite it
