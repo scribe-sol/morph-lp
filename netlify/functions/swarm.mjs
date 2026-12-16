@@ -7,6 +7,7 @@ import bs58 from "bs58";
 import { handle, HttpError, loadPool } from "../lib/dlmm.mjs";
 import { saveLpRef, TREASURY } from "../lib/referral.mjs";
 import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
+import { planVerified as planHooks, deliver as deliverHooks, isHookBody } from "../lib/webhooks.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
@@ -21,7 +22,7 @@ export default handle(async (req) => {
   const b = await req.json().catch(() => null);
   if (!b || typeof b.report !== "string" || typeof b.sig !== "string" || b.report.length > 60000) throw new HttpError(400, "report and sig required");
   let r; try { r = JSON.parse(b.report); } catch { throw new HttpError(400, "bad report"); }
-  if (!B58.test(r.pool || "") || !B58.test(r.owner || "")) throw new HttpError(400, "bad pool or owner");
+  if (!B58.test(r.pool || "") || !B58.test(r.owner || "") || isHookBody(r)) throw new HttpError(400, "bad pool or owner");
   // A hosted keeper (run by Morph Guardian from a Turnkey keeper wallet) has no key to sign with here: the guardian signs
   // its report, and it's only taken for a keeper wallet the guardian really runs (listed in the hosted store).
   if (b.hostedBy && b.hostedBy !== GUARDIAN_PUBKEY) throw new HttpError(401, "not Morph Guardian");
@@ -30,10 +31,13 @@ export default handle(async (req) => {
   const ok = (() => { try { return ed25519.verify(bs58.decode(b.sig), new TextEncoder().encode(b.report), bs58.decode(signer)); } catch { return false; } })();
   if (!ok) throw new HttpError(401, "signature does not match the owner wallet");
   if (!(Math.abs(Date.now() - Number(r.at)) < 10 * 60_000)) throw new HttpError(400, "stale report");
+  let devOwner = null; // a hosted keeper's dev wallet (hosted records are keyed owner:pool), for webhooks
   if (b.hostedBy) {
     const { blobs } = await getStore({ name: "hosted" }).list();
     const recs = await Promise.all(blobs.map((x) => getStore({ name: "hosted" }).get(x.key, { type: "json" })));
-    if (!recs.some((h) => h && h.keeper === r.owner && h.pool === r.pool)) throw new HttpError(401, "not a hosted keeper wallet");
+    const i = recs.findIndex((h) => h && h.keeper === r.owner && h.pool === r.pool);
+    if (i < 0) throw new HttpError(401, "not a hosted keeper wallet");
+    devOwner = recs[i].owner || String(blobs[i]?.key || "").split(":")[0] || null;
   }
   // stored per pool AND wallet: the dashboard asks for the coin's dev wallet, so another wallet can't overwrite it
   const key = `${r.pool}:${r.owner}`;
@@ -58,6 +62,12 @@ export default handle(async (req) => {
       lost: Number(r.instinct?.lossTotal) || 0, value: t ? Number(t.valueSol) || 0 : null, hold: t ? Number(t.holdSol) || 0 : null, creatorFees: t ? Number(t.creatorFeesSol) || 0 : null,
       hold5050: t && t.hold5050Sol != null ? Number(t.hold5050Sol) || 0 : null, out: t ? Number(t.outSol) || 0 : null });
   } catch { /* stats are best-effort */ }
+  // webhooks: what changed since the last report, POSTed to the wallet's hooks (3 s at most; never fails the report)
+  try {
+    const hooks = getStore({ name: "webhooks" });
+    const jobs = await planHooks(prev, r, async (o) => (await hooks.get(o, { type: "json" }).catch(() => null)) || [], [r.owner, devOwner]);
+    if (jobs.length) await deliverHooks(jobs);
+  } catch { /* webhooks are best-effort */ }
   return { ok: true };
 });
 

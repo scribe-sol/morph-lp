@@ -3,7 +3,9 @@
 // GET  /api/hosted?owner=<wallet>          this wallet's hosted keepers
 // GET  /api/hosted?find=<coin>             the coin's biggest Meteora coin/SOL pool (to pick a pool)
 // GET  /api/hosted?guardian=1              every hosted keeper (what the guardian works from; nothing secret in it)
-// POST /api/hosted { action, owner, pool, at, sig }          a request signed by the owner's wallet
+// POST /api/hosted { action, owner, pool, at, sig, genome?, router? }   a request signed by the owner's wallet
+//      genome / router (enroll and resume only): a Shape Genome to start from (Copy-Swarm id or genome file) and the
+//      opt-in Multi-pool Router. They are part of the signed message; the guardian checks that signature itself.
 // POST /api/hosted { update: {...}, gsig }                   an update signed by the guardian key
 import { getStore } from "@netlify/blobs";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -13,7 +15,7 @@ import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentIn
 import { coinRefusal, TOKEN } from "../lib/token22.mjs";
 import { connection, handle, HttpError, loadPool, withPriority } from "../lib/dlmm.mjs";
 import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
-import { hostedMessage, guardianMessage, HOSTED_ACTIONS, HOSTED_OPEN, SIGN_WINDOW_MS, STATUSES } from "../lib/hosted.mjs";
+import { hostedMessage, guardianMessage, cleanHostedOptions, hostedSettingsSummary, HOSTED_ACTIONS, HOSTED_OPEN, SIGN_WINDOW_MS, STATUSES } from "../lib/hosted.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const SOL = "So11111111111111111111111111111111111111112";
@@ -21,7 +23,7 @@ const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig)
 const key = (owner, pool) => `${owner}:${pool}`;
 // what anyone may see about a hosted keeper (the Turnkey sub-organization id is kept off the public list)
 const pub = (r) => r && ({ owner: r.owner, pool: r.pool, mintX: r.mintX, mintY: r.mintY, status: r.status, keeper: r.keeper || null,
-  createdAt: r.createdAt, updatedAt: r.updatedAt, note: r.note || "", request: r.request || null });
+  createdAt: r.createdAt, updatedAt: r.updatedAt, note: r.note || "", request: r.request || null, settings: r.settings || null });
 
 export default handle(async (req) => {
   const store = getStore({ name: "hosted" });
@@ -101,9 +103,14 @@ export default handle(async (req) => {
   const { action, owner, pool, sig } = b, at = Number(b.at);
   if (!HOSTED_ACTIONS.includes(action) || !B58.test(owner || "") || !B58.test(pool || "")) throw new HttpError(400, "bad request");
   if (!(Math.abs(Date.now() - at) < SIGN_WINDOW_MS)) throw new HttpError(400, "That request is too old. Try again.");
-  if (!verify(hostedMessage(action, { owner, pool, at }), String(sig || ""), owner)) throw new HttpError(401, "The signature doesn't match your wallet.");
+  // options only ride on a start (enroll / resume); a withdraw never carries any
+  const { options, error } = action === "withdraw" ? { options: {}, error: null } : cleanHostedOptions(b);
+  if (error) throw new HttpError(400, error);
+  if (!verify(hostedMessage(action, { owner, pool, at, ...options }), String(sig || ""), owner)) throw new HttpError(401, "The signature doesn't match your wallet.");
   const k = key(owner, pool), cur = await store.get(k, { type: "json" });
-  const signed = { action, owner, pool, at, sig };
+  const signed = { action, owner, pool, at, sig, ...options };
+  // what the site shows about the chosen options (the guardian keeps its own copy from the signed request)
+  const settings = Object.keys(options).length ? { ...(cur?.settings || {}), ...hostedSettingsSummary(options) } : cur?.settings || null;
   if (action === "enroll") {
     // only a wallet that was never made can be asked for again; a keeper wallet that exists is never replaced
     if (cur && (cur.status !== "failed" || cur.keeper)) return { ok: true, keeper: pub(cur) };
@@ -122,13 +129,13 @@ export default handle(async (req) => {
     const coinTok = mintX === SOL ? dlmm.tokenY : dlmm.tokenX;
     const why = coinRefusal(coinTok.owner?.toBase58?.() || TOKEN, coinTok.mint?.tlvData);
     if (why) throw new HttpError(400, why);
-    const rec = { owner, pool, mintX, mintY, status: "creating", createdAt: Date.now(), updatedAt: Date.now(), signed, request: { action, at } };
+    const rec = { owner, pool, mintX, mintY, status: "creating", createdAt: Date.now(), updatedAt: Date.now(), signed, request: { action, at }, settings };
     await store.setJSON(k, rec);
     return { ok: true, keeper: pub(rec) };
   }
   if (!cur || !cur.keeper) throw new HttpError(404, "No keeper wallet for this pool yet.");
   // a new withdraw is always taken (it replaces an older one that may have expired); the Guardian handles repeats safely
-  const next = { ...cur, status: action === "withdraw" ? "withdrawing" : cur.status, signed, request: { action, at }, updatedAt: Date.now() };
+  const next = { ...cur, status: action === "withdraw" ? "withdrawing" : cur.status, signed, request: { action, at }, settings, updatedAt: Date.now() };
   await store.setJSON(k, next);
   return { ok: true, keeper: pub(next) };
 });
