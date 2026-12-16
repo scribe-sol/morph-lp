@@ -1,6 +1,6 @@
 # Morph Liquidity Bond (simple lock)
 
-**Status: see `mainnet.json` / `devnet.json` for deployed addresses. Deployed programs are immutable. AI-reviewed (see below); not reviewed by a human audit firm.**
+**Status: live on mainnet as `J1wYTPe4CkK2QDzFS9wRWaviXW2bpyTotMx8NpuAkyz8` (immutable, see `mainnet.json`). Deployed programs are immutable. AI-reviewed (see below); not reviewed by a human audit firm.**
 
 A dev locks liquidity in a Meteora DLMM pool for **any whole number of days from 1 to 3,650** (10 years). The dev places the shape once and seals it. After that nothing can be added, moved or taken out until the unlock date, by anyone. Swap fees keep flowing to the dev.
 
