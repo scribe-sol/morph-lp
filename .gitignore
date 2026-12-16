@@ -9,3 +9,6 @@ netlify/dist-functions/
 bond/target/
 bond/idls/
 bond/programs/morph-bond/tests/fixtures/
+evm-hook/build/
+evm-hook/.hh-cache/
+evm-hook/.hh-artifacts/
