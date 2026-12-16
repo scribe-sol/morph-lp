@@ -48,9 +48,9 @@ export const DLMM_ALLOWED = {
   "70bf65ab1c907fbb": { name: "claim_fee2", user: [5, 6], signers: [2], pair: 0 },
   "955fb5f25e5a9ea2": { name: "claim_reward", user: [7], signers: [4], pair: 0 },
   "be037f77b2579db7": { name: "claim_reward2", user: [5], signers: [2], pair: 0 },
-  "7b86510031446262": { name: "close_position", user: [], signers: [4], pair: 1 },
-  "ae5a2373ba2893e2": { name: "close_position2", user: [], signers: [1] },
-  "3b7cd4765b986e9d": { name: "close_position_if_empty", user: [], signers: [1] },
+  "7b86510031446262": { name: "close_position", user: [], signers: [4], pair: 1, rent: 5 },
+  "ae5a2373ba2893e2": { name: "close_position2", user: [], signers: [1], rent: 2 },
+  "3b7cd4765b986e9d": { name: "close_position_if_empty", user: [], signers: [1], rent: 2 },
   "505375d3420d2195": { name: "increase_position_length", user: [], signers: [0, 3], pair: 1 },
   "ffd2cc477389e171": { name: "increase_position_length2", user: [], signers: [0, 3], pair: 1 },
   "235613b94ed44bd3": { name: "initialize_bin_array", user: [], signers: [2], pair: 0 },
@@ -139,6 +139,7 @@ export function checkTx(tx, { me, guardian = null, maxPrioritySol = DEFAULT_MAX_
       if (!rule) return `${where}: Meteora instruction not allowed for the keeper`;
       for (const u of rule.user) if (k[u] && !mine.has(k[u])) return `${where} (${rule.name}): tokens would go to an account that isn't this wallet's`;
       for (const s of rule.signers) if (k[s] && k[s] !== me) return `${where} (${rule.name}): signed for someone other than this wallet`;
+      if (rule.rent != null && k[rule.rent] !== me) return `${where} (${rule.name}): the position's rent would go to another wallet`;
       if (pools && rule.pair != null && !pools.includes(k[rule.pair])) return `${where} (${rule.name}): a Meteora pool that isn't this keeper's (${String(k[rule.pair]).slice(0, 6)}…)`;
       if (rule.name === "update_position_operator") {
         const op = new PublicKey(d.subarray(8, 40)).toBase58();
