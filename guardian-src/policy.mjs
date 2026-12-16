@@ -106,7 +106,8 @@ export function condition(a) {
     // closing a position sends its rent back to the keeper
     `${dl}.filter(i, ${nm("i")} in ${names(CLOSES)}).all(i, ${na("i", "sender")} == ${q(a.keeper)} && ${na("i", "rent_receiver")} == ${q(a.keeper)})`,
   ];
-  return parts.join(" && ");
+  // every rule in its own brackets: a rule with || inside must never swallow the rules around it
+  return parts.map((r) => `(${r})`).join(" && ");
 }
 
 /** The full createPolicy parameters. daUserId: Morph Guardian's user id in the sub-organization. */
