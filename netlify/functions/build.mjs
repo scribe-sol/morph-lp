@@ -7,7 +7,7 @@
 // extra approval. If that would make a transaction too big, it's left out and the position is listed in guardianLater.
 import { ComputeBudgetProgram, Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
 import BN from "bn.js";
-import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority, livePriority, capCompute, snapCompute } from "../lib/dlmm.mjs";
+import { connection, handle, HttpError, loadPool, pubkey, StrategyType, withPriority, livePriority, capCompute, snapCompute, oneComputeBudget } from "../lib/dlmm.mjs";
 import { creatorOf, requireDev } from "../lib/creator.mjs";
 import { registerCoin } from "../lib/registry.mjs";
 import { referCoin } from "../lib/referral.mjs";
@@ -75,6 +75,7 @@ export default handle(async (req) => {
     // Compute limit from a test-run of this exact transaction (+15%). A fixed cap was too low for thin pools, where
     // the deposit also opens new bin arrays: the deposit then ran out of compute and the wallet couldn't simulate it.
     // If the test-run can't be done, the limit stays at 800k (a deposit that fits gets a lower one).
+    oneComputeBudget(tx); // never two compute limits or prices in one transaction (the SDK brings its own limit)
     withPriority(tx, micro);
     tx.feePayer = user;
     capCompute(tx, 800_000);

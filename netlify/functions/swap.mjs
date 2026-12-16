@@ -4,7 +4,8 @@
 // → { quote: { inSol, outCoin, minOutCoin, priceImpactPct }, tx? } — tx is unsigned: the user's wallet signs it.
 // Refused when the swap would move the price more than 3%: in a thin pool it would cost more than it's worth.
 import BN from "bn.js";
-import { connection, handle, HttpError, loadPool, pubkey, withPriority, livePriority, capCompute } from "../lib/dlmm.mjs";
+import { connection, handle, HttpError, loadPool, pubkey, withPriority, livePriority, capCompute, snapCompute, oneComputeBudget } from "../lib/dlmm.mjs";
+import { fitCompute } from "../lib/rebalance.mjs";
 
 const SOL = "So11111111111111111111111111111111111111112";
 const MAX_IMPACT_PCT = 3;
@@ -50,10 +51,15 @@ export default handle(async (req) => {
     inAmount: q.consumedInAmount, minOutAmount: q.minOutAmount,
     lbPair: dlmm.pubkey, user, binArraysPubkey: q.binArraysPubkey,
   });
+  oneComputeBudget(tx); // never two compute limits or prices in one transaction
   capCompute(tx, 400_000);
   withPriority(tx, await livePriority(conn, [dlmm.pubkey]));
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
   tx.feePayer = user; tx.recentBlockhash = blockhash; tx.lastValidBlockHeight = lastValidBlockHeight;
+  // compute limit from a test-run of this swap with full room (+15%): a swap through a thin pool can cross more bins
+  // than 400k covers. If the test-run can't be done, it keeps the 400k cap. Then onto the listed limits and fees.
+  await fitCompute(conn, tx, 1_400_000);
+  snapCompute(tx);
   return { quote, tx: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64") };
 });
 export const config = { path: "/api/swap" };
