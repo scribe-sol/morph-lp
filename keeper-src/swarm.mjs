@@ -167,8 +167,10 @@ export function restGeneration(g, minutes) {
 }
 
 /** The public report the dashboard shows (signed by the keeper before it's published). */
-export function report(g, { pool, owner, minutes, backstopPool, memory, lastStand, quiet, jarvis, feeSplit, instinct, budget }) {
+// genome: this Swarm as a Shape Genome (netlify/lib/genome.mjs); seededFrom: the genome it was born from, if any
+export function report(g, { pool, owner, minutes, backstopPool, memory, lastStand, quiet, jarvis, feeSplit, instinct, budget, genome, seededFrom }) {
   return { pool, owner, at: Date.now(), budget: budget || undefined, generation: g.generation, startedAt: g.startedAt, minutes, backstopPool: backstopPool || undefined, memory: memory || undefined, lastStand: lastStand || undefined, quiet: quiet || undefined, jarvis: jarvis || undefined, feeSplit: feeSplit || undefined, instinct: instinct || undefined,
+    genome: genome || undefined, seededFrom: seededFrom || undefined,
     nextEvolutionAt: g.startedAt + minutes * 60_000,
     agents: ROLES.map((r) => ({ ...r, weight: g.weights[r.id], halfWidth: g.widths[r.id], feesThisGen: g.fees[r.id], feesTotal: g.total[r.id],
       lossThisGen: Math.round(((g.loss || {})[r.id] || 0) * 1e6) / 1e6, lossTotal: Math.round(((g.lossTotal || {})[r.id] || 0) * 1e6) / 1e6 })),

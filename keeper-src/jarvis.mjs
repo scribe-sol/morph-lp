@@ -108,6 +108,20 @@ function freshWidth(id, old, widths, rand) {
   return Math.abs(top - old) > Math.abs(lo - old) ? top : lo;
 }
 
+// opt.inherit(agent, oldWidth, widths, rand) → { width, from } | null. Only a width inside the agent's limits, the
+// 120-bin shape and at least 30% from the failed one is taken; anything else (or an error) falls back to freshWidth.
+function inherited(opt, id, old, widths, rand) {
+  if (typeof opt?.inherit !== "function") return null;
+  try {
+    const r = opt.inherit(id, old, widths, rand);
+    const w = r?.width, [lo, hi] = LIMITS[id];
+    const others = IDS.filter((a) => a !== id).reduce((t, a) => t + widths[a], 0);
+    if (!Number.isInteger(w) || w < lo || w > hi || others + w > MAX_HALF || Math.abs(w - old) < Math.max(3, 0.3 * old)) return null;
+    const f = r.from || {};
+    return { width: w, from: { id: typeof f.id === "string" ? f.id.slice(0, 120) : null, name: typeof f.name === "string" ? f.name.slice(0, 60) : "a genome", similarity: Number.isFinite(f.similarity) ? f.similarity : null } };
+  } catch { return null; }
+}
+
 /**
  * Review the generation that just ended. `g` is the Swarm genome *after* evolve() ran, so the last
  * history entry is the generation under review. Changes g in place and returns what Jarvis did.
@@ -152,11 +166,14 @@ export function review(g, jIn, opt = JARVIS_DEFAULTS, rand = Math.random) {
   const dying = IDS.filter((id) => j.streak[id] >= opt.failsToDie).sort((a, b) => j.streak[b] - j.streak[a] || fitness(last, a) - fitness(last, b))[0];
   if (dying && !acts.some((x) => x.kind === "rollback")) {
     const oldW = g.widths[dying], oldShare = g.weights[dying];
-    const w = freshWidth(dying, oldW, g.widths, rand);
+    // Species: the newborn may inherit its width from a genome that worked on a similar coin (opt.inherit)
+    const inh = inherited(opt, dying, oldW, g.widths, rand);
+    const w = inh ? inh.width : freshWidth(dying, oldW, g.widths, rand);
     g.widths = { ...g.widths, [dying]: w };
     g.weights = rebirthShare(g.weights, dying);
     j.born[dying] = (j.born[dying] || 1) + 1;
     const d = { at: Date.now(), generation: last.generation, agent: dying, failedFor: j.streak[dying], oldWidth: oldW, newWidth: w, oldShare, newShare: g.weights[dying], newborn: j.born[dying] };
+    if (inh) d.inheritedFrom = inh.from;
     j.deaths = [...(j.deaths || []), d].slice(-20);
     j.streak[dying] = 0;
     acts.push({ kind: "death", ...d });
@@ -175,6 +192,10 @@ export function jarvisReport(j) {
 
 const NAME = { scalper: "Scalper", flank: "Flank", backstop: "Backstop" };
 export function describe(a) {
+  if (a.kind === "death" && a.inheritedFrom) {
+    const f = a.inheritedFrom, alike = f.similarity != null ? ` (a coin ${Math.round(f.similarity * 100)}% alike)` : "";
+    return `Jarvis: the ${NAME[a.agent]} failed ${a.failedFor} generations in a row and retires. Its newborn, ${NAME[a.agent]} #${a.newborn}, takes a ${a.newWidth}-bin width (was ${a.oldWidth}) from genome "${f.name}"${alike}, with ${Math.round(a.newShare * 100)}% of the liquidity.`;
+  }
   if (a.kind === "death") return `Jarvis: the ${NAME[a.agent]} failed ${a.failedFor} generations in a row. It dies. ${NAME[a.agent]} #${a.newborn} is born at ${a.newWidth} bins (was ${a.oldWidth}) with ${Math.round(a.newShare * 100)}% of the liquidity.`;
   return `Jarvis: the last ${a.recentRates.length} generations each earned under half of generation ${a.restored} (${a.bestRate.toFixed(4)} SOL/hour). This lineage dies; the genome from generation ${a.restored} comes back.`;
 }

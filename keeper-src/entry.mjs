@@ -15,11 +15,14 @@ import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport, sleepGenom
 import { treasuryTxOk } from "./feesplit.mjs";
 import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJarvis } from "./jarvis.mjs";
 import { ladderOpts, ladderTarget, ladderPlan, initLadder, recordLadder, ladderReport } from "./ladder.mjs";
+import { routerOpts, routerLadder, routerPools, routerTargets, routerReport, routerIdle, readRouterVolumes } from "./router.mjs";
 import { regimeOpts, readRegime, tickRegime, regimeReport } from "./regime.mjs";
 import { launchOpts, launchPhase, launchHold, launchReport } from "./launch.mjs";
 import { engineOpts, fetchPool, fetchCandles, searchShape, describeSearch, shapeTrigger, engineReport } from "./engine.mjs";
 import { econOpts, econInputs, econDecision, econActive, econWidthLegs, econReport } from "./econ.mjs";
 import { poolEconomics } from "../netlify/lib/economics.mjs";
+import { genomeFromSwarm, quietFromGenome } from "../netlify/lib/genome.mjs";
+import { inheritOpts, econTraits, loadSeedRetry, bornLine, fetchLibrary, pickInherited } from "./inherit.mjs";
 import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truth50, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport } from "./armor.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
@@ -27,6 +30,7 @@ const cfg = JSON.parse(readFileSync(join(DIR, "settings.json"), "utf8"));
 const SITE = (cfg.site || "https://morphliquidity.fun").replace(/\/$/, "");
 const LOG = join(DIR, "keeper-log.txt");
 const STATE = join(DIR, "state.json");
+const IDLE = join(DIR, "idle.json"); // written while the keeper waits between rounds (see the end of the main loop)
 const loadState = () => { try { return JSON.parse(readFileSync(STATE, "utf8")); } catch { return {}; } };
 const saveState = (st) => { try { writeFileSync(STATE, JSON.stringify(st, null, 2)); } catch {} };
 const COIN = "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe";
@@ -159,6 +163,7 @@ async function main() {
   const aOpt = armorOpts(cfg);
   const ldOpt = ladderOpts(cfg), laOpt = launchOpts(cfg), rgOpt = regimeOpts(cfg);
   const ecOpt = econOpts(cfg);
+  const rtOpt = routerOpts(cfg); // Multi-pool Router: off unless router.enabled is true
   // Armor alerts: a line in the log, an entry in the public feed on /live, and a Telegram message if one is set up
   const alert = (kind, text) => {
     say(text);
@@ -169,12 +174,18 @@ async function main() {
   if (aOpt.enabled) say(`Armor: Range Rescue ${aOpt.rescue ? "on" : "off"}, auto-compound ${aOpt.compound ? `at ${aOpt.compoundAtSol} SOL of fees` : "off"}, Truth Card on${aOpt.telegram ? ", Telegram alerts on" : ""}.`);
   if (split) say(`Fee split: ${pctS(split.pool)} of LP fees back into your shape, ${pctS(split.owner)} to your wallet${split.treasury ? `, ${pctS(split.treasury)} to the Morph treasury ${split.treasuryWallet}` : ""}${split.referrer ? `, ${pctS(split.referral)} to the wallet that referred you ${split.referrer}` : ""}.`);
   if (cfg.backstopPool?.enabled === true) say(`Fee Ladder: ${ldOpt.enabled ? `on. The share in the Backstop's higher-fee pool follows volatility (${Math.round(ldOpt.minShare * 100)}–${Math.round(ldOpt.maxShare * 100)}%), moved at most every ${ldOpt.everyMin} min` : "off in settings"}.`);
+  say(rtOpt.enabled ? `Multi-pool Router: on. Every ${rtOpt.everyMinutes} min it weights the liquidity across this coin's pools by where the volume trades${cfg.backstopPool?.enabled === true ? " (it moves value between the main and 2% pools in place of the Fee Ladder's volatility target; other pools are report-only)" : " (no Backstop pool, so report-only)"}.` : "Multi-pool Router: off (turn on with router.enabled in settings).");
   say(`Regime: ${rgOpt.enabled ? `on. Reads the pool's 5-minute candles every ${rgOpt.everyMin} min; when the market switches between chop, trend, pump, dump and quiet, the Swarm evolves early` : "off in settings"}.`);
   say(`Launch Armor: ${laOpt.enabled ? `on for a pool's first ${laOpt.hours}h (wider shape, ${laOpt.minMinutesBetween} min between price re-morphs, ${laOpt.slippagePct}% slippage${laOpt.pauseMarketMaker ? ", no market-maker top-ups" : ""})` : "off in settings"}. JIT Watch: on.`);
   say(`Pool economics: ${ecOpt.enabled ? `on. Every ${ecOpt.everyHours}h it re-reads whether this pool pays a position this size, sets the next shape's width and side from it, and warns (it never withdraws) when the pool isn't paying` : "off in settings"}.`);
+  // Species: inherited newborns match coins on the traits pool economics reads, so they need it on
+  const inOpt = inheritOpts(cfg);
+  say(`Inherited newborns: ${!inOpt.enabled ? "off in settings" : !ecOpt.enabled ? "off while pool economics is off (coins are matched on what it reads)" : "on. When Jarvis retires an agent, the newborn starts from a shape that worked on a similar coin"}.`);
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
   let legs = null; const done = [];
   let state = loadState(); // { legs, sol, coin }: the shape and amounts Morph should have in the pool
+  // Species: the quiet / sleep thresholds of the genome this Swarm was born from (kept in state, so a restart keeps them)
+  if (state.genomeSleep) Object.assign(qOpt, quietFromGenome({ sleep: state.genomeSleep }, qOpt));
   // Site engine (settings.shape.engine = "site"): the keeper runs the website's shape search itself and keeps
   // that shape instead of the Swarm. See keeper-src/engine.mjs.
   const eOpt = engineOpts(cfg);
@@ -288,19 +299,76 @@ async function main() {
     return { netFitness: (g.netWeight ?? 1) > 0, since: g.lossSince || null, feesTotal: r(fees), lossTotal: r(lost), lossGen: r(lostGen), feesGen: r(feesGen),
       gapPct: state.gap?.pct ?? null, gapAt: state.gap?.at ?? null };
   }
+  // ---- Species (roadmap phase 4): genomes ----
+  // This Swarm as a Shape Genome, published in the report so others can copy it (netlify/lib/genome.mjs)
+  function genomeOut() {
+    if (!state.swarm) return null;
+    try {
+      const share = bpOn() && state.bpMigrated && Number.isFinite(state.ladderNow?.plan?.share) ? state.ladderNow.plan.share : null;
+      return genomeFromSwarm(state.swarm, { quiet: qOpt, backstopShare: share, traits: state.econTraits || undefined,
+        origin: { pool: cfg.pool, owner: me, mint: cfg.coin || COIN }, parent: state.genomeParent || undefined });
+    } catch { return null; }
+  }
+  // A new Swarm: from the genome in settings ("genome": a genome file or an id "<pool>:<owner>"), else the base shape.
+  // Never over a running Swarm: this only runs when there's none.
+  async function birth() {
+    let seed = null;
+    if (cfg.genome) {
+      // a one-off network / server failure is tried again (3 tries, 10 s apart) before falling back for good
+      const what = typeof cfg.genome === "string" ? `"${cfg.genome.slice(0, 100)}"` : "the genome in settings";
+      try { seed = await loadSeedRetry(cfg.genome, { site: SITE, attempts: 3, waitMs: 10_000, onRetry: (e, i) => say(`Genome: couldn't load ${what} (${String(e?.message ?? e)}). Trying again in 10 s (try ${i + 1} of 3)...`) }); }
+      catch (e) { say(`Genome: couldn't load ${what} (${String(e?.message ?? e)})${e?.transient ? ` after ${e.attempts || 3} tries` : ""}. Starting from the base shape; this Swarm keeps it (the genome is only read when a Swarm is born).`); }
+    }
+    if (!seed) {
+      Object.assign(qOpt, quietOpts(cfg)); // no genome thresholds left over from an earlier Swarm
+      state = { ...state, swarm: initialGenome(), swarmPending: true, genomeParent: undefined, genomeSleep: undefined }; saveState(state);
+      say("The Swarm is born: Scalper 40%, Flank 35%, Backstop 25% of the liquidity.");
+      return;
+    }
+    Object.assign(qOpt, quietOpts(cfg), quietFromGenome(seed.genome, quietOpts(cfg)));
+    state = { ...state, swarm: seed.swarm, swarmPending: true, genomeParent: seed.parent, genomeSleep: seed.genome.sleep || undefined }; saveState(state);
+    say(bornLine(seed));
+    if (seed.problems.length) say(`  Genome adjusted to the keeper's limits: ${seed.problems.slice(0, 3).join("; ")}.`);
+    if (seed.genome.sleep) say(`  Quiet below ${Math.round(qOpt.enterPct * 100)}% of a normal hour's volume, asleep below ${Math.round(qOpt.sleepPct * 100)}% (from the genome).`);
+  }
+  // Inherited newborns: genomes from similar coins, refreshed every 6h (the last good list is kept in state)
+  async function refreshLibrary() {
+    if (!inOpt.enabled || !swarmOn || !state.swarm || jOpt.enabled === false || !state.econTraits) return;
+    const lib = state.genomeLib || {};
+    if (Date.now() - (lib.tried || 0) < (lib.failSaid ? 1 : inOpt.everyHours) * 3_600_000) return;
+    try {
+      const genomes = await fetchLibrary(state.econTraits, { site: SITE, exclude: `${cfg.pool}:${me}` });
+      state = { ...state, genomeLib: { at: Date.now(), tried: Date.now(), genomes } };
+      if (!lib.at) say(`Inherited newborns: ${genomes.length} genome${genomes.length === 1 ? "" : "s"} from other coins on hand.`);
+    } catch (e) {
+      if (!lib.failSaid) say(`Inherited newborns: couldn't load genomes from other coins (${String(e?.message ?? e)}). Jarvis uses random widths until it can.`);
+      state = { ...state, genomeLib: { ...lib, tried: Date.now(), failSaid: true } };
+    }
+    saveState(state);
+  }
+  const inheritHook = () => !inOpt.enabled || !state.genomeLib?.genomes?.length ? undefined
+    : (agent, oldWidth, widths, rand) => pickInherited(agent, oldWidth, widths, state.genomeLib.genomes, state.econTraits, rand, { minSimilarity: inOpt.minSimilarity, selfId: `${cfg.pool}:${me}` });
   async function publish() {
     try {
       // site engine: no Swarm, so the report carries the engine's pick instead of agents
       const head = swarmOn ? null : { pool: cfg.pool, owner: me, at: Date.now(), startedAt: state.engineSince || undefined, agents: [], engine: engineReport(state.engine), feeSplit: splitReport() || undefined, budget: budgetSol == null ? undefined : { limitSol: budgetSol, usedSol: Number(state.budgetUsed) || 0 } };
-      const body = ({ ...(head || report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport(), instinct: instinctReport(), budget: budgetSol == null ? null : { limitSol: budgetSol, usedSol: Number(state.budgetUsed) || 0 } })),
+      const body = ({ ...(head || report(state.swarm, { pool: cfg.pool, owner: me, minutes: swarmMinutes, backstopPool: state.bpMigrated ? state.bpPool : null, memory: state.memory ? memoryReport(state.memory) : null, lastStand: state.ls ? lsReport(state.ls, lsOpt) : null, quiet: qOpt.enabled !== false ? quietReport(state.quiet, state.swarm?.liveWidths) : null, jarvis: jOpt.enabled !== false ? jarvisReport(state.jarvis) : null, feeSplit: splitReport(), instinct: instinctReport(), genome: genomeOut(), seededFrom: state.genomeParent || null, budget: budgetSol == null ? null : { limitSol: budgetSol, usedSol: Number(state.budgetUsed) || 0 } })),
         armor: aOpt.enabled ? armorReport(state, state.truthCard || null) : undefined,
         ladder: bpOn() && state.bpMigrated ? ladderReport(state.ladder, state.ladderNow?.plan, state.ladderNow?.t) : undefined,
+        router: rtOpt.enabled ? state.routerNow || undefined : undefined,
         launch: state.launchPhase ? launchReport(state.launchPhase, laOpt) : undefined,
         jit: state.jit || undefined,
         regime: regimeReport(state.regime) || undefined, economics: ecOpt.enabled ? econReport(state.econ) || undefined : undefined, tape: TAPE.length ? TAPE.slice() : undefined });
-      // the server takes reports up to 60 KB: the tape is the first thing to go if a report runs long
+      // the server takes reports up to 60 KB: the tape is the first thing to go if a report runs long, then the
+      // router's reasons and idle lines, then the genome's traits and results
       let text = JSON.stringify(body);
       if (text.length > 55_000 && body.tape) { delete body.tape; text = JSON.stringify(body); }
+      if (text.length > 55_000 && body.router && (body.router.reasons || body.router.idle)) {
+        const { reasons, idle, ...rest } = body.router; body.router = rest; text = JSON.stringify(body);
+      }
+      if (text.length > 55_000 && body.genome && (body.genome.traits || body.genome.results)) {
+        const { traits, results, ...rest } = body.genome; body.genome = rest; text = JSON.stringify(body);
+      }
       const { sig, hostedBy } = signReport(text);
       await api("/api/swarm", { report: text, sig, hostedBy }); lastReport = Date.now();
     } catch (e) { if (Date.now() - lastReport > 30 * 60_000) say(`(couldn't publish the swarm report: ${e.message})`); }
@@ -426,7 +494,7 @@ async function main() {
             }) }; saveState(state);
           }
           if (swarmOn) {
-            if (!state.swarm) { state = { ...state, swarm: initialGenome(), swarmPending: true }; saveState(state); say("The Swarm is born: Scalper 40%, Flank 35%, Backstop 25% of the liquidity."); }
+            if (!state.swarm) await birth();
             legs = legsOf(state.swarm);
             if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop");
             const w = state.swarm.weights;
@@ -479,7 +547,8 @@ async function main() {
             const info = await (await fetch(`https://dlmm.datapi.meteora.ag/pools/${cfg.pool}`)).json();
             if (!info?.address) throw new Error("Meteora didn't return this pool");
             const cj = await fetch(`https://dlmm.datapi.meteora.ag/pools/${cfg.pool}/ohlcv?timeframe=1h&start_time=${t1 - 50 * 3600}&end_time=${t1}`).then((r) => r.json()).catch(() => null);
-            const ec = poolEconomics(econInputs({ info, candles: cj?.data, summary: s, price: pos.price }));
+            const ein = econInputs({ info, candles: cj?.data, summary: s, price: pos.price }), ec = poolEconomics(ein);
+            state = { ...state, econTraits: econTraits(ein) || state.econTraits }; // Species: the pool traits genomes are matched on
             const prevEc = econActive(state.econ, ecOpt);
             const d = econDecision(prevEc, ec, { locked: autoLocked });
             state = { ...state, econ: { ...d, at: Date.now(), failedAt: null, why: null, reasons: ec.reasons } }; saveState(state);
@@ -490,6 +559,7 @@ async function main() {
           }
         }
         const ecNow = econActive(state.econ, ecOpt);
+        await refreshLibrary(); // Species: genomes from similar coins for Jarvis's newborns (every 6h)
         if (swarmOn && state.swarm) {
           let bpPos = null;
           if (bpOn() && state.bpMigrated && bpPoolAddr()) bpPos = await api(`/api/positions?pool=${bpPoolAddr()}&owner=${me}`).catch(() => null);
@@ -522,16 +592,36 @@ async function main() {
               } catch (e) { say(`  Backstop re-centre stopped: ${e.message}. Will try again next round.`); }
             }
           }
-          // Fee Ladder: keep the share in the 2% pool matched to volatility
-          if (bpPos && Array.isArray(bpPos.positions) && !sleeping && !state.restore && ldOpt.enabled) {
+          // Multi-pool Router (keeper-src/router.mjs, only with router.enabled): every everyMinutes, read the 24h volume of
+          // this coin's pools (read-only). Main <-> 2% pool moves go through the Fee Ladder's path just below; other pools are report-only.
+          if (rtOpt.enabled) {
+            const bpA = bpPos ? bpPoolAddr() : null;
+            // read again on schedule, or straight away once a new Backstop pool shows up
+            const fresh = Date.now() - (state.router?.readAt || 0) >= rtOpt.everyMinutes * 60_000 || (bpA && !(state.router?.vols || []).some((v) => v.pool === bpA));
+            if (fresh) {
+              const vols = await readRouterVolumes({ main: cfg.pool, backstop: bpA, coin: cfg.coin || COIN, o: rtOpt }).catch(() => null);
+              state = { ...state, router: { readAt: Date.now(), vols: Array.isArray(vols) ? vols : [] } };
+            }
+            const bs = bpPos?.summary, px = pos.price;
+            const mV = s.amountY + s.feeY + (s.amountX + s.feeX) * px, bV = bs ? bs.amountY + bs.feeY + (bs.amountX + bs.feeX) * px : 0;
+            const rp = routerPools(state.router?.vols, cfg.pool, bpA, mV, bV), rt = routerTargets(rp, rtOpt);
+            state = { ...state, routerNow: routerReport(rp, rt, rtOpt, { at: Date.now(), readAt: state.router?.readAt }) }; saveState(state);
+            if (fresh) {
+              say(rt.ok ? `Multi-pool Router: ${state.routerNow.pools.filter((r) => r.targetPct != null).map((r) => `${r.role === "main" ? "main pool" : r.role === "backstop" ? "2% pool" : `pool ${r.pool.slice(0, 4)}…`} has ${r.volSharePct}% of the volume (Morph ${r.ourSharePct}%, target ${r.targetPct}%)`).join("; ")}.` : `Multi-pool Router: ${rt.reasons[0]}`);
+              for (const line of routerIdle(rp, rt)) say(`Multi-pool Router: ${line}`);
+            }
+          }
+          // Fee Ladder: keep the share in the 2% pool matched to volatility (or, with the router on, to where the volume trades)
+          if (bpPos && Array.isArray(bpPos.positions) && !sleeping && !state.restore && (ldOpt.enabled || rtOpt.enabled)) {
             const b = bpPos.summary || { amountX: 0, amountY: 0, feeX: 0, feeY: 0 }, px = pos.price;
             const mainV = s.amountY + s.feeY + (s.amountX + s.feeX) * px, bpV = b.amountY + b.feeY + (b.amountX + b.feeX) * px;
-            const t = ladderTarget(state.swarm.weights.backstop, state.lastVolFactor, ldOpt);
-            const plan = ladderPlan(mainV, bpV, t, ldOpt, state.ladder?.lastAt);
+            const rl = rtOpt.enabled ? routerLadder(state.router?.vols, cfg.pool, bpPoolAddr(), mainV, bpV, rtOpt, state.ladder?.lastAt, Date.now(), ldOpt) : null;
+            const t = rl ? rl.t : ladderTarget(state.swarm.weights.backstop, state.lastVolFactor, ldOpt);
+            const plan = rl ? rl.plan : ladderPlan(mainV, bpV, t, ldOpt, state.ladder?.lastAt);
             state = { ...state, ladderNow: { t, plan }, ladder: initLadder(state.ladder) };
             if (plan.dir === "up") ladderUp = { ...plan, rung: t.rung };
             else if (plan.dir === "down" && !recentred && done.filter((x) => Date.now() - x < 86_400_000).length < cap) {
-              say(`Fee Ladder: market is ${t.rung}. ${Math.round(plan.share * 100)}% of the liquidity is in the 2% pool, target ${Math.round(t.target * 100)}%. Moving ${Math.round(plan.hold * 100)}% of it back to the main pool...`);
+              say(plan.line || `Fee Ladder: market is ${t.rung}. ${Math.round(plan.share * 100)}% of the liquidity is in the 2% pool, target ${Math.round(t.target * 100)}%. Moving ${Math.round(plan.hold * 100)}% of it back to the main pool...`);
               const b0 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
               try {
                 const r3 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: pos.activeBinId, noScale: true, holdBack: plan.hold });
@@ -540,14 +630,14 @@ async function main() {
                 const sol = b0 && b1 ? Math.max(0, Math.min(b1.sol - b0.sol, b1.sol - 0.1)) : 0;
                 const coin = b0 && b1 ? Math.max(0, (Number(b1.token) || 0) - (Number(b0.token) || 0)) : 0;
                 state = { ...state, bpCenter: pos.activeBinId, restore: { sol, coin, why: "ladder" }, ladder: recordLadder(state.ladder, "down", plan.share, t.target, t.rung) }; saveState(state);
-                alert("ladder", `Fee Ladder: moved ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin from the 2% pool toward the main pool (market ${t.rung}). It goes into the main shape on the next re-morph.`);
+                alert("ladder", `Fee Ladder: moved ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin from the 2% pool toward the main pool (${t.rung === "router" ? "Multi-pool Router, by volume" : `market ${t.rung}`}). It goes into the main shape on the next re-morph.`);
               } catch (e) {
                 // anything that came out is in the wallet: hand it to the main pool's restore path
                 const b1 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
                 const sol = b0 && b1 ? Math.max(0, b1.sol - b0.sol) : 0, coin = b0 && b1 ? Math.max(0, (Number(b1.token) || 0) - (Number(b0.token) || 0)) : 0;
                 if (sol > 0.01 || coin >= 10_000) state = { ...state, restore: { sol, coin } };
                 state = { ...state, ladder: { ...state.ladder, lastAt: Date.now() } }; saveState(state);
-                say(`  Fee Ladder move stopped: ${e.message}. Will look again in ${ldOpt.everyMin} min.`);
+                say(`  Fee Ladder move stopped: ${e.message}. Will look again in ${rl ? rtOpt.everyMinutes : ldOpt.everyMin} min.`);
               }
             }
           }
@@ -588,7 +678,7 @@ async function main() {
             // Jarvis reviews the generation: agents that keep failing die and are reborn, a failing lineage is rolled back
             if (jOpt.enabled !== false) {
               const bw0 = state.swarm.widths.backstop;
-              const jr = jarvisReview(state.swarm, state.jarvis, jOpt);
+              const jr = jarvisReview(state.swarm, state.jarvis, { ...jOpt, inherit: inheritHook() });
               state = { ...state, jarvis: jr.j };
               for (const a of jr.acts) alert("jarvis", describeJarvis(a));
               if (jr.acts.length) {
@@ -809,7 +899,7 @@ async function main() {
           else if (sweep && !drifted && !addCoin) say(`Moving ${addSol.toFixed(4)} idle SOL from the wallet into the pool (keeping ${cfg.walletSolReserve} SOL for gas)...`);
           else if (drifted || topUp || addCoin > 0) say(drifted ? `Price drifted ${s.drift} bins. Re-morphing...` : addCoin > 0 ? `Market maker top-up: adding ${addCoin.toLocaleString()} coin above price to match the SOL side...` : `${waiting.toFixed(4)} SOL of creator fees waiting. Adding them to the pool...`);
           const before = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
-          if (ladderUp && !drifted && !swarmDue && !topUp && !addCoin && !sweep) say(`Fee Ladder: market is ${ladderUp.rung}. ${Math.round(ladderUp.share * 100)}% of the liquidity is in the 2% pool, target ${Math.round(ladderUp.target * 100)}%. Moving ${Math.round(ladderUp.hold * 100)}% of the main pool there...`);
+          if (ladderUp && !drifted && !swarmDue && !topUp && !addCoin && !sweep) say(ladderUp.line || `Fee Ladder: market is ${ladderUp.rung}. ${Math.round(ladderUp.share * 100)}% of the liquidity is in the 2% pool, target ${Math.round(ladderUp.target * 100)}%. Moving ${Math.round(ladderUp.hold * 100)}% of the main pool there...`);
           if (migrate) say(`Moving the Backstop (${Math.round(state.swarm.weights.backstop * 100)}% of the shape) to its own pool: re-morphing the main pool without it...`);
           // Site engine: a re-morph that price forces is the moment to look again, at most every refreshHours
           if (eOpt.on && (drifted || outOfRange || !engineLive) && !restoring && Date.now() - Math.max(state.engine?.at || 0, state.engine?.failedAt || 0) > (engineLive ? eOpt.refreshHours * 3_600_000 : 30 * 60_000)) {
@@ -952,7 +1042,7 @@ async function main() {
               try {
                 await bpDeploy(r.activeBinId, sol, coin, "ladder");
                 state = { ...state, ladder: recordLadder(initLadder(state.ladder), "up", ladderUp.share, ladderUp.target, ladderUp.rung) }; saveState(state);
-                alert("ladder", `Fee Ladder: moved ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin into the 2% pool (market ${ladderUp.rung}).`);
+                alert("ladder", `Fee Ladder: moved ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin into the 2% pool (${ladderUp.rung === "router" ? "Multi-pool Router, by volume" : `market ${ladderUp.rung}`}).`);
               } catch (e) {
                 state = { ...state, restore: { sol, coin }, ladder: { ...initLadder(state.ladder), lastAt: Date.now() } }; saveState(state);
                 say(`  Fee Ladder: couldn't open the 2% pool positions (${e.message}). Putting it back in the main pool next round.`);
@@ -974,7 +1064,11 @@ async function main() {
         }
       }
     } catch (e) { say(`Problem: ${e.message}. Trying again next round.`); }
-    await sleep((state.sleepShape ? Math.max(every, Number(qOpt.sleepCheckEverySeconds) || 180) : every) * 1000);
+    const waitMs = (state.sleepShape ? Math.max(every, Number(qOpt.sleepCheckEverySeconds) || 180) : every) * 1000;
+    // between rounds nothing is in flight: say so (with when the wait ends), so a host (Morph Guardian) that needs to
+    // restart this keeper does it here and never in the middle of a re-morph
+    try { const t0 = Date.now(); writeFileSync(IDLE, JSON.stringify({ at: t0, until: t0 + waitMs, pid: process.pid })); } catch {}
+    await sleep(waitMs);
   }
 }
 
