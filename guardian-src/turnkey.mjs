@@ -5,9 +5,10 @@
 // The same key is Guardian's (non-root) user inside every keeper wallet's sub-organization.
 import { readFileSync, writeFileSync, existsSync, chmodSync } from "node:fs";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { p256 } from "@noble/curves/p256";
 import bs58 from "bs58";
+import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { client, run, hex, loadTurnkeyKey, signTx } from "./tk-sign.mjs";
 import { keeperPolicy, P } from "./policy.mjs";
 import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
@@ -68,10 +69,25 @@ async function lockDown({ c, key, subOrgId, keeper, owner, ownerHex, pool, mintX
   const out = { subOrgId, keeper, ownerUserId, daUserId, policyId: pol.result?.createPolicyResult?.policyId || null };
   // Read everything back from Turnkey and refuse to use the wallet unless it is exactly what was asked for.
   await verifyKeeperWallet({ key, ...out, owner, pool, mintX, mintY });
+  // and a behaviour check whatever Turnkey does to the policy text: a 1-lamport theft must be refused
+  await canary({ key, subOrgId, keeper });
   return out;
 }
 
+/** Ask Turnkey to sign a tiny transfer to a random wallet; throws unless it is refused. Nothing is ever sent. */
+export async function canary({ key, subOrgId, keeper }) {
+  const t = new Transaction().add(SystemProgram.transfer({ fromPubkey: new PublicKey(keeper), toPubkey: Keypair.generate().publicKey, lamports: 1 }));
+  t.recentBlockhash = "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi"; t.feePayer = new PublicKey(keeper);
+  let signed = false;
+  try { await signTx({ key, subOrgId, keeper, tx: t.serialize({ requireAllSignatures: false, verifySignatures: false }) }); signed = true; } catch {}
+  if (signed) throw new Error("keeper wallet check failed: Turnkey signed a transfer to a stranger");
+  return true;
+}
+
 const low = (x) => String(x || "").toLowerCase();
+// the program interface compared by content (keys sorted), not by how Turnkey happens to format the JSON
+const canon = (v) => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v;
+export const idlHash = (s) => { try { return createHash("sha256").update(JSON.stringify(canon(JSON.parse(s)))).digest("hex"); } catch { return "bad"; } };
 const keysOf = (u) => (u.apiKeys || []).map((k) => low(k.credential?.publicKey));
 
 /** Find the owner's and Guardian's user ids in a sub-organization by their API keys. */
@@ -99,6 +115,7 @@ export function checkKeeperWallet(got, want) {
   else {
     const p = pols[0];
     const sq = (x) => String(x || "").replace(/\s+/g, "");
+    if (want.policyId && p.policyId && p.policyId !== want.policyId) bad.push("keeper policy was replaced");
     if (p.effect !== want.policy.effect || sq(p.condition) !== sq(want.policy.condition) || sq(p.consensus) !== sq(want.policy.consensus)) bad.push("keeper policy was changed");
   }
   const wallets = got.wallets || [];
@@ -106,7 +123,7 @@ export function checkKeeperWallet(got, want) {
   const accts = got.accounts || [];
   if (accts.length !== 1 || accts[0].address !== want.keeper || accts[0].addressFormat !== "ADDRESS_FORMAT_SOLANA") bad.push("keeper wallet address doesn't match");
   const ifs = got.interfaces || [];
-  if (ifs.length !== 1 || ifs[0].smartContractAddress !== want.dlmm || ifs[0].smartContractInterface !== want.idl) bad.push("Meteora program interface doesn't match");
+  if (ifs.length !== 1 || ifs[0].smartContractAddress !== want.dlmm || idlHash(ifs[0].smartContractInterface) !== idlHash(want.idl)) bad.push("Meteora program interface doesn't match");
   if ((got.privateKeys || []).length) bad.push("sub-organization has loose private keys");
   return bad;
 }
@@ -124,12 +141,12 @@ async function fetchKeeperWallet(c, subOrgId) {
 }
 
 /** Read a keeper wallet back from Turnkey and throw if anything about it is off. */
-export async function verifyKeeperWallet({ key, subOrgId, keeper, ownerUserId, daUserId, owner, pool, mintX, mintY }) {
+export async function verifyKeeperWallet({ key, subOrgId, keeper, ownerUserId, daUserId, policyId, owner, pool, mintX, mintY }) {
   const c = client(key);
   const IDL = (dlmmPkg.default ?? dlmmPkg).IDL ?? dlmmPkg.IDL;
   const got = await fetchKeeperWallet(c, subOrgId);
   const bad = checkKeeperWallet(got, {
-    ownerUserId, daUserId, keeper, ownerHex: hex(bs58.decode(owner)), guardianHex: key.publicKey,
+    ownerUserId, daUserId, policyId, keeper, ownerHex: hex(bs58.decode(owner)), guardianHex: key.publicKey,
     policy: keeperPolicy({ keeper, owner, pool, mintX, mintY }, daUserId), dlmm: P.DLMM, idl: JSON.stringify(IDL),
   });
   if (bad.length) throw new Error("keeper wallet check failed: " + bad.join("; "));

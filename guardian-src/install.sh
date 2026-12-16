@@ -102,7 +102,11 @@ echo "Turnkey API public key for hosted keepers (safe to share):"
 echo
 echo "    $TKPUB"
 echo
-echo "In app.turnkey.com: open your organization, add an API key to your user, choose 'paste a public key', and paste the line above."
+echo "In app.turnkey.com (keep Guardian OUT of the root quorum, so a hacked server can only make new keeper wallets):"
+echo "  1. Users > Add user: name it 'Morph Guardian', give it NO root access, add an API key with 'paste a public key' and paste the line above."
+echo "  2. Policies > Create policy: effect Allow; consensus  approvers.any(user, user.id == '<Morph Guardian user id>')"
+echo "     condition  activity.type == 'ACTIVITY_TYPE_CREATE_SUB_ORGANIZATION_V7'"
+echo "  3. Copy the Organization ID and run:  node $DIR/morph-guardian.mjs turnkey-org <id>   then   node $DIR/morph-guardian.mjs turnkey-selftest"
 echo "Next: send the guardian key to Morph, and send this address about 0.05 SOL so it can pay for pulls."
 echo "Watch it:   journalctl -u morph-guardian -f"
 echo "Update it:  run this installer again"

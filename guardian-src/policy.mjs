@@ -87,6 +87,8 @@ export function condition(a) {
     // compute budget: only the listed limits and priority fees, at most one of each
     `${ix}.filter(i, i.${prog} == ${q(P.BUDGET)}).all(i, i.${data} in [${CB_DATA.map((h) => `'${h}'`).join(", ")}])`,
     `${ix}.filter(i, i.${prog} == ${q(P.BUDGET)}).count() <= 2`,
+    // and never a transaction that is only a priority fee
+    `${ix}.filter(i, i.${prog} != ${q(P.BUDGET)}).count() > 0`,
     // Meteora: only these instructions
     `${dl}.all(i, ${nm("i")} in ${names(DLMM_OK)})`,
     // ...in the owner's pool

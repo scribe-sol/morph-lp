@@ -32,8 +32,12 @@ export function startHosted({ dir, cfg, me, conn, say }) {
   const saveRec = (r) => writeFileSync(recFile(r.owner, r.pool), JSON.stringify(r, null, 2), { mode: 0o600 });
   const kids = new Map(); // keeper -> { proc, stop }
 
+  // notes are public on the site: keep them short and free of links or long ids from error messages
+  const clean = (s) => String(s || "").replace(/https?:\/\/\S+/g, "[link]").replace(/[0-9a-f-]{32,}/gi, "[id]").slice(0, 160);
+  let lastAt = 0;
   async function report(update) {
-    const up = { ...update, at: Date.now() };
+    lastAt = Math.max(Date.now(), lastAt + 1); // strictly increasing, the site refuses older updates
+    const up = { ...update, note: clean(update.note), at: lastAt };
     const gsig = bs58.encode(ed25519.sign(new TextEncoder().encode(guardianMessage(up)), me.secretKey.slice(0, 32)));
     const r = await fetch(`${cfg.site}/api/hosted`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ update: up, gsig }) });
     if (!r.ok) say(`hosted: couldn't post the update for ${up.owner.slice(0, 4)}… (${(await r.json().catch(() => ({}))).error || r.status})`);
@@ -144,7 +148,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       const m = await (await fetch(`${cfg.site}/api/manage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: rec.pool, owner: rec.keeper, action: "close" }) })).json();
       if (!Array.isArray(m.txs)) throw new Error(m.error || "couldn't build the withdrawal");
       for (const t of m.txs) { const sig = await sendSigned(rec, Transaction.from(Buffer.from(t, "base64"))); say(`hosted: withdraw ${sig}`); }
-      // checked on-chain, not assumed: every position must be gone before the tokens and SOL go home
+      // checked again (the site reads the chain), not assumed: every position must be gone before the tokens and SOL go home
       if ((await positionsOf(rec)).length) throw new Error("some liquidity is still in the pool");
     }
     const coin = new PublicKey(rec.coin), wsol = getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), keeper, true);
@@ -168,11 +172,17 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     let list = [];
     try { list = (await (await fetch(`${cfg.site}/api/hosted?guardian=1`)).json()).keepers || []; }
     catch (e) { say(`hosted: couldn't read the list: ${e.message}`); return; }
+    const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
     for (const k of list) {
+      // owner and pool name files on this server: only real-looking addresses get that far
+      if (!B58.test(String(k?.owner || "")) || !B58.test(String(k?.pool || ""))) continue;
       try {
         let rec = loadRec(k.owner, k.pool);
         if (!rec) { if (k.status === "creating") await create(k); continue; }
-        if (rec.broken) continue; // left for a person to look at
+        if (rec.broken) { // left for a person to look at
+          if (k.status === "creating") await report({ owner: k.owner, pool: k.pool, status: "failed", note: "This keeper wallet needs a manual check by Morph before it can run. No funds were sent to it." });
+          continue;
+        }
         const wAt = signedBy(k, "withdraw"), rAt = signedBy(k, "resume");
         if (wAt && wAt > (rec.handled || 0) && !(rec.wFailAt === wAt && rec.wTries >= 3)) {
           // stop the keeper first and keep it stopped; the request counts as handled only once everything is home
