@@ -9,7 +9,7 @@ import bs58 from "bs58";
 import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, createCloseAccountInstruction, getMint } from "@solana/spl-token";
 import { coinRefusal, TOKEN } from "../netlify/lib/token22.mjs";
-import { hostedMessage, guardianMessage, SIGN_WINDOW_MS } from "../netlify/lib/hosted.mjs";
+import { hostedMessage, guardianMessage, cleanHostedOptions, hostedGenome, SIGN_WINDOW_MS } from "../netlify/lib/hosted.mjs";
 import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile } from "./turnkey.mjs";
 import { payOutSharedFees } from "./sharedfees.mjs";
 import { SOL_MINT, P } from "./policy.mjs";
@@ -65,8 +65,19 @@ export function startHosted({ dir, cfg, me, conn, say }) {
   // the owner's request, checked here (not trusting the site): signed by their wallet, recent, for this pool
   const signedBy = (k, action) => {
     const s = k.signed;
-    return s && s.action === action && s.owner === k.owner && s.pool === k.pool && Math.abs(Date.now() - Number(s.at)) < SIGN_WINDOW_MS * 3
-      && verify(hostedMessage(action, { owner: s.owner, pool: s.pool, at: s.at }), s.sig, s.owner) ? Number(s.at) : 0;
+    if (!s || s.action !== action || s.owner !== k.owner || s.pool !== k.pool || !(Math.abs(Date.now() - Number(s.at)) < SIGN_WINDOW_MS * 3)) return 0;
+    // the options (genome, router) are part of what the owner signed; junk options make the whole request not count
+    const { options, error } = action === "withdraw" ? { options: {}, error: null } : cleanHostedOptions(s);
+    if (error) return 0;
+    return verify(hostedMessage(action, { owner: s.owner, pool: s.pool, at: s.at, ...options }), s.sig, s.owner) ? Number(s.at) : 0;
+  };
+  // the keeper settings a signed start request chose (only what was signed; nothing from the site's own record)
+  const signedOptions = (k) => {
+    const { options } = cleanHostedOptions(k.signed || {});
+    const out = {};
+    if (options.genome != null) { const g = hostedGenome(options.genome); if (g) out.genome = g; }
+    if (typeof options.router === "boolean") out.router = options.router;
+    return out;
   };
 
   async function readPoolMints(pool) {
@@ -97,7 +108,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "create", owner: k.owner, pool: k.pool, at: Date.now() }) + "\n", { mode: 0o600 });
       const w = await createKeeperWallet({ key: tk, orgId: cfg.turnkeyOrgId, owner: k.owner, pool: k.pool, mintX, mintY, coinProgram,
         onSubOrg: (subOrgId, keeper) => appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "sub-org", owner: k.owner, pool: k.pool, subOrgId, keeper, at: Date.now() }) + "\n") });
-      saveRec({ owner: k.owner, pool: k.pool, mintX, mintY, coin, coinProgram, decimals, ...w, createdAt: Date.now(), stopped: false, handled: at });
+      saveRec({ owner: k.owner, pool: k.pool, mintX, mintY, coin, coinProgram, decimals, ...w, createdAt: Date.now(), stopped: false, handled: at, settings: signedOptions(k) });
       await report({ owner: k.owner, pool: k.pool, status: "ready", keeper: w.keeper, subOrgId: w.subOrgId, note: "Send SOL to your keeper wallet to start." });
     } catch (e) {
       // a half-made wallet is kept on record (never remade or reused automatically) so it can be checked by hand
@@ -120,14 +131,32 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       economics: { enabled: true }, economicsEveryHours: 6,
       // new SOL sent to the keeper wallet goes into the pool on the next re-morph (keeps a little for fees)
       walletSolReserve: 0.05, sweepMinSol: 0.02,
+      // Species (phase 4): newborn agents may take their width from a similar coin's genome (on by default); the owner's
+      // chosen genome seeds the Swarm; the Multi-pool Router moves liquidity between pools, so it is off unless they asked
+      inherit: { enabled: true },
+      ...(rec.settings?.genome ? { genome: rec.settings.genome } : {}),
+      router: { enabled: rec.settings?.router === true },
     };
+  }
+
+  const writeSettings = (rec) => { const kdir = join(HDIR, rec.keeper); mkdirSync(kdir, { recursive: true, mode: 0o700 }); writeFileSync(join(kdir, "settings.json"), JSON.stringify(settingsFor(rec), null, 2), { mode: 0o600 }); };
+  // The keeper writes idle.json ({ at, until, pid }) when it starts waiting between rounds (keeper-src/entry.mjs main
+  // loop). It's idle only if that marker is from the process running now and the wait has at least 10 s left, so a
+  // restart never lands in the middle of a re-morph. No marker (an older keeper build): never counts as idle.
+  function keeperIdle(keeper) {
+    const ent = kids.get(keeper);
+    if (!ent?.proc?.pid) return false;
+    try {
+      const m = JSON.parse(readFileSync(join(HDIR, keeper, "idle.json"), "utf8")), now = Date.now();
+      return m?.pid === ent.proc.pid && Number(m.at) <= now && now < Number(m.until) - 10_000;
+    } catch { return false; }
   }
 
   function startKid(rec) {
     if (kids.has(rec.keeper)) return;
     const kdir = join(HDIR, rec.keeper); mkdirSync(kdir, { recursive: true, mode: 0o700 });
     copyFileSync(join(dir, "keeper", "morph-keeper.mjs"), join(kdir, "morph-keeper.mjs"));
-    writeFileSync(join(kdir, "settings.json"), JSON.stringify(settingsFor(rec), null, 2), { mode: 0o600 });
+    writeSettings(rec);
     const ent = { proc: null, stop: false };
     kids.set(rec.keeper, ent);
     const go = () => {
@@ -240,11 +269,37 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           }
           continue;
         }
-        if (rAt && rAt > (rec.handled || 0)) { rec = { ...rec, stopped: false, handled: rAt }; saveRec(rec); }
+        let resumeNote = null, noted = false;
+        if (rAt && rAt > (rec.handled || 0)) {
+          // options signed with the resume replace the old ones (kept for the next start). A running keeper is never
+          // restarted for a genome: it only seeds a fresh Swarm, and a running Swarm keeps its own shape. It is
+          // restarted only when the router setting really changed, and then only between rounds (keeperIdle).
+          const opts = signedOptions(k), running = kids.has(rec.keeper);
+          const routerChanged = typeof opts.router === "boolean" && opts.router !== (rec.settings?.router === true);
+          const settings = Object.keys(opts).length ? { ...(rec.settings || {}), ...opts } : rec.settings;
+          rec = { ...rec, stopped: false, handled: rAt, settings, restartFor: running && routerChanged ? rAt : 0 }; saveRec(rec);
+          // the settings file is brought up to date now, so any later start of this keeper uses what the owner chose
+          if (running) writeSettings(rec);
+          resumeNote = [
+            routerChanged ? `Multi-pool Router ${opts.router ? "on" : "off"}${running ? ": the keeper restarts between rounds to apply it." : "."}` : null,
+            // notes are cut at 160 characters: the shorter genome line when the router line is there too
+            opts.genome ? (routerChanged ? "Genome saved for the next fresh Swarm; a running Swarm keeps its own shape." : "Genome saved: it seeds the Swarm the next time this keeper starts fresh; a running Swarm keeps evolving its own shape.") : null,
+          ].filter(Boolean).join(" ") || null;
+          if (running) { await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: resumeNote || "Running." }); noted = true; }
+        }
+        // a router change waiting to be applied: restart only while the keeper waits between rounds, never mid re-morph
+        if (rec.restartFor && !rec.stopped) {
+          if (!kids.has(rec.keeper)) { rec = { ...rec, restartFor: 0 }; saveRec(rec); }
+          else if (keeperIdle(rec.keeper)) {
+            say(`hosted: keeper ${rec.keeper.slice(0, 4)}… restarting between rounds for a new router setting`);
+            await stopKid(rec.keeper);
+            rec = { ...rec, restartFor: 0 }; saveRec(rec);
+          }
+        }
         if (!rec.stopped && kids.has(rec.keeper) && rec.coin) payFees(rec); // pump.fun shared creator fees -> keeper wallet
         if (!rec.stopped && !kids.has(rec.keeper) && k.status !== "withdrawing") {
           startKid(rec);
-          if (k.status !== "running") await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: "Running." });
+          if (!noted && (k.status !== "running" || resumeNote)) await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: resumeNote || "Running." });
         }
       } catch (e) { say(`hosted: ${k.owner?.slice(0, 4)}…: ${e.message}`); }
     }
