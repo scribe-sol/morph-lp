@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync, existsSync, appendFileSync } from "node:fs
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
-import { checkTx, txCostSol } from "./txguard.mjs";
+import { checkTx, txCostSol, priorityLamports } from "./txguard.mjs";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
 import { initialGenome, legsOf, creditFees, evolve, report, restGeneration, markout } from "./swarm.mjs";
@@ -23,7 +23,10 @@ import { econOpts, econInputs, econDecision, econActive, econWidthLegs, econRepo
 import { poolEconomics } from "../netlify/lib/economics.mjs";
 import { genomeFromSwarm, quietFromGenome } from "../netlify/lib/genome.mjs";
 import { inheritOpts, econTraits, loadSeedRetry, bornLine, fetchLibrary, pickInherited } from "./inherit.mjs";
-import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truth50, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport } from "./armor.mjs";
+import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truth50, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport, truthBasis, holdBasisFor } from "./armor.mjs";
+import { policyOpts, policyStep, policyRemorphed, policyReport, describePolicy } from "./policy.mjs";
+import { remorphOpts, initRemorph, remorphGate, gateWithRescue, remorphWiden, recordRemorph, recordFailed, recordBlocked, tickOut, batchCost, shapeGeometry, anchorFrom, remorphReport, describeRemorph } from "./remorph.mjs";
+import { legsForHeld } from "../netlify/lib/mix.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const cfg = JSON.parse(readFileSync(join(DIR, "settings.json"), "utf8"));
@@ -93,9 +96,12 @@ function legsFrom(pos) {
 
 // network fees paid since the Truth Card last took them in (5,000 lamports a signature + priority fee)
 let FEES_PAID = 0;
+// transactions the network accepted (never reset): a batch that sent nothing (refused by checkTx, or its first send
+// rejected) can tell from this, whatever FEES_PAID did meanwhile
+let SENT = 0;
 async function sendSigned(b64) {
   const r = await api("/api/send", { txs: [b64] });
-  if (r.results?.[0]?.ok) FEES_PAID += txCostSol(b64);
+  if (r.results?.[0]?.ok) { FEES_PAID += txCostSol(b64); SENT++; }
   const x = r.results?.[0];
   if (!x?.ok) throw new Error(x?.err ? String(typeof x.err === "string" ? x.err : JSON.stringify(x.err)) : "send failed");
   if (x.pending) {
@@ -164,6 +170,19 @@ async function main() {
   const ldOpt = ladderOpts(cfg), laOpt = launchOpts(cfg), rgOpt = regimeOpts(cfg);
   const ecOpt = econOpts(cfg);
   const rtOpt = routerOpts(cfg); // Multi-pool Router: off unless router.enabled is true
+  // Deposit mix (settings "mix": "sol" | "token" | "both"; missing on older keepers = behave exactly as before)
+  const MIX = ["sol", "token", "both"].includes(cfg.mix) ? cfg.mix : null;
+  // Evolution 2 (keeper-src/policy.mjs): only for keepers with a mix or a policy block in settings
+  const pOpt = policyOpts(cfg);
+  // Re-morph cost control (keeper-src/remorph.mjs): applies to every keeper
+  const rmOpt = remorphOpts(cfg);
+  // what /api/rebalance gets on top: only the mix, never a coin target, selling or a swap size: the keeper can't sign a
+  // swap (txguard + Turnkey policy), so a batch with one built in would stall every re-morph.
+  const mixArgs = () => (MIX ? { mix: MIX } : {});
+  // what a built batch costs before it's signed: signatures, priority fees, and rent for new bin arrays (never refunded)
+  const INIT_BIN_ARRAY = "235613b94ed44bd3", DLMM_ID = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+  const costOf = (txs) => batchCost(txs.map((tx) => ({ sigs: tx.signatures?.length || 1, priorityLamports: priorityLamports(tx.instructions),
+    binArrays: tx.instructions.filter((ix) => ix.programId.toBase58() === DLMM_ID && Buffer.from(ix.data).subarray(0, 8).toString("hex") === INIT_BIN_ARRAY).length })));
   // Armor alerts: a line in the log, an entry in the public feed on /live, and a Telegram message if one is set up
   const alert = (kind, text) => {
     say(text);
@@ -181,9 +200,16 @@ async function main() {
   // Species: inherited newborns match coins on the traits pool economics reads, so they need it on
   const inOpt = inheritOpts(cfg);
   say(`Inherited newborns: ${!inOpt.enabled ? "off in settings" : !ecOpt.enabled ? "off while pool economics is off (coins are matched on what it reads)" : "on. When Jarvis retires an agent, the newborn starts from a shape that worked on a similar coin"}.`);
+  say(describeRemorph(rmOpt));
+  say(describePolicy(pOpt));
+  say(MIX ? `Deposit mix: ${MIX === "sol" ? "SOL only" : MIX === "token" ? "tokens only" : "SOL + tokens"}. The keeper never swaps; whatever the wallet holds goes back into the pool (a side with no legs gets mirrored legs). Market-maker coin top-ups ${cfg.marketMaker?.enabled === true ? "on" : "off (turn on with marketMaker.enabled: true)"}. Truth Card scored against holding ${holdBasisFor(MIX) === "mix" ? "the mix you put in" : holdBasisFor(MIX) === "sol" ? "SOL" : "the token"}.`
+    : "Deposit mix: not set in settings (older keeper), so it runs as before.");
+  const swapKeys = ["coinTarget", "allowSell", "maxSwapPct"].filter((k) => cfg[k] != null);
+  if (swapKeys.length) say(`Settings ${swapKeys.join(", ")} ignored: the keeper never swaps.`);
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
   let legs = null; const done = [];
   let state = loadState(); // { legs, sol, coin }: the shape and amounts Morph should have in the pool
+  state = { ...state, remorph: initRemorph(state.remorph, { lastAt: state.lastRemorphAt }) };
   // Species: the quiet / sleep thresholds of the genome this Swarm was born from (kept in state, so a restart keeps them)
   if (state.genomeSleep) Object.assign(qOpt, quietFromGenome({ sleep: state.genomeSleep }, qOpt));
   // Site engine (settings.shape.engine = "site"): the keeper runs the website's shape search itself and keeps
@@ -358,7 +384,10 @@ async function main() {
         router: rtOpt.enabled ? state.routerNow || undefined : undefined,
         launch: state.launchPhase ? launchReport(state.launchPhase, laOpt) : undefined,
         jit: state.jit || undefined,
-        regime: regimeReport(state.regime) || undefined, economics: ecOpt.enabled ? econReport(state.econ) || undefined : undefined, tape: TAPE.length ? TAPE.slice() : undefined });
+        regime: regimeReport(state.regime) || undefined, economics: ecOpt.enabled ? econReport(state.econ) || undefined : undefined,
+        policy: policyReport(state.policy, pOpt) || undefined, mix: MIX || undefined,
+        remorph: remorphReport(state.remorph, Date.now(), rmOpt, { unclaimedSol: state.feesNowSol || 0 }),
+        tape: TAPE.length ? TAPE.slice() : undefined });
       // the server takes reports up to 60 KB: the tape is the first thing to go if a report runs long, then the
       // router's reasons and idle lines, then the genome's traits and results
       let text = JSON.stringify(body);
@@ -380,8 +409,13 @@ async function main() {
     const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
     const sol = Math.max(0, Math.min(state.sol, bal.sol - 0.08)), coin = Math.max(0, Math.min(state.coin || 0, bal.token));
     if (sol <= 0.001 && coin <= 0) { say(`Wallet has ${bal.sol.toFixed(4)} SOL; not enough to put the liquidity back. Waiting.`); return; }
-    const xs = state.legs.reduce((a, l) => a + (l.toOffset >= 0 ? l.xValueShare : 0), 0), ys = state.legs.reduce((a, l) => a + (l.fromOffset <= 0 ? l.yValueShare : 0), 0);
-    const legsAmt = state.legs.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset,
+    // a side the wallet holds but no leg takes (a one-sided shape that got bought through) gets mirrored legs
+    // (netlify/lib/mix.mjs; this keeper's pools are coin = X above price, SOL = Y below), so nothing is left stranded.
+    // Only with a deposit mix in settings: older keepers put back exactly the legs they had, as before.
+    const lgs = MIX ? legsForHeld(state.legs, coin > 0, sol > 0.001) : state.legs;
+    if (lgs !== state.legs) say(`  ${coin > 0 && !state.legs.some((l) => l.xValueShare > 0) ? "Coin" : "SOL"} is held but the shape has no legs for it: mirroring the shape to the other side of price so it goes back in too.`);
+    const xs = lgs.reduce((a, l) => a + (l.toOffset >= 0 ? l.xValueShare : 0), 0), ys = lgs.reduce((a, l) => a + (l.fromOffset <= 0 ? l.yValueShare : 0), 0);
+    const legsAmt = lgs.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset,
       amountX: xs > 0 && l.toOffset >= 0 ? (coin * 0.995 * l.xValueShare) / xs : 0,
       amountY: ys > 0 && l.fromOffset <= 0 ? (sol * 0.995 * l.yValueShare) / ys : 0 }));
     say(`Putting the liquidity back: ${sol.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toFixed(2)} coin` : ""} in ${legsAmt.length} pieces...`);
@@ -428,6 +462,27 @@ async function main() {
     for (let i = 0; i < txs.length; i++) {
       const sig = await sendSigned(await signTx(txs[i]));
       say(`  ${kinds?.[i] || "tx"} done  https://solscan.io/tx/${sig}`);
+    }
+  };
+  // Re-morph cost control for the Backstop pool (re-centre, Fee Ladder): LP fees waiting there against the estimated cost of
+  // its batch (the main pool's measured re-morph cost, scaled by how many positions each pool has)
+  const bpGateFor = (bpPos, pos, reason) => {
+    const b = bpPos?.summary || {}, px = Number(pos.price) || 0;
+    const per = Number(state.remorphCostSol) > 0 ? state.remorphCostSol : 0.003;
+    const est = per * Math.max(1, bpPos?.positions?.length || 1) / Math.max(1, pos.positions?.length || 1);
+    return remorphGate(state.remorph, { reason, outOfRange: false, feesSinceLastSol: (Number(b.feeY) || 0) + (Number(b.feeX) || 0) * px, estCostSol: est, now: Date.now(), lastAt: state.remorph?.bpLastAt ?? null }, rmOpt);
+  };
+  // send a Backstop-pool batch and count it (cost, LP fees claimed) toward the daily re-morph limit, but only if
+  // something was actually sent: a batch checkTx refused (or whose first send was rejected) cost nothing and moved nothing
+  const bpSendCounted = async (r, reason) => {
+    const f0 = FEES_PAID, s0 = SENT, txs = r.txs.map((t) => Transaction.from(Buffer.from(t, "base64"))), rent = costOf(txs).rentSol;
+    const fees = (Number(r.before?.feeY) || 0) + (Number(r.before?.feeX) || 0) * (Number(r.price) || 0);
+    try { await signAndSend(r.txs, r.kinds); }
+    finally {
+      if (SENT > s0) {
+        const cost = Math.max(0, FEES_PAID - f0) + rent;
+        state = { ...state, remorph: recordRemorph(state.remorph, { costSol: cost, feesSol: fees, reason, pool: "backstop" }, rmOpt) }; saveState(state);
+      }
     }
   };
   // the Backstop's bands, widened like the main shape was on its last re-morph
@@ -581,11 +636,15 @@ async function main() {
           if (bpPos?.summary && Number.isInteger(pos.activeBinId)) {
             const off = Math.abs(pos.activeBinId - (state.bpCenter ?? pos.activeBinId));
             const bw = Math.max(1, state.swarm.widths.backstop);
-            if ((state.bpReshape || off > Math.max(4, Math.round(bw * 0.3))) && done.filter((t) => Date.now() - t < 86_400_000).length < cap) {
+            // Re-morph cost control: the Backstop pool's re-centre has to pay for itself too (its own clock, the shared daily limit)
+            const bpWant = (state.bpReshape || off > Math.max(4, Math.round(bw * 0.3))) && done.filter((t) => Date.now() - t < 86_400_000).length < cap;
+            const bpGate = bpWant ? bpGateFor(bpPos, pos, state.bpReshape ? "optional" : "backstop") : null;
+            if (bpWant && !bpGate.ok && Date.now() - (state.bpGateSaidAt || 0) > 30 * 60_000) { say(`Backstop re-centre skipped: ${bpGate.why}`); state = { ...state, bpGateSaidAt: Date.now() }; }
+            if (bpWant && bpGate.ok) {
               say(state.bpReshape ? `Rebuilding the Backstop pool at its new width (${bw} bins)...` : `Price moved ${off} bins since the Backstop was placed. Re-centring the Backstop pool...`);
               try {
-                const r2 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: pos.activeBinId, noScale: true });
-                await signAndSend(r2.txs, r2.kinds); done.push(Date.now());
+                const r2 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: pos.activeBinId, noScale: true, ...mixArgs() });
+                await bpSendCounted(r2, "backstop"); done.push(Date.now());
                 state = { ...state, bpCenter: pos.activeBinId, bpReshape: false }; saveState(state);
                 say("Backstop pool re-centred.");
                 recentred = true;
@@ -620,12 +679,16 @@ async function main() {
             const plan = rl ? rl.plan : ladderPlan(mainV, bpV, t, ldOpt, state.ladder?.lastAt);
             state = { ...state, ladderNow: { t, plan }, ladder: initLadder(state.ladder) };
             if (plan.dir === "up") ladderUp = { ...plan, rung: t.rung };
-            else if (plan.dir === "down" && !recentred && done.filter((x) => Date.now() - x < 86_400_000).length < cap) {
+            else if (plan.dir === "down" && !recentred && done.filter((x) => Date.now() - x < 86_400_000).length < cap && (() => {
+              const g = bpGateFor(bpPos, pos, "ladder");
+              if (!g.ok && Date.now() - (state.ladderGateSaidAt || 0) > 30 * 60_000) { say(`Fee Ladder move skipped: ${g.why}`); state = { ...state, ladderGateSaidAt: Date.now() }; }
+              return g.ok;
+            })()) {
               say(plan.line || `Fee Ladder: market is ${t.rung}. ${Math.round(plan.share * 100)}% of the liquidity is in the 2% pool, target ${Math.round(t.target * 100)}%. Moving ${Math.round(plan.hold * 100)}% of it back to the main pool...`);
               const b0 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
               try {
-                const r3 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: pos.activeBinId, noScale: true, holdBack: plan.hold });
-                await signAndSend(r3.txs, r3.kinds); done.push(Date.now());
+                const r3 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: pos.activeBinId, noScale: true, holdBack: plan.hold, ...mixArgs() });
+                await bpSendCounted(r3, "ladder"); done.push(Date.now());
                 const b1 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
                 const sol = b0 && b1 ? Math.max(0, Math.min(b1.sol - b0.sol, b1.sol - 0.1)) : 0;
                 const coin = b0 && b1 ? Math.max(0, (Number(b1.token) || 0) - (Number(b0.token) || 0)) : 0;
@@ -732,22 +795,47 @@ async function main() {
           }
           saveState(state);
         }
-        // Armor: time in range, the Truth Card, and whether fees are due to be compounded
-        const inRange = Math.abs(s.drift) <= s.halfWidth;
+        // Evolution 2 (keeper-src/policy.mjs), after the regime tick: width and re-morph frequency for this market, coin
+        // top-ups paused in a dump or a dead market; in lp mode also the coin share and exits the genes want (report-only)
+        const pvX = (s.amountX + s.feeX) * (Number(pos.price) || 0), pvY = s.amountY + s.feeY;
+        const pol = policyStep(state.policy, { regime: state.regime, mix: MIX, coinShare: pvX + pvY > 0 ? pvX / (pvX + pvY) : 0, price: pos.price, econ: ecNow }, pOpt);
+        if (pOpt.on) {
+          const was = state.policy?.last;
+          state = { ...state, policy: pol.st };
+          if (!was || was.widthMult !== pol.widthMult || was.triggerMult !== pol.triggerMult || was.pauseTopUps !== pol.pauseTopUps || was.coinTarget !== pol.coinTarget)
+            say(`Evolution 2 (${pOpt.mode} mode, market ${state.regime?.name || "not read yet"}): ${pol.why.length ? pol.why.join("; ") : "no change to the shape"}${pol.coinTarget != null ? `; coin share target ${Math.round(pol.coinTarget * 100)}% (report-only, the keeper can't swap)` : ""}.`);
+          if (pol.exitWanted && Date.now() - (state.policy.exitSaidAt || 0) > 6 * 3_600_000) {
+            alert("policy", `Evolution 2: the genes would exit now (${pol.exitWhy}). The keeper never withdraws on its own${pol.exit ? "" : pOpt.mode === "lp" ? " (allowExit is off)" : ""}; withdraw from the app if you agree.`);
+            state = { ...state, policy: { ...state.policy, exitSaidAt: Date.now() } };
+          }
+        }
+        // Where price is against the shape as it was built (keeper-src/remorph.mjs shapeGeometry): measured from the bin the
+        // last re-morph centred on, so a one-sided shape isn't read as "off centre" and re-morphed every round
+        const geo = shapeGeometry(s, pos.activeBinId, state.remorph?.anchor);
+        const trig = Math.min(1, trigger * (pol.triggerMult || 1));
+        const feesNow = Math.max(0, s.feeY + s.feeX * (Number(pos.price) || 0));
+        const ot = tickOut(state.remorph, geo.out, Date.now());
+        state = { ...state, remorph: ot.st, feesNowSol: Math.round(feesNow * 1e6) / 1e6 };
+        // Armor: time in range, the Truth Card, and whether fees are due to be compounded. In range is read from the real
+        // position edges (shapeGeometry: out = 2+ bins past the nearest opened edge, or past it with price 2+ bins from
+        // the anchor), so a one-sided wall that price has moved away from counts as out, not as idle "in range" time
+        const inRange = !geo.out;
         let outOfRange = false, compound = false, unclaimed = 0;
         if (aOpt.enabled) {
           const now = Date.now();
           const tr = tickRange(state.range, inRange, now);
           state = { ...state, range: tr.r };
-          if (tr.event === "out") alert("range", `Out of range: price is ${Math.abs(s.drift)} bins from centre, past the shape's edge (${s.halfWidth} bins). ${aOpt.rescue ? "Range Rescue is rebuilding around the new price." : "Waiting for the next re-morph."}`);
+          if (tr.event === "out") alert("range", `Out of range: price is ${geo.outside} bin${geo.outside === 1 ? "" : "s"} past the edge of the positions (${Math.abs(geo.drift)} from where the shape was centred). ${aOpt.rescue ? "Range Rescue is rebuilding around the new price." : "Waiting for the next re-morph."}`);
           else if (tr.event?.back) alert("range", `Back in range after ${tr.event.minutes} min.`);
           outOfRange = !inRange;
           const bs = bpNow?.summary;
           const sol = s.amountY + s.feeY + (bs ? bs.amountY + bs.feeY : 0) + (state.restore?.sol || 0);
           const coin = s.amountX + s.feeX + (bs ? bs.amountX + bs.feeX : 0) + (state.restore?.coin || 0);
           const feesTotal = state.swarm?.total ? Object.values(state.swarm.total).reduce((a, b) => a + (Number(b) || 0), 0) : 0;
-          if (!state.truth && pos.price > 0) { state = { ...state, truth: initTruth(null, { sol, coin, price: pos.price, feesTotal, now }) }; say(`Truth Card: tracking from now. ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin in the pool${bs ? "s" : ""}.`); }
+          if (!state.truth && pos.price > 0) { state = { ...state, truth: initTruth(null, { sol, coin, price: pos.price, feesTotal, now, holdBasis: holdBasisFor(cfg.mix), deposit: cfg.deposit }) }; say(`Truth Card: tracking from now. ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin in the pool${bs ? "s" : ""}.`); }
           if (state.truth && state.truth.h50Sol == null) state = { ...state, truth: truth50(state.truth, pos.price, now) };
+          // Truth Card basis: scored against holding the mix chosen at deploy (cards made before the basis existed get it now)
+          if (state.truth && !state.truth.holdBasis) state = { ...state, truth: truthBasis(state.truth, holdBasisFor(cfg.mix), pos.price, { deposit: cfg.deposit, now }) };
           if (state.truth && FEES_PAID > 0) { state.truth.networkFeesSol = (state.truth.networkFeesSol || 0) + FEES_PAID; FEES_PAID = 0; }
           state = { ...state, truthCard: truthCard(state.truth, { sol, coin, price: pos.price, feesTotal, now }) };
           if (!state.lastRemorphAt) state = { ...state, lastRemorphAt: now };
@@ -757,10 +845,10 @@ async function main() {
         }
         // remember what should be in the pool, in case a re-morph stops halfway
         state = { ...state, legs, sol: s.amountY + s.feeY, coin: s.amountX + s.feeX }; saveState(state);
-        const driftedRaw = Math.abs(s.drift) > trigger * s.halfWidth;
+        const driftedRaw = Math.abs(geo.drift) > trig * geo.half;
         // Launch Armor: a price re-morph waits a few minutes after the last one (out of range still goes straight away)
         const held = driftedRaw && inRange && launchHold(state.launchPhase || {}, laOpt, state.lastRemorphAt, Date.now());
-        if (held) say(`Launch Armor: price drifted ${Math.abs(s.drift)} bins, waiting until ${laOpt.minMinutesBetween} min after the last re-morph.`);
+        if (held) say(`Launch Armor: price drifted ${Math.abs(geo.drift)} bins, waiting until ${laOpt.minMinutesBetween} min after the last re-morph.`);
         // Re-morph only when it pays. Past the re-morph point but still inside the shape, a re-morph goes ahead only if the
         // fees it should win back are at least `remorphGain.multiple` (3) × what a re-morph costs in network fees: the fee
         // rate since the last re-morph, over the next `horizonHours` (6), times how far off-centre the price is (the share of
@@ -769,10 +857,10 @@ async function main() {
         const remorphCost = Number(state.remorphCostSol) > 0 ? state.remorphCostSol : 0.003;
         const sinceHrs = Math.max(0.5, (Date.now() - (state.lastRemorphAt || Date.now())) / 3_600_000);
         const feeRate = Math.max(0, s.feeY + s.feeX * (Number(pos.price) || 0)) / sinceHrs; // SOL an hour since the last re-morph
-        const remorphGain = feeRate * gOpt.horizonH * Math.min(1, Math.abs(s.drift) / Math.max(1, s.halfWidth));
+        const remorphGain = feeRate * gOpt.horizonH * Math.min(1, Math.abs(geo.drift) / Math.max(1, geo.half));
         const pays = !gOpt.on || !inRange || remorphGain >= gOpt.multiple * remorphCost;
         if (driftedRaw && !held && !pays && Date.now() - (state.gainSaidAt || 0) > 30 * 60_000) {
-          say(`Price is ${Math.abs(s.drift)} bins from centre, past the re-morph point but still in range. Waiting: a re-morph should win back about ${remorphGain.toFixed(5)} SOL of fees over ${gOpt.horizonH}h, less than ${gOpt.multiple}× its ${remorphCost.toFixed(4)} SOL cost. It re-morphs when that changes or price leaves the range.`);
+          say(`Price is ${Math.abs(geo.drift)} bins from centre, past the re-morph point but still in range. Waiting: a re-morph should win back about ${remorphGain.toFixed(5)} SOL of fees over ${gOpt.horizonH}h, less than ${gOpt.multiple}× its ${remorphCost.toFixed(4)} SOL cost. It re-morphs when that changes or price leaves the range.`);
           state = { ...state, gainSaidAt: Date.now() }; saveState(state);
         }
         const drifted = driftedRaw && !held && pays;
@@ -789,7 +877,10 @@ async function main() {
         const mm = cfg.marketMaker || {};
         let addCoin = 0;
         // Pool economics "sol-bid-ask": the SOL side only, so no coin is added above price (coin already in the position stays)
-        if (mm.enabled !== false && pos.price > 0 && !state.sleepShape && !(state.launchPhase?.on && laOpt.pauseMarketMaker) && !ecNow?.solOnly) {
+        // with a deposit mix in settings, top-ups only when marketMaker.enabled is true (older keepers: on unless false);
+        // Evolution 2 pauses them in a dump or a dead market
+        const mmOn = MIX ? mm.enabled === true : mm.enabled !== false;
+        if (mmOn && !(pOpt.on && pol.pauseTopUps) && pos.price > 0 && !state.sleepShape && !(state.launchPhase?.on && laOpt.pauseMarketMaker) && !ecNow?.solOnly) {
           const ratio = Number(mm.coinSideRatio) || 0.5, perTopUp = Number(mm.maxPerTopUp) || 2_500_000;
           const perDay = Number(mm.maxPerDay) || 5_000_000, total = Number(mm.maxTotal) || 10_000_000;
           const gapMin = Number(mm.minMinutesBetween) || 15;
@@ -882,14 +973,30 @@ async function main() {
         }
         const tooSoon = due && !must && ((gapH > 0 && !!state.lastRemorphAt && sinceLast < gapH * 3_600_000) || feesPaused);
         const today = done.filter((t) => Date.now() - t < 86_400_000).length;
-        // Range Rescue: past the daily cap, still allowed a few re-morphs a day, only to get back in range
-        const rescue = today >= cap && outOfRange && rescueAllowed(state.range, aOpt);
-        if (!due) say(`${state.sleepShape ? "Asleep, in shape" : "In shape"}. Price is ${Math.abs(s.drift)} bins from centre (re-morph at ${Math.ceil(trigger * s.halfWidth)}). Creator fees waiting: ${waiting.toFixed(4)} SOL.`);
+        // Re-morph cost control (keeper-src/remorph.mjs): every re-morph must pay for itself. Putting funds back is never held;
+        // moving the Backstop only to the daily limit; a shape fully out of range for 15 min goes ahead (within the daily
+        // limit); everything else waits at least minMinutes since the last re-morph AND until the LP fees earned since then
+        // (plus creator fees it would add) cover payback × its estimated cost. The estimate is the measured cost of recent
+        // re-morphs; once the batch is built its exact cost (signatures, priority fees, new bin arrays) is checked again.
+        const rmReason = restoring ? "restore" : migrate ? "migrate" : geo.out ? "out-of-range" : drifted ? "drift" : "optional";
+        const rmEst = Number(state.remorphCostSol) > 0 ? state.remorphCostSol : 0.003;
+        const rmBenefit = feesNow + (topUp && !llFees ? waiting * 0.98 : 0);
+        const rmArgs = { reason: rmReason, outOfRange: geo.out, minutesOut: ot.minutesOut, feesSinceLastSol: rmBenefit, estCostSol: rmEst, now: Date.now() };
+        // Range Rescue: past the daily limit (the keeper's maxReMorphsPerDay, or the cost control's maxPerDay, which counts
+        // Backstop, ladder, restore and failed attempts too), still allowed a few re-morphs a day (armor.rescuePerDay), only
+        // to get back in range. Then the gate is asked as "rescue", which skips its daily cap (the 15-min out wait stays).
+        const rg = gateWithRescue(state.remorph, rmArgs, rmOpt, { today, cap, outOfRange, rescueAllowed: outOfRange && rescueAllowed(state.range, aOpt) });
+        let rmGate = rg.gate;
+        const rescue = rg.rescue;
+        rmArgs.reason = rg.args.reason; // the batch's second look (exact cost) asks with the same reason
+        // a built batch that failed the exact-cost check holds the next attempt for 15 min (unless price is fully out of range)
+        if (rmGate.ok && rmGate.kind === "pays" && state.remorph.holdUntil > Date.now()) rmGate = { ok: false, kind: "hold", why: `${state.remorph.blocked || "the last built re-morph cost more than the fees since cover"} (looks again in ${Math.ceil((state.remorph.holdUntil - Date.now()) / 60_000)} min).` };
+        if (!due) say(`${state.sleepShape ? "Asleep, in shape" : "In shape"}. Price is ${Math.abs(geo.drift)} bins from centre (re-morph at ${Math.ceil(trig * geo.half)}). Creator fees waiting: ${waiting.toFixed(4)} SOL.`);
         else if (tooSoon && feesPaused) say(`In shape. Optional re-morphs are paused until LP fees earned (${lpEarned.toFixed(4)} SOL) pass the network fees paid (${netPaid.toFixed(4)} SOL).`);
-        else if (tooSoon) say(`In shape. An optional re-morph (${[swarmDue && "new Swarm split", quietDue && "quiet/sleep shape", compound && "compounding", ladderUp && "fee ladder", topUp && "creator fees", sweep && "idle SOL", addCoin > 0 && "coin top-up"].filter(Boolean).join(", ")}) waits until ${gapH}h after the last one (${(sinceLast / 3_600_000).toFixed(1)}h so far). Price is ${Math.abs(s.drift)} bins from centre (re-morph at ${Math.ceil(trigger * s.halfWidth)}).`);
+        else if (tooSoon) say(`In shape. An optional re-morph (${[swarmDue && "new Swarm split", quietDue && "quiet/sleep shape", compound && "compounding", ladderUp && "fee ladder", topUp && "creator fees", sweep && "idle SOL", addCoin > 0 && "coin top-up"].filter(Boolean).join(", ")}) waits until ${gapH}h after the last one (${(sinceLast / 3_600_000).toFixed(1)}h so far). Price is ${Math.abs(geo.drift)} bins from centre (re-morph at ${Math.ceil(trig * geo.half)}).`);
         else if (today >= cap && !rescue) say(`Re-morph due, but already did ${today} in 24h (limit ${cap}). Skipping.`);
-        else {
-          if (rescue) { state = { ...state, range: recordRescue(state.range) }; saveState(state); say(`Range Rescue: price is outside the shape and the daily limit is used up. Rebuilding anyway (rescue ${state.range.rescueTimes.length} of ${aOpt.rescuePerDay} today).`); }
+        else if (!rmGate.ok) { state = { ...state, remorph: recordBlocked(state.remorph, rmGate.why, Date.now()) }; saveState(state); say(`Re-morph skipped: ${rmGate.why}`); }
+        else remorphRun: {
           if (compound && !drifted && !swarmDue && !restoring && !topUp && !addCoin && !sweep && !migrate && !quietDue) say(`Auto-compound: ${unclaimed.toFixed(4)} SOL of LP fees waiting. Claiming them and putting them back into the shape...`);
           else if (outOfRange) say(`Range Rescue: price left the shape. Rebuilding around bin ${pos.activeBinId}...`);
           if (quietDue && !swarmDue && !drifted && !restoring && !topUp && !addCoin && !sweep && !migrate) say(state.quiet?.sleep ? "Re-morphing into the sleep shape..." : state.quiet?.on ? "Re-morphing into the quiet shape..." : "Re-morphing back into the full shape...");
@@ -897,7 +1004,7 @@ async function main() {
           else if (restoring && state.restore?.why === "ladder") say(`Fee Ladder: putting ${addSol.toFixed(4)} SOL${addCoin > 0 ? ` + ${addCoin.toLocaleString()} coin` : ""} from the 2% pool into the main shape...`);
           else if (restoring) say(`Putting back what a stopped re-morph left in the wallet: ${addSol.toFixed(4)} SOL${addCoin > 0 ? ` + ${addCoin.toLocaleString()} coin` : ""}...`);
           else if (sweep && !drifted && !addCoin) say(`Moving ${addSol.toFixed(4)} idle SOL from the wallet into the pool (keeping ${cfg.walletSolReserve} SOL for gas)...`);
-          else if (drifted || topUp || addCoin > 0) say(drifted ? `Price drifted ${s.drift} bins. Re-morphing...` : addCoin > 0 ? `Market maker top-up: adding ${addCoin.toLocaleString()} coin above price to match the SOL side...` : `${waiting.toFixed(4)} SOL of creator fees waiting. Adding them to the pool...`);
+          else if (drifted || topUp || addCoin > 0) say(drifted ? `Price drifted ${geo.drift} bins. Re-morphing...` : addCoin > 0 ? `Market maker top-up: adding ${addCoin.toLocaleString()} coin above price to match the SOL side...` : `${waiting.toFixed(4)} SOL of creator fees waiting. Adding them to the pool...`);
           const before = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
           if (ladderUp && !drifted && !swarmDue && !topUp && !addCoin && !sweep) say(ladderUp.line || `Fee Ladder: market is ${ladderUp.rung}. ${Math.round(ladderUp.share * 100)}% of the liquidity is in the 2% pool, target ${Math.round(ladderUp.target * 100)}%. Moving ${Math.round(ladderUp.hold * 100)}% of the main pool there...`);
           if (migrate) say(`Moving the Backstop (${Math.round(state.swarm.weights.backstop * 100)}% of the shape) to its own pool: re-morphing the main pool without it...`);
@@ -940,6 +1047,14 @@ async function main() {
           }
           // Launch Armor: a wider shape for the pool's first hours, easing back to normal
           const lk = state.launchPhase?.on && !sleepOn ? Number(state.launchPhase.k) || 1 : 1;
+          // Evolution 2 (wider in a pump) × re-morph cost control (wider while re-morphs cluster), after economics and held
+          // to the same shape limits; while Launch Armor already widens, only what goes beyond it is added
+          const rmWiden = remorphWiden(state.remorph, Date.now(), rmOpt, { next: true });
+          const wantK = (pOpt.on ? pol.widthMult || 1 : 1) * rmWiden;
+          if (wantK > 1.001 && !sleepOn && !quietOn) {
+            const ew = econWidthLegs(mainLegs, lk > 1 ? Math.max(1, wantK / lk) : wantK);
+            if (ew.k !== 1) { mainLegs = ew.legs; say(`Shape ${Math.round((ew.k - 1) * 100)}% wider: ${[pOpt.on && pol.widthMult > 1 && `${pol.widthMult}× for the ${state.regime?.name || ""} market (Evolution 2)`, rmWiden > 1 && `${rmWiden}× because re-morphs have been close together (cost control)`].filter(Boolean).join(", ")}${lk > 1 ? ", on top of Launch Armor" : ""}.`); }
+          }
           if (lk > 1) { mainLegs = scaleLegs(mainLegs, lk); say(`Launch Armor: shape ${Math.round((lk - 1) * 100)}% wider (${state.launchPhase.hoursLeft}h of the launch window left).`); }
           // LaunchLab creator fees: claim them to the wallet first (signed here), then add that SOL to the pool below
           let llClaimed = 0;
@@ -963,12 +1078,28 @@ async function main() {
           }
           const slip = state.launchPhase?.on ? Math.max(Number(cfg.slippagePct) || 1, laOpt.slippagePct) : Number(cfg.slippagePct) || 1;
           const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: slip, claimCreatorFees: useFees && !llFees, addCoin: addCoin || undefined, addSol: addSol || undefined,
-            noScale: (eOpt.on && engineLive) || undefined, holdBack: migrate ? state.swarm.weights.backstop : ladderUp ? ladderUp.hold : undefined, feeKeep: split ? 1 - split.pool : undefined });
+            noScale: (eOpt.on && engineLive) || undefined, holdBack: migrate ? state.swarm.weights.backstop : ladderUp ? ladderUp.hold : undefined, feeKeep: split ? 1 - split.pool : undefined, ...mixArgs() });
           const isMM = addCoin > 0 && !restoring;
           // Check every transaction of the batch before sending any: a refusal halfway through would leave the
           // withdrawn funds in the wallet and the shape not reopened.
           const batch = r.txs.map((t) => Transaction.from(Buffer.from(t, "base64")));
           for (const tx of batch) { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
+          // Re-morph cost control, second look: the exact cost of this batch (signatures, priority fees, rent for new bin
+          // arrays) against the fees since the last re-morph. Only for re-morphs that had to pay for themselves (not putting
+          // funds back, not a shape out of range for 15 min), and not after LaunchLab fees were already claimed this round.
+          const bc = costOf(batch);
+          if (rmGate.kind === "pays" && !llClaimed) {
+            const g2 = remorphGate(state.remorph, { ...rmArgs, estCostSol: bc.totalSol, now: Date.now() }, rmOpt);
+            if (!g2.ok) {
+              const why = `${g2.why}${bc.binArrays ? ` This one would also open ${bc.binArrays} new bin array${bc.binArrays === 1 ? "" : "s"} (about ${bc.rentSol} SOL of rent that never comes back).` : ""}`;
+              state = { ...state, remorph: recordBlocked(state.remorph, why, Date.now(), 15) }; saveState(state);
+              say(`Re-morph skipped after building it: ${why}`);
+              break remorphRun; // nothing was signed or sent
+
+            }
+          }
+          if (rescue) say(`Range Rescue: price is outside the shape and the daily limit is used up. Rebuilding anyway (${aOpt.rescuePerDay - (state.range?.rescueTimes || []).filter((t) => Date.now() - t < 86_400_000).length} rescue${aOpt.rescuePerDay === 1 ? "" : "s"} left today).`);
+          if (bc.binArrays) say(`  This re-morph opens ${bc.binArrays} new bin array${bc.binArrays === 1 ? "" : "s"}: about ${bc.rentSol} SOL of rent that never comes back.`);
           // What should be in the pool counts the creator fees and what's being added once the first transaction has
           // landed (saved before the next one goes): a batch that was refused, or whose first step failed, moved nothing
           // (the fees weren't claimed), so counting them then would make the keeper put back SOL that isn't there.
@@ -977,12 +1108,16 @@ async function main() {
               coinAdds: isMM ? [...(state.coinAdds || []), [Date.now(), addCoin]] : state.coinAdds,
               coinAddedTotal: (state.coinAddedTotal || 0) + (isMM ? addCoin : 0) }; saveState(state);
           };
-          let ok = true; const fees0 = FEES_PAID;
+          let ok = true; const fees0 = FEES_PAID, sent0 = SENT;
           for (let i = 0; i < batch.length; i++) {
             try { const sig = await sendSigned(await signTx(batch[i])); if (i === 0) countIn(); say(`  ${r.kinds[i]} done  https://solscan.io/tx/${sig}`); }
             catch (e) { say(`  ${r.kinds[i]} failed: ${e.message}`); ok = false; break; }
           }
-          done.push(Date.now());
+          // the daily limit and Range Rescue count an attempt only if something was actually sent: a first send that was
+          // rejected moved nothing and cost nothing (it backs off instead, below)
+          const sentAny = SENT > sent0;
+          if (sentAny) done.push(Date.now());
+          if (sentAny && rescue) { state = { ...state, range: recordRescue(state.range) }; saveState(state); }
           if (ok) {
             // Truth Card: what came in from the wallet, what went out, and the fees that went back in
             if (sweep && budgetSol != null) state = { ...state, budgetUsed: Math.round(((Number(state.budgetUsed) || 0) + Math.max(0, addSol - llClaimed)) * 1e6) / 1e6 };
@@ -998,6 +1133,17 @@ async function main() {
             // what a re-morph really costs in network fees (the site engine charges it to every re-morph a shape would make)
             const cost = FEES_PAID - fees0;
             state = { ...state, lastRemorphAt: Date.now(), remorphCostSol: cost > 0 ? Math.round((Number(state.remorphCostSol) > 0 ? state.remorphCostSol * 0.7 + cost * 0.3 : cost) * 1e6) / 1e6 : state.remorphCostSol }; saveState(state);
+            // Re-morph cost control: count it (network fees + bin-array rent, the LP fees it claimed, the width it used) and
+            // remember the bin it centred on, so drift is measured from there (one-sided shapes included)
+            {
+              const px = Number(r.price) || pos.price, claimed = (Number(r.before?.feeY) || 0) + (Number(r.before?.feeX) || 0) * px;
+              const rm = recordRemorph(state.remorph, { costSol: cost + bc.rentSol, feesSol: claimed, reason: rmArgs.reason, widen: rmWiden }, rmOpt);
+              state = { ...state, remorph: { ...rm, anchor: anchorFrom(r.activeBinId, r.opened) }, policy: pOpt.on ? policyRemorphed(state.policy) : state.policy }; saveState(state);
+              // bin-array rent leaves the wallet for good, so the Truth Card counts it with the network fees
+              if (bc.rentSol > 0) FEES_PAID += bc.rentSol;
+              const rr = remorphReport(state.remorph, Date.now(), rmOpt);
+              say(`  re-morph cost about ${(cost + bc.rentSol).toFixed(4)} SOL (LP fees claimed ${claimed.toFixed(4)} SOL). Last 24h: ${rr.last24h} re-morph${rr.last24h === 1 ? "" : "s"}, ${rr.costSol24h.toFixed(4)} SOL in costs, ${rr.feesSol24h.toFixed(4)} SOL of LP fees claimed.`);
+            }
             const pct = r.volatility ? Math.round((r.volatility.factor - 1) * 100) : 0;
             say(`Re-morphed. New shape around bin ${r.activeBinId}${pct ? ` (${pct > 0 ? pct + "% wider" : -pct + "% tighter"} for current volatility)` : ""}, ${split ? pctS(split.pool) + " of" : ""} LP fees put back in${r.creatorFees > 0 ? `, plus ${r.creatorFees.toFixed(4)} SOL of creator fees` : ""}.`);
             if (split && r.before) {
@@ -1059,7 +1205,14 @@ async function main() {
               const rcn = Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) + (restoring ? addCoin : 0);
               if (rs > 0.01 || rcn >= 10_000) { state = { ...state, restore: { sol: rs, coin: rcn } }; saveState(state); }
             }
-            alert("error", "A re-morph stopped at a failed step. Anything withdrawn is back in the wallet; the keeper puts it back next round.");
+            // if anything was sent, the attempt cost what landed and counts toward the daily limit, and the shape isn't the
+            // one planned any more; either way the next attempt backs off (5 min, doubling to 30 while it keeps failing).
+            // Putting withdrawn funds back is never held by the backoff.
+            if (sentAny) state = { ...state, remorph: { ...recordRemorph(state.remorph, { costSol: Math.max(0, FEES_PAID - fees0), feesSol: 0, reason: rmArgs.reason, widen: rmWiden, failed: true }, rmOpt), anchor: null } };
+            state = { ...state, remorph: recordFailed(state.remorph, Date.now()) }; saveState(state);
+            const backoff = Math.round((state.remorph.failHoldUntil - Date.now()) / 60_000);
+            alert("error", sentAny ? `A re-morph stopped at a failed step. Anything withdrawn is back in the wallet; the keeper puts it back next round. Other re-morphs wait ${backoff} min.`
+              : `A re-morph failed before anything was sent (no daily slot used). Trying again in ${backoff} min.`);
           }
         }
       }

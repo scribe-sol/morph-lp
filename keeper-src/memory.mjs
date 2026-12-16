@@ -121,14 +121,17 @@ export function widthLean(m, hour = localHour()) {
   return { k, block: name, why: `${edge > 0 ? "wider" : "tighter"} shapes earned ${Math.round(Math.abs(edge) * 100)}% more this ${name}` };
 }
 
-/** Scale a shape's legs around price by k, keeping them back to back and within one position each (69 bins). */
+/** Scale a shape's legs around price by k, keeping them back to back and within one position each (69 bins).
+ * Offsets within one bin of price (-1, 0, +1) stay where they are: a one-sided wall's near edge (a SOL wall ending at
+ * -1, a token wall starting at +1) keeps sitting right next to price, so a wider wall only reaches further out. */
 export function scaleLegs(legs, k) {
   if (!legs?.length || k === 1) return legs;
   const widest = Math.max(...legs.map((l) => l.toOffset - l.fromOffset + 1));
   k = Math.min(k, 69 / widest);
+  const sc = (x) => (Math.abs(x) <= 1 ? x : Math.round(x * k));
   const sorted = [...legs].sort((x, y) => x.fromOffset - y.fromOffset);
-  const out = sorted.map((l) => ({ ...l, fromOffset: Math.round(l.fromOffset * k) }));
-  for (let i = 0; i < out.length; i++) out[i].toOffset = i < out.length - 1 ? out[i + 1].fromOffset - 1 : Math.round(sorted[i].toOffset * k);
+  const out = sorted.map((l) => ({ ...l, fromOffset: sc(l.fromOffset) }));
+  for (let i = 0; i < out.length; i++) out[i].toOffset = i < out.length - 1 ? out[i + 1].fromOffset - 1 : sc(sorted[i].toOffset);
   return out.filter((l) => l.toOffset >= l.fromOffset);
 }
 

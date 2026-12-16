@@ -75,12 +75,56 @@ export function compoundDue(unclaimedSol, lastRemorphAt, opts, now = Date.now())
 // The baseline is what sat in the pool(s) when tracking started; after that every SOL or coin the keeper adds from the
 // wallet counts as "put in", and every share of fees sent out counts as "taken out". Holding = everything put in, never
 // touched, valued at today's price.
-export function initTruth(t, { sol, coin, price, feesTotal, now = Date.now() }) {
+export function initTruth(t, { sol, coin, price, feesTotal, now = Date.now(), holdBasis, deposit }) {
   if (t && t.startAt) return t;
   const v = sol + coin * price;
-  return { startAt: now, startPrice: price, baseSol: sol, baseCoin: coin, addedSol: 0, addedCoin: 0, creatorFeesSol: 0, outSol: 0, feesAtStart: feesTotal || 0, compounds: 0, compoundedSol: 0,
+  const out = { startAt: now, startPrice: price, baseSol: sol, baseCoin: coin, addedSol: 0, addedCoin: 0, creatorFeesSol: 0, outSol: 0, feesAtStart: feesTotal || 0, compounds: 0, compoundedSol: 0,
     h50Sol: v / 2, h50Coin: price > 0 ? v / 2 / price : 0, h50Since: now };
+  return setBasis(out, holdBasis, price, deposit, now);
 }
+
+// ---------- Truth basis: scored against the mix the user chose ----------
+// holdBasis "sol": everything put in, kept as SOL (valued in SOL when it went in). "token": kept as the coin (bought at
+// that moment's price). "mix": kept exactly as it went in (SOL as SOL, coin as coin), which is what holdSol already is.
+// The basis is held as hbSol + hbCoin and valued at today's price. Settings mix "both" or missing means "mix".
+export function holdBasisFor(mix) { return mix === "sol" ? "sol" : mix === "token" ? "token" : "mix"; }
+const normBasis = (b) => (b === "sol" || b === "token" ? b : "mix");
+// what one deposit adds to the basis. Without a price SOL can't become coin (or coin SOL), so that part is kept as it went in.
+function basisPart(basis, sol, coin, price) {
+  if (basis === "sol" && (price > 0 || !coin)) return [sol + (coin ? coin * price : 0), 0];
+  if (basis === "token" && price > 0) return [0, coin + sol / price];
+  return [sol, coin];
+}
+function validDeposit(d, now) {
+  if (!d || typeof d !== "object") return null;
+  const sol = Number(d.sol) || 0, coin = Number(d.coin) || 0, price = Number(d.price), at = Number(d.at);
+  if (!(sol >= 0) || !(coin >= 0) || sol + coin <= 0 || !(price > 0) || !Number.isFinite(at) || at <= 0 || at > now) return null;
+  return { sol, coin, price, at };
+}
+// the deposit (what the user put in at deploy) is used when it's older than tracking; else what sat in the pool(s) then.
+function setBasis(t, basis, price, deposit, now) {
+  basis = normBasis(basis);
+  const d = validDeposit(deposit, t.startAt);
+  const [s, c] = d ? basisPart(basis, d.sol, d.coin, d.price) : basisPart(basis, t.baseSol, t.baseCoin, t.startPrice > 0 ? t.startPrice : price);
+  t.holdBasis = basis; t.hbSol = s; t.hbCoin = c; t.basisSource = d ? "deposit" : "tracking"; t.hbLegacy = false;
+  if (d) t.basisDepositAt = d.at;
+  return t;
+}
+/** Cards made before the basis existed get it on their next update, like truth50: the starting point at the starting
+ * price (or the deposit, if older than tracking), and what was added since valued at this update's price (flag hbLegacy;
+ * "mix" needs no price, so it's exact). A card that already has a basis is left alone. */
+export function truthBasis(t, basis, price, { deposit, now = Date.now() } = {}) {
+  if (!t || !t.startAt || t.holdBasis) return t;
+  basis = normBasis(basis);
+  if (basis !== "mix" && !(price > 0)) return t;
+  setBasis(t, basis, price, deposit, now);
+  const [s, c] = basisPart(basis, (t.addedSol || 0) + (t.creatorFeesSol || 0), t.addedCoin || 0, price);
+  t.hbSol += s; t.hbCoin += c;
+  t.hbLegacy = basis !== "mix" && (t.addedSol || 0) + (t.creatorFeesSol || 0) + (t.addedCoin || 0) > 0;
+  t.hbSince = now;
+  return t;
+}
+
 // The 50/50 benchmark: every SOL's worth that goes in is split half SOL, half coin at that moment's price and then
 // left alone. The starting deposit is split at the starting price. Cards made before the benchmark existed get it on
 // their next update: the starting deposit at the starting price, and what was added since at the price of that update
@@ -97,6 +141,7 @@ export function truthAdd(t, { sol = 0, coin = 0, creatorFees = 0, price = 0 }) {
   sol = Math.max(0, sol); coin = Math.max(0, coin); creatorFees = Math.max(0, creatorFees);
   t.addedSol += sol; t.addedCoin += coin; t.creatorFeesSol += creatorFees;
   if (t.h50Sol != null && price > 0) { const v = sol + creatorFees + coin * price; t.h50Sol += v / 2; t.h50Coin += v / 2 / price; }
+  if (t.holdBasis) { const [s, c] = basisPart(t.holdBasis, sol + creatorFees, coin, price); t.hbSol += s; t.hbCoin += c; }
   return t;
 }
 export function truthOut(t, sol) { if (t) t.outSol += Math.max(0, sol); return t; }
@@ -112,6 +157,8 @@ export function truthCard(t, { sol, coin, price, feesTotal, now = Date.now() }) 
   const costs = Math.max(0, t.networkFeesSol || 0);
   const total = value + t.outSol - costs;
   const r = (x, d = 4) => Math.round(x * 10 ** d) / 10 ** d;
+  // vs the mix the user chose. A card without a basis yet is scored as "mix" (= holdSol), exactly as before.
+  const hb = t.holdBasis ? t.hbSol + t.hbCoin * price : hold;
   return {
     since: t.startAt, days: r((now - t.startAt) / 86_400_000, 2),
     valueSol: r(value), holdSol: r(hold), outSol: r(t.outSol), networkFeesSol: r(costs, 6),
@@ -120,6 +167,8 @@ export function truthCard(t, { sol, coin, price, feesTotal, now = Date.now() }) 
     putInSol: r(t.addedSol), putInCoin: Math.round(t.addedCoin), creatorFeesSol: r(t.creatorFeesSol),
     priceChangePct: t.startPrice > 0 ? r(((price - t.startPrice) / t.startPrice) * 100, 2) : null,
     compounds: t.compounds, compoundedSol: r(t.compoundedSol),
+    holdBasis: t.holdBasis || "mix", holdBasisSol: r(hb), vsBasisSol: r(total - hb), vsBasisPct: hb > 0 ? r(((total - hb) / hb) * 100, 2) : null,
+    basisSource: t.basisSource || "tracking", hbLegacy: !!t.hbLegacy, ...(t.hbSince ? { hbSince: t.hbSince } : {}),
     // vs a 50/50 hold: value now + everything taken out, against every deposit split half SOL / half coin when it went in
     ...(t.h50Sol != null ? (() => { const h = t.h50Sol + t.h50Coin * price; return { hold5050Sol: r(h), vs5050Sol: r(total - h), vs5050Pct: h > 0 ? r(((total - h) / h) * 100, 2) : null, h50Legacy: !!t.h50Legacy, h50Since: t.h50Since }; })() : {}),
   };
