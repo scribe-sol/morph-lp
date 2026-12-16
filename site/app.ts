@@ -5,6 +5,7 @@ import { spot } from "../src/core/presets.js";
 import type { Candles } from "../src/core/market.js";
 import type { Score } from "../src/core/sim.js";
 import { amountsFor, planSegments, coinGapBins, withCoinGap } from "../src/deploy/plan.js";
+import { poolEconomics } from "../netlify/lib/economics.mjs";
 
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)!;
@@ -18,10 +19,12 @@ interface PoolInfo {
   mintX: string; mintY: string; decimalsX: number; decimalsY: number; baseFeePct: number;
   name?: string; symX?: string; symY?: string; reserveUsd?: number; priceUsdY?: number;
   depthY?: number[];
+  gtPool?: any; // GeckoTerminal's own record of this pool (24h volume, liquidity, created at), when it has one
 }
 
 let pool: PoolInfo | null = null;
 let candles: Candles | null = null;
+let candleTimes: number[] = []; // unix seconds of each candle in `candles`, for volatility and price change by the clock
 let mode: "pool" | "synthetic" | null = null;
 let worker: Worker | null = null;
 let running = false, finished = false;
@@ -112,6 +115,7 @@ async function openPool(info: PoolInfo, tokenHint?: string, allowShort = false):
   pool.symY = ty?.data?.attributes?.symbol || (pool.mintY === SOL ? "SOL" : "coin");
   pool.priceUsdY = Number(ty?.data?.attributes?.price_usd) || 0;
   const pj = await gt(`networks/solana/pools/${pool.address}`).catch(soft(null));
+  pool.gtPool = pj?.data ?? null;
   const depthUsd = (pool.depthY ?? []).reduce((a, v) => a + v, 0) * (pool.priceUsdY || 0);
   pool.reserveUsd = Number(pj?.data?.attributes?.reserve_in_usd) || depthUsd || 0;
   pool.name = `${pool.symX} / ${pool.symY}`;
@@ -143,6 +147,7 @@ async function openPool(info: PoolInfo, tokenHint?: string, allowShort = false):
   }
   if (rows.length < 300 && !allowShort) throw new Error(`only ${rows.length} candles of trading history so far; try again once the coin has traded for a day or two`);
   candles = short ? null : { close: rows.map((r) => r[4]), volumeUsd: rows.map((r) => r[5]), reserveUsd: pool.reserveUsd || 1 };
+  candleTimes = short ? [] : rows.map((r) => r[0]);
 
   mode = "pool";
   $("ysym").textContent = pool.symY!;
@@ -845,7 +850,7 @@ async function signAndSend(txs: any[], label: (i: number) => string, log: (h: st
 // Coin read: before picking a shape, read the coin the way an LP would. Holders, authorities, trading
 // against liquidity and how hard the price swings set how cautious the shape search is, and the reasons
 // are shown in plain words. Nothing here blocks a deploy except a confirm on real red flags.
-type CoinRead = { lines: string[]; risk: number; flags: string[] };
+type CoinRead = { lines: string[]; risk: number; flags: string[]; solUsd?: number; ageH?: number; vol24?: number; liq?: number };
 async function readCoin(token: string, solIn: number): Promise<CoinRead> {
   // Rug Radar (/api/radar) reads the pool's liquidity from chain: who holds it, what's locked, slow withdrawals
   const radarP: Promise<any> = pool ? Promise.race([fetch(`/api/radar?pool=${pool.address}`).then((r) => (r.ok ? r.json() : null)), sleep(9000).then(() => null)]).catch(() => null) : Promise.resolve(null);
@@ -895,8 +900,99 @@ async function readCoin(token: string, solIn: number): Promise<CoinRead> {
     for (const b of radar.bonds || []) lines.push(`Bonded: ${b.valueSol} SOL locked in a Morph Liquidity Bond for ${b.lockDays} days, unlocks ${new Date(b.unlockAt).toISOString().slice(0, 10)}`);
   }
   risk = Math.round(Math.max(0, Math.min(1.5, risk)) * 10) / 10;
-  return { lines, risk, flags };
+  return { lines, risk, flags, solUsd: solUsd > 0 ? solUsd : undefined, ageH: Number.isFinite(ageH) ? ageH : undefined, vol24: vol > 0 ? vol : undefined, liq: liq > 0 ? liq : undefined };
 }
+
+// ---------------- pool economics (netlify/lib/economics.mjs): does this pool pay, what type, how wide ----------------
+// plain numbers only: toFixed never switches to scientific notation below 1e21
+const usdP = (v: number) => { const s = Math.abs(v).toFixed(2), [i, d] = s.split("."); return `${v < 0 && s !== "0.00" ? "-" : ""}$${i.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${d}`; };
+const pctP = (v: number) => { const a = Math.abs(v), s = a.toFixed(a > 0 && a < 0.01 ? 4 : 2); return `${v < 0 && Number(s) !== 0 ? "-" : ""}${s}%`; };
+
+// From the loaded candles: hourly volatility (stdev of hourly log returns, %) and the coin's price change (in SOL) over
+// the last 24h and 6h. Hours with no trades carry the last price forward. Anything the history can't cover is null.
+function candleStats(): { hourlyVolPct: number | null; change24Pct: number | null; change6Pct: number | null } {
+  const out = { hourlyVolPct: null as number | null, change24Pct: null as number | null, change6Pct: null as number | null };
+  const c = candles?.close ?? [], t = candleTimes;
+  if (!pool || c.length < 2 || t.length !== c.length) return out;
+  const last = t[t.length - 1];
+  // hourly closes over (up to) the last 3 days
+  const h0 = Math.floor(Math.max(t[0], last - 72 * 3600) / 3600), h1 = Math.floor(last / 3600);
+  const hourly: number[] = [];
+  let j = 0, px = NaN;
+  for (let h = h0; h <= h1; h++) {
+    while (j < t.length && t[j] < (h + 1) * 3600) px = c[j++];
+    if (px > 0) hourly.push(px);
+  }
+  let r = hourly.slice(1).map((v, i) => Math.log(v / hourly[i])).filter(Number.isFinite), perHour = 1;
+  if (r.length < 6) {
+    // too young for hourly returns: per-candle returns over the last day, scaled to an hour by the typical candle spacing
+    const w = c.slice(-289), tw = t.slice(-289);
+    const gaps = tw.slice(1).map((v, i) => v - tw[i]).filter((g) => g > 0).sort((a, b) => a - b);
+    const dt = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 300;
+    r = w.slice(1).map((v, i) => Math.log(v / w[i])).filter(Number.isFinite);
+    perHour = 3600 / dt;
+  }
+  if (r.length >= 2) {
+    const m = r.reduce((a, b) => a + b, 0) / r.length;
+    const sd = Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1));
+    const hv = sd * Math.sqrt(perHour) * 100;
+    if (Number.isFinite(hv)) out.hourlyVolPct = hv;
+  }
+  // price change, as the coin's price in SOL (candles are pool token X priced in Y)
+  const coin = (p: number) => (pool!.mintY === SOL ? p : 1 / p);
+  const ago = (secs: number) => {
+    const target = last - secs;
+    if (t[0] > target + 900) return null; // history doesn't reach back that far
+    let i = 0;
+    while (i + 1 < t.length && t[i + 1] <= target) i++;
+    const v = (coin(c[c.length - 1]) / coin(c[i]) - 1) * 100;
+    return Number.isFinite(v) ? v : null;
+  };
+  out.change24Pct = ago(86400); out.change6Pct = ago(6 * 3600);
+  return out;
+}
+
+// Everything poolEconomics needs except the shape's width, from what the page already loaded: GeckoTerminal's record of
+// this pool (24h volume, liquidity, created at; the coin's totals only if it has none), /api/pool's base fee and bin
+// step, the coin read's SOL price, and the candles.
+async function econInputs(token: string, solIn: number, rd: CoinRead | null) {
+  const a = pool!.gtPool?.attributes ?? null, notes: string[] = [];
+  let vol24: number | null = null, liq: number | null = null;
+  if (a) { vol24 = Number(a.volume_usd?.h24); liq = Number(a.reserve_in_usd); }
+  else if (rd?.vol24 && rd?.liq) {
+    vol24 = rd.vol24; liq = rd.liq;
+    notes.push("The price sites don't list this pool yet, so these use the coin's totals across all its markets; this pool will likely see less.");
+  } else liq = pool!.reserveUsd || null;
+  let solUsd = rd?.solUsd ?? 0;
+  if (!(solUsd > 0) && pool!.mintY === SOL) solUsd = pool!.priceUsdY || 0;
+  if (!(solUsd > 0)) solUsd = Number((await gt(`networks/solana/tokens/${SOL}`).catch(() => null))?.data?.attributes?.price_usd) || 0;
+  const cs = candleStats();
+  // not enough candles for a 24h/6h change: GeckoTerminal's own figure, when its base token is the coin (USD, close enough)
+  if (a && gtMint(pool!.gtPool?.relationships?.base_token?.data?.id) === token) {
+    if (cs.change24Pct == null && Number.isFinite(Number(a.price_change_percentage?.h24))) cs.change24Pct = Number(a.price_change_percentage.h24);
+    if (cs.change6Pct == null && Number.isFinite(Number(a.price_change_percentage?.h6))) cs.change6Pct = Number(a.price_change_percentage.h6);
+  }
+  const created = a?.pool_created_at ? Date.parse(a.pool_created_at) : NaN;
+  const ageHours = Number.isFinite(created) ? (Date.now() - created) / 3_600_000 : rd?.ageH ?? null;
+  return {
+    input: { vol24Usd: vol24, poolLiqUsd: liq, feePct: pool!.baseFeePct, solIn, solUsd: solUsd || null, ...cs, ageHours, binStepBps: pool!.binStep },
+    notes,
+  };
+}
+
+// The same shape, wider or narrower: shapes are drawn in fractions of the half-width, so scaling the half-width scales
+// every offset. Kept inside what /api/build accepts (offsets within ±maxR).
+function scaleShape(s: Shape, f: number, maxR: number): Shape {
+  if (!(f > 0) || f === 1) return s;
+  const lo = Math.min(s.halfWidth, s.oneSided ? 3 : 5);
+  return { ...s, halfWidth: Math.max(lo, Math.min(maxR, Math.round(s.halfWidth * f))) };
+}
+// enough positions that none is wider than Meteora's 70 bins (the planner's per-leg limit), and at least the usual 3
+const segsFor = (s: Shape) => Math.max(3, Math.ceil((s.oneSided === "y" ? s.halfWidth : 2 * s.halfWidth + 1) / 70));
+
+const TYPE_LABEL: Record<string, string> = { "sol-bid-ask": "SOL-only bid-ask below the price", "two-sided-narrow": "two-sided, around the price", "sit-out": "sit out", default: "the usual shape" };
+const reasonsOf = (x: { reasons: (string | undefined)[] }) => x.reasons.filter((r): r is string => typeof r === "string" && r !== "");
+const isRegimeLine = (r: string) => /^(Dead pool|Dumping|Trending|Choppy|No clear regime|No recent price)/.test(r);
 
 async function morphIt() {
   if (morphing) return;
@@ -1002,16 +1098,53 @@ async function morphIt() {
       // a SOL-only ladder has no coin side: not a candidate when the user asked to add or buy coin
       ...(wantCoin ? [] : solLadders().map((p) => ({ name: presetLabel(p.name), fit: p.s.fitness, genes: [] as number[], shape: p.shape })))];
     if (!cands.length) cands.push({ name: "Meteora spot ±34 bins", fit: 0, genes: Array.from(encode(spot(34, 1.0))) });
-    const win = cands.reduce((a, b) => (b.fit > a.fit ? b : a));
+    const best = (list: typeof cands) => list.reduce((a, b) => (b.fit > a.fit ? b : a));
+    let win = best(cands);
     S.done(win.name.startsWith("Morph") ? "Morph's evolved shape won" : win.shape ? `a SOL-only Bid-Ask ladder won this time (${esc(win.name.split(", ")[2] ?? "")}): no swap, it only buys below today's price` : `a standard ${esc(win.name.split(" ")[1] ?? "")} shape won this time`);
 
-    // 4) size it to the SOL you put in (plus any of the coin you already hold) and deploy
-    S.step("Deploying your liquidity");
-    const plan = planSegments(win.shape ?? decode(win.genes as unknown as Genes), 3);
+    // 4) pool economics, before anything deposits: will this pool pay at this size, which position type fits, how wide
+    S.step("Checking whether this pool pays");
+    const econ = await econInputs(token, solIn, rd);
+    // position type and width factor don't depend on the shape's width, so they're read first; the figures shown and
+    // the verdict come from a second pass with the final, scaled width
+    const e0 = poolEconomics(econ.input), r0 = reasonsOf(e0);
+    const autoType = coinWant == null && buyPct === 0; // coin options left on automatic: Morph picks the position type
+    const type = e0.positionType;
+    const suggested = r0.find((r) => r.startsWith("Suggested:")) ?? "";
+    const regimeWhy = r0.find(isRegimeLine) ?? "";
+    let solOnly = false, typeNote = "";
+    if (autoType && type === "sol-bid-ask") {
+      solOnly = true;
+      const ladders = cands.filter((c) => c.shape);
+      if (ladders.length && !win.shape) { win = best(ladders); typeNote = ` Using ${esc(win.name)} instead of the top scorer.`; }
+      else if (!ladders.length) typeNote = " No coin goes in, so only the shape's SOL side is filled: it only buys the coin as the price falls.";
+    } else if (autoType && type === "two-sided-narrow" && win.shape) {
+      const twoSided = cands.filter((c) => !c.shape);
+      win = twoSided.length ? best(twoSided) : { name: "Meteora spot ±34 bins", fit: 0, genes: Array.from(encode(spot(34, 1.0))) };
+      typeNote = ` Using ${esc(win.name)} instead of the SOL-only ladder.`;
+    }
+    const typeLine = `Position type: <b>${esc(TYPE_LABEL[type] ?? type)}</b> (${autoType ? "picked automatically" : "suggestion only: keeping your coin options"}). ${esc(suggested.replace(/^Suggested:\s*/, ""))} ${esc(regimeWhy)}${autoType ? typeNote : ""}`;
+
+    // width: the chosen shape, scaled by the economics' width factor, inside /api/build's ±200 bins
+    const baseShape = win.shape ?? decode(win.genes as unknown as Genes);
+    const gap = win.shape ? 0 : coinGapBins(gapPct, pool!.binStep / 10_000);
+    const shape = scaleShape(baseShape, e0.widthFactor, 200 - Math.max(0, gap - 1));
+    const segN = segsFor(shape);
+    const applied = shape.halfWidth / baseShape.halfWidth;
+    const because: string[] = r0.filter((r) => /^(Thin, quiet pool|Deep, busy pool)/.test(r)).map((r) => r.replace(/\.$/, ""));
+    if (e0.poolFeesDayUsd != null && econ.input.poolLiqUsd) {
+      const density = (e0.poolFeesDayUsd / econ.input.poolLiqUsd) * 100, f = Math.min(1.25, Math.max(0.8, Math.pow(density, 0.25)));
+      if (Math.abs(f - 1) >= 0.01) because.push(`the pool pays about ${pctP(density)} of its liquidity in fees a day (1% is neutral), so ${f > 1 ? "a wider" : "a tighter"} shape`);
+    }
+    const widthLine = shape.halfWidth === baseShape.halfWidth
+      ? `Width: unchanged (${segN > 3 ? `${segN} positions, ` : ""}${shape.oneSided ? shape.halfWidth : 2 * shape.halfWidth + 1} bins)${e0.widthFactor !== 1 ? `; the suggested ×${e0.widthFactor.toFixed(2)} rounds to the same bins` : ""}.`
+      : `Width ×${applied.toFixed(2)} (${shape.oneSided ? baseShape.halfWidth : 2 * baseShape.halfWidth + 1} → ${shape.oneSided ? shape.halfWidth : 2 * shape.halfWidth + 1} bins) because ${esc(because.join("; ") || "of the pool's depth and fees")}${Math.abs(applied - e0.widthFactor) > 0.02 ? ` (suggested ×${e0.widthFactor.toFixed(2)}, kept within Meteora's limits)` : ""}.`;
+
+    // size it to the SOL you put in (plus any of the coin you already hold)
+    const plan = planSegments(shape, segN);
     const bal = await (await fetch(`/api/balance?owner=${owner}&mint=${token}`)).json();
     const solIsY = pool!.mintY === SOL, price = pool!.price; // Y per X
     const coinSide: "x" | "y" = solIsY ? "x" : "y";
-    const gap = win.shape ? 0 : coinGapBins(gapPct, pool!.binStep / 10_000);
     const segs = withCoinGap(plan.segments, gap, coinSide);
     const xs = segs.reduce((a, g) => a + g.xValueShare, 0), ys = segs.reduce((a, g) => a + g.yValueShare, 0);
     const symC = esc(solIsY ? pool!.symX : pool!.symY);
@@ -1029,7 +1162,7 @@ async function morphIt() {
     }
     // coin from the wallet: what the user set, or automatically what the shape's coin side needs (up to what they hold)
     const need = solSideShare > 0 ? (solIsY ? (solLiq * xs) / ys / price : (solLiq * price * ys) / xs) : coinHeld;
-    const fromWallet = coinWant != null ? coinWant : coinSideShare > 0 ? Math.min(coinHeld * 0.999, need) : 0;
+    const fromWallet = coinWant != null ? coinWant : solOnly ? 0 : coinSideShare > 0 ? Math.min(coinHeld * 0.999, need) : 0;
     const mkLegs = (coinTotal: number) => {
       const X = solIsY ? (xs > 0 ? coinTotal : 0) : (xs > 0 ? solLiq : 0), Y = solIsY ? (ys > 0 ? solLiq : 0) : (ys > 0 ? coinTotal : 0);
       return segs.map((g) => ({ fromOffset: g.fromOffset, toOffset: g.toOffset,
@@ -1038,6 +1171,42 @@ async function morphIt() {
     };
     let legs = mkLegs(fromWallet + (quote ? quote.minOutCoin : 0));
     if (!legs.length) throw new Error("Nothing to deposit: put in some SOL, or hold some of the coin.");
+
+    // the economics for the position as planned: its real width in bins (only the sides that get filled)
+    const ec = poolEconomics({ ...econ.input, widthBins: legs.reduce((a, l) => a + l.toOffset - l.fromOffset + 1, 0) });
+    const verdictLabel: Record<string, string> = { pays: "pays", thin: "thin: won't pay much at this size", "no-fees": "not a fee opportunity right now" };
+    const fig = (label: string, v: string | null) => (v == null ? "" : `<span style="display:inline-block;margin-right:12px">${label} <b>${v}</b></span>`);
+    const small = (t: string) => `<span style="display:block;font-size:.92em;opacity:.85">${t}</span>`;
+    const block = [
+      `<span style="display:block;margin-top:4px"><b>Pool economics</b></span>`,
+      `<span style="display:block">${[
+        fig("pool fees/day", ec.poolFeesDayUsd != null ? usdP(ec.poolFeesDayUsd) : "unknown"),
+        fig("your share", ec.yourShare != null ? pctP(ec.yourShare * 100) : null),
+        fig("you'd earn", ec.yourFeesDayUsd != null ? `${usdP(ec.yourFeesDayUsd)}/day` : null),
+        fig("of your position", ec.yourFeesDayPct != null ? `${pctP(ec.yourFeesDayPct)}/day` : null),
+        fig("rough IL", ec.ilDayPct != null ? `${pctP(ec.ilDayPct)}/day` : null),
+        fig("net", ec.netDayPct != null ? `${pctP(ec.netDayPct)}/day` : null),
+        fig("verdict", esc(verdictLabel[ec.verdict] ?? ec.verdict)),
+      ].join("")}</span>`,
+      ...[...econ.notes, ...reasonsOf(ec).filter((r) => !/^(Suggested:|Width:)/.test(r))].map((r) => small(esc(r))),
+      `<span style="display:block;margin-top:4px">${typeLine}</span>`,
+      `<span style="display:block">${widthLine}</span>`,
+      autoType && type === "two-sided-narrow" && !(fromWallet > 0) ? small("You hold none of the coin, so only the SOL side fills. For both sides, open Coin options and tick \u201cAlso buy some of the coin\u201d.") : "",
+    ].join("");
+    S.done(block);
+    // the gate: nothing has been signed for the deposit yet, and nothing is unless these are answered
+    const netTxt = ec.netDayPct != null ? `about ${pctP(ec.netDayPct)} a day after impermanent loss` : "Morph couldn't estimate it from the data available";
+    if (ec.verdict === "no-fees" || (autoType && type === "sit-out")) {
+      const why = ec.verdict === "no-fees" ? (ec.regime === "dead" ? regimeWhy : `It would earn ${netTxt}.`) : regimeWhy;
+      const ok = await confirmBox(`<b>This isn't a fee opportunity right now.</b> ${esc(why)}<br><br>Morph recommends <b>not depositing</b> into this pool now. Press "Deposit anyway" only if you want to go ahead regardless.`, { yes: "Deposit anyway", no: "Don't deposit" });
+      if (!ok) throw new Error("Stopped: Morph recommends not depositing here right now. Nothing was deposited.");
+      S.note("You chose to deposit anyway.");
+    } else if (ec.verdict === "thin") {
+      const ok = await confirmBox(`This pool won't pay much at this size (${esc(netTxt)}). Deploy a minimal position, or skip?<br><br><small>Deploy uses the ${esc(fmt(solIn))} SOL you set; for a smaller position, skip and lower it.</small>`, { yes: "Deploy", no: "Skip", focusYes: true });
+      if (!ok) throw new Error("Skipped: this pool won't pay much at this size. Nothing was deposited.");
+    }
+
+    S.step("Deploying your liquidity");
     const span = plan.halfWidth * 2 + 1 + gap;
     let newArrays = created ? Math.ceil(span / 70) + 1 : 0;
     // an existing (often thin) pool can also be missing bin arrays over this range: the deposit creates them and
@@ -1076,11 +1245,11 @@ async function morphIt() {
     try { opened = await openLegs(owner, legs, (h) => S.note(h), (s) => S.live(s)); }
     catch (e: any) {
       // stopped or failed partway: remember the positions that did open, so re-morph can find them
-      const part = strategyFromGenes(owner, e?.opened ?? [], win.genes, 3, win.shape, gap, coinSide);
+      const part = strategyFromGenes(owner, e?.opened ?? [], win.genes, segN, shape, gap, coinSide);
       if (part && e?.opened?.length) storeStrategy(part);
       throw e;
     }
-    const st = strategyFromGenes(owner, opened, win.genes, 3, win.shape, gap, coinSide); if (st) storeStrategy(st);
+    const st = strategyFromGenes(owner, opened, win.genes, segN, shape, gap, coinSide); if (st) storeStrategy(st);
     S.done();
 
     // 5) keep re-morphing as the chart moves
@@ -1095,11 +1264,11 @@ async function morphIt() {
   } finally { morphing = false; ($("morphit") as HTMLButtonElement).disabled = false; }
 }
 
-function confirmBox(html: string): Promise<boolean> {
+function confirmBox(html: string, opts: { yes?: string; no?: string; focusYes?: boolean } = {}): Promise<boolean> {
   return new Promise((res) => {
     const d = document.createElement("dialog");
     d.style.cssText = "border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);max-width:440px;padding:22px";
-    d.innerHTML = `<p style="margin-top:0">${html}</p><div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px"><button class="btn" value="no">Cancel</button><button class="btn primary" value="yes">Continue</button></div>`;
+    d.innerHTML = `<p style="margin-top:0">${html}</p><div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px"><button class="btn" value="no">${esc(opts.no ?? "Cancel")}</button><button class="btn primary" value="yes"${opts.focusYes ? " autofocus" : ""}>${esc(opts.yes ?? "Continue")}</button></div>`;
     document.body.append(d);
     d.addEventListener("click", (e) => { const v = (e.target as HTMLButtonElement).value; if (v) { d.close(); d.remove(); res(v === "yes"); } });
     d.addEventListener("cancel", () => { d.remove(); res(false); });
