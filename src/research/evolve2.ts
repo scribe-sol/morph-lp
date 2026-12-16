@@ -16,6 +16,7 @@ import { GENE_COUNT, Genes } from "../core/genome.js";
 import { presetGrid } from "../core/presets.js";
 import { decodePolicy, median, Mode, neutralRiskGenes, POLICY_GENE_COUNT, PolicyScore, RISK_GENES, scorePolicy, simulatePolicy, starterRiskGenes, Window } from "../core/policy.js";
 import { makeRng } from "../core/rng.js";
+import { LIVE_COSTS } from "../core/sim.js";
 
 const arg = (k: string, d: string) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const MODE = arg("mode", "lp") as Mode;
@@ -23,6 +24,10 @@ const GENS = Number(arg("gens", "30")), POP = Number(arg("pop", "40")), SEED = N
 const OUT = arg("out", "results/evolution2");
 const WIN = 336, STRIDE = 168; // 7-day windows of 30-minute candles, every 3.5 days
 const MY_POSITION_USD = 2000; // the LP being simulated, for its share of the pool
+// Every cost a live keeper pays (network + priority fees per move, opening/closing, position rent held outside the
+// pool), charged on a deposit of MY_POSITION_USD at --sol-usd. --no-costs reproduces the older, cost-free results.
+const SOL_USD = Number(arg("sol-usd", "150"));
+const COSTS = process.argv.includes("--no-costs") ? {} : { ...LIVE_COSTS, depositSol: MY_POSITION_USD / SOL_USD };
 
 type Coin = { symbol: string; role: string; pool: string; binStep: number; tvlUsd: number; t: number[]; close: number[]; vol: number[] };
 
@@ -38,7 +43,7 @@ function load(): Coin[] {
 function windows(c: Coin): Window[] {
   const out: Window[] = [];
   const tvl = Math.max(20_000, c.tvlUsd);
-  const sim = { binStep: c.binStep / 10_000, baseFee: c.binStep / 10_000, myShare: MY_POSITION_USD / tvl };
+  const sim = { ...COSTS, binStep: c.binStep / 10_000, baseFee: c.binStep / 10_000, myShare: MY_POSITION_USD / tvl };
   for (let s = 0; s + WIN <= c.close.length; s += STRIDE) {
     const p0 = Math.log(c.close[s]);
     const logp = new Float64Array(WIN), vol = new Float64Array(WIN);
@@ -131,7 +136,7 @@ const pol = decodePolicy(best.genes);
 const risk = Object.fromEntries(Object.entries(pol.risk).map(([k, v]) => [k, typeof v === "number" ? +v.toFixed(3) : v]));
 const result = {
   mode: MODE, generatedAt: new Date().toISOString(), seconds: Math.round((Date.now() - t0) / 1000),
-  setup: { windowDays: 7, strideDays: 3.5, candle: "30m", positionUsd: MY_POSITION_USD, generations: GENS, population: POP, seed: SEED, crashRule: "price 40%+ below the window's start at some point", survival: "never trails holding 50/50 by more than 10% on a training crash window", fitness: "median excess vs holding 50/50 minus 0.5 × spread" },
+  setup: { costs: COSTS, windowDays: 7, strideDays: 3.5, candle: "30m", positionUsd: MY_POSITION_USD, generations: GENS, population: POP, seed: SEED, crashRule: "price 40%+ below the window's start at some point", survival: "never trails holding 50/50 by more than 10% on a training crash window", fitness: "median excess vs holding 50/50 minus 0.5 × spread" },
   trainCoins: train.map((c) => c.symbol), testCoins: test.map((c) => c.symbol),
   evolved: { genes: best.genes.map((g) => +g.toFixed(4)), shape: pol.shape, risk, train: best.s, test: judge(best.genes, testW) },
   oldMorph: { train: oldBest.s, test: judge(oldBest.genes, testW) },
