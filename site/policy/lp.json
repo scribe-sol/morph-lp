@@ -1,0 +1,32 @@
+{
+  "mode": "lp",
+  "genes": {
+    "exitDrawdown": 0,
+    "reenterCooldownSteps": 121,
+    "reenterCalm": 0.008,
+    "coinCap": 0.368,
+    "trendTilt": 0.275,
+    "deriskSpeed": 6,
+    "pumpWidth": 1.625,
+    "pumpSlow": 0.203,
+    "pumpCoinCap": 0.259,
+    "quietMove": "stay",
+    "exitTo": "half",
+    "reenterCooldownHours": 60.5
+  },
+  "source": "evolved:2026-12-15T07:58:02.683Z",
+  "allowExit": false,
+  "candleMinutes": 30,
+  "note": "genes.coinCap is a ceiling: the keeper uses the lower of it and settings.coinCap (the user's choice, default 0).",
+  "forced": {
+    "exitDrawdown": {
+      "evolved": 0.042,
+      "exported": 0
+    }
+  },
+  "test": {
+    "coins": 13,
+    "medianVsHoldPct": 0.08,
+    "beatHoldCoins": 9
+  }
+}
