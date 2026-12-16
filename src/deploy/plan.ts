@@ -26,9 +26,12 @@ export interface DeployPlan {
 }
 
 export function planSegments(shape: Shape, maxSegments = 6): DeployPlan {
-  const w = render(shape);
+  const full = render(shape);
   const R = shape.halfWidth;
-  // a SOL-only ladder has nothing at or above the price: plan only the bins below it
+  // a SOL-only ladder has nothing at or above the price: plan only the bins below it;
+  // a token sell wall has nothing at or below the price: plan only the bins above it (offsets shifted back below)
+  const skip = shape.oneSided === "x" ? R + 1 : 0;
+  const w = skip ? full.subarray(skip) : full;
   const n = shape.oneSided === "y" ? R : w.length;
   const K = Math.min(maxSegments, n);
   // prefix sums for O(1) segment SSE
@@ -61,11 +64,11 @@ export function planSegments(shape: Shape, maxSegments = 6): DeployPlan {
     let xv = 0, yv = 0;
     for (let i = a; i < b; i++) {
       err += Math.abs(w[i] - flat);
-      const off = i - R;
+      const off = i + skip - R;
       if (off > 0) xv += flat; else if (off < 0) yv += flat; else { xv += flat / 2; yv += flat / 2; }
     }
     xs += xv; ys += yv;
-    return { fromOffset: a - R, toOffset: b - 1 - R, valueShare: share, xValueShare: xv, yValueShare: yv };
+    return { fromOffset: a + skip - R, toOffset: b - 1 + skip - R, valueShare: share, xValueShare: xv, yValueShare: yv };
   });
   return { halfWidth: R, segments, fidelity: 1 - err / 2, xValueShare: xs, yValueShare: ys };
 }
