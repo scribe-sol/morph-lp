@@ -64,6 +64,11 @@
   status = 200
 
 [[redirects]]
+  from = "/run"
+  to = "/run.html"
+  status = 200
+
+[[redirects]]
   from = "/me"
   to = "/me.html"
   status = 200

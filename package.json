@@ -4,7 +4,7 @@
   "description": "Liquidity that evolves its own shape — evolutionary liquidity distributions for Meteora DLMM on Solana",
   "main": "index.js",
   "scripts": {
-    "test": "tsx test/run.ts",
+    "test": "tsx test/run.ts && tsx test/hosted.ts",
     "build": "tsc",
     "morph": "tsx src/cli.ts",
     "site": "tsx site/build.ts"
