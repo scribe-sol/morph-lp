@@ -12,6 +12,7 @@ import { Keypair, PublicKey, VersionedTransaction, ComputeBudgetProgram } from "
 import BN from "bn.js";
 import { withPriority, livePriority, capCompute, snapCompute, snapLimitUp, oneComputeBudget } from "./dlmm.mjs";
 import { pickPdaPositions, openPdaPositionTx } from "./pdapos.mjs";
+import { legsForHeld } from "./mix.mjs";
 // What a single open (init position + add, up to 69 bins) or withdraw (remove + claim + close) needs at most.
 // Measured on mainnet: 54k to 254k units. The SDK falls back to 1.4M when it can't simulate (the tokens
 // only reach the wallet after the withdraw), and priority fees are charged on that limit.
@@ -42,6 +43,11 @@ export async function fitCompute(conn, tx, cap) {
     return limit;
   } catch { restore(); return null; }
 }
+
+const SOL_MINT = "So11111111111111111111111111111111111111112";
+export const MIXES = ["sol", "token", "both"];
+export const MAX_SWAP_PCT = 50; // a mix swap never moves more than this share of the value
+const HELD_MIN_SHARE = 0.01;    // with `mix`, a side worth at least 1% of the value gets legs (less is dust, not worth a position)
 
 const big = (v) => BigInt(typeof v === "string" ? v : v?.toString?.() ?? "0");
 const toUnits = (v, d) => new BN(BigInt(Math.max(0, Math.floor(v * 10 ** d))).toString());
@@ -120,9 +126,20 @@ export async function positionsOf(dlmm, owner, only) {
  * pdaPositions (website opt-in, never the keeper): reopen each segment at a program address (initialize_position_pda)
  * that the wallet alone signs for; opened[].pda says which. A segment wider than PDA_MAX_WIDTH, or whose nearby
  * addresses are all taken, keeps the position-key path (positionKeys, else a fresh key).
+ *
+ * mix ("sol" | "token" | "both", optional): the owner's deposit choice. Without it everything below behaves exactly as
+ * before (coinTarget, maxSwapPct and allowSell are ignored). With it:
+ *   - whatever the wallet holds after the withdraw is reopened (legsForHeld): a one-sided shape that was traded
+ *     through gets mirrored legs for the other token instead of leaving it in the wallet;
+ *   - the swap runs only if allowSwap (old behaviour, toward the shape's mix), or coinTarget (0–1) is set and the coin
+ *     share is below it (buy coin toward it), or a sale is due and allowSell === true (sell coin toward coinTarget, or
+ *     toward the shape's mix when no coinTarget). A mix swap moves at most maxSwapPct (≤ 50, default 50) % of the value.
+ *   - the result adds mix, heldLegs (the legs actually filled) and swap.reason ("allowSwap" | "coinTarget" | "allowSell").
+ * Coin vs SOL: coinIsX = mintX is not wrapped SOL (same rule as functions/rebalance.mjs); see mix.mjs for the sides.
  */
-export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [], centerBinId = null, holdBack = 0, noScale = false, feeKeep = 0, positionKeys = null, allowSwap = false, pdaPositions = false }) {
+export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePct = 1, keep = 0.995, addX = 0, addY = 0, preTxs = [], centerBinId = null, holdBack = 0, noScale = false, feeKeep = 0, positionKeys = null, allowSwap = false, pdaPositions = false, mix = null, coinTarget = null, maxSwapPct = null, allowSell = false }) {
   if (!Array.isArray(legs) || !legs.length) throw new Error("no shape to rebalance into");
+  const withMix = MIXES.includes(mix);
   await dlmm.refetchStates();
   const vol = volatilityOf(dlmm);
   if (!noScale) legs = scaleLegs(legs, vol.factor);
@@ -154,9 +171,9 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
   let X = before.amountX + before.feeX - keptFees.x + Math.max(0, addX), Y = before.amountY + before.feeY - keptFees.y + Math.max(0, addY);
   // coin can only sit at or above price, SOL at or below: count each side's share only where it can go
   const centre = Number.isInteger(centerBinId) ? centerBinId : activeBin.binId;
-  const xs = legs.reduce((s, l) => s + (centre + l.toOffset >= activeBin.binId ? l.xValueShare : 0), 0);
-  const ys = legs.reduce((s, l) => s + (centre + l.fromOffset <= activeBin.binId ? l.yValueShare : 0), 0);
-  const V = X * price + Y, wantXValue = (V * xs) / (xs + ys);
+  const xs0 = legs.reduce((s, l) => s + (centre + l.toOffset >= activeBin.binId ? l.xValueShare : 0), 0);
+  const ys0 = legs.reduce((s, l) => s + (centre + l.fromOffset <= activeBin.binId ? l.yValueShare : 0), 0);
+  const V = X * price + Y, wantXValue = (V * xs0) / (xs0 + ys0);
   const gap = X * price - wantXValue; // >0: too much X
   let swap = null;
   // The swap is quoted now but runs after the withdrawal. If most of the pool is our own liquidity,
@@ -170,12 +187,32 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
   } catch { /* unknown: be safe */ }
   // A re-morph rebuilds from what the wallet holds (coin above price, SOL below) and doesn't swap,
   // unless the caller asks for it: swapping through the pool just withdrawn from buys high and sells low.
-  if (allowSwap && Math.abs(gap) > V * 0.01 && ownShare < 0.5) {
+  // move: the value (in Y) to swap, >0 = X→Y. Without mix only allowSwap can set it (as before).
+  let move = allowSwap ? gap : 0, reason = allowSwap ? "allowSwap" : null;
+  if (withMix && !allowSwap && V > 0) {
+    const coinIsX = dlmm.tokenX.publicKey.toBase58() !== SOL_MINT;
+    const coinV = coinIsX ? X * price : Y, share = coinV / V;
+    const cap = V * Math.min(MAX_SWAP_PCT, Math.max(0, Number.isFinite(maxSwapPct) ? maxSwapPct : MAX_SWAP_PCT)) / 100;
+    const target = Number.isFinite(coinTarget) ? Math.min(1, Math.max(0, coinTarget)) : null;
+    // coin value to buy (>0) or sell (<0)
+    let coinMove = 0;
+    if (target != null && share < target) { coinMove = (target - share) * V; reason = "coinTarget"; }
+    else if (allowSell === true && target != null && share > target) { coinMove = (target - share) * V; reason = "allowSell"; }
+    else if (allowSell === true && target == null) {
+      const shapeCoinGap = coinIsX ? gap : -gap; // >0: more coin than the shape wants
+      if (shapeCoinGap > 0) { coinMove = -shapeCoinGap; reason = "allowSell"; }
+    }
+    coinMove = Math.sign(coinMove) * Math.min(Math.abs(coinMove), cap);
+    // selling coin is X→Y when coin is X; buying coin is X→Y when SOL is X
+    move = coinIsX ? -coinMove : coinMove;
+    if (!coinMove) reason = null;
+  }
+  if (move && Math.abs(move) > V * 0.01 && ownShare < 0.5) {
     // In a thin or brand-new pool (often only your own liquidity, now withdrawn) there may be nothing
     // to swap against. Then skip the swap and reopen with the mix you have: X above price, Y below.
     try {
-      const swapForY = gap > 0;
-      const inAmt = swapForY ? gap / price : -gap;
+      const swapForY = move > 0;
+      const inAmt = swapForY ? move / price : -move;
       const inUnits = toUnits(inAmt, swapForY ? decX : decY);
       const arrays = await dlmm.getBinArrayForSwap(swapForY, 6);
       const q = dlmm.swapQuote(inUnits, swapForY, new BN(Math.round(slippagePct * 100)), arrays);
@@ -191,10 +228,22 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
         });
         txs.push(tx); kinds.push("swap"); signers.push(null);
         if (swapForY) { X -= used; Y += minOut; } else { Y -= used; X += minOut; }
-        swap = { direction: swapForY ? "X→Y" : "Y→X", in: used, minOut, priceImpactPct: impact };
+        swap = { direction: swapForY ? "X→Y" : "Y→X", in: used, minOut, priceImpactPct: impact, ...(withMix ? { reason } : {}) };
       }
     } catch { /* not enough liquidity to swap against: reopen with the current mix */ }
   }
+
+  // With a mix, everything held goes back in: a side the shape has no legs for gets the other side's legs mirrored
+  // (e.g. coin bought through a SOL bid wall becomes a coin sell wall above price), instead of staying in the wallet.
+  let xs = xs0, ys = ys0;
+  if (withMix) {
+    const Vnow = X * price + Y;
+    const held = (v) => v > 0 && Vnow > 0 && v / Vnow >= HELD_MIN_SHARE;
+    legs = legsForHeld(legs, held(X * price), held(Y));
+    xs = legs.reduce((s, l) => s + (centre + l.toOffset >= activeBin.binId ? l.xValueShare : 0), 0);
+    ys = legs.reduce((s, l) => s + (centre + l.fromOffset <= activeBin.binId ? l.yValueShare : 0), 0);
+  }
+  const heldLegs = [];
 
   // 3) reopen the same shape on the current active bin (a hair under 100% to absorb rounding and fees).
   // centerBinId: centre the shape on another bin (a satellite pool follows the main pool's price).
@@ -208,6 +257,7 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
     const amountY = lo > activeBin.binId || ys <= 0 ? 0 : (Y * use * l.yValueShare) / ys;
     if (amountX <= 0 && amountY <= 0) continue;
     plan.push({ lo, hi, amountX, amountY });
+    if (withMix) heldLegs.push({ fromOffset: l.fromOffset, toOffset: l.toOffset, xValueShare: l.xValueShare, yValueShare: l.yValueShare, ...(l.mirrored ? { mirrored: true } : {}) });
   }
   // pdaPositions: a free program address per segment, picked up front (one account lookup). An old position this
   // batch closes still exists now, so a reopen on exactly the same bins is nudged instead of reusing its address.
@@ -254,7 +304,7 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
   // withdrawal earlier in the batch frees up) keeps its cap. Done before anything signs: signatures cover the limit.
   await Promise.all(txs.map((t, i) => fitCompute(conn, t, kinds[i] === "withdraw" || kinds[i] === "open" ? FIT_CAP : null)));
   txs.forEach((t, i) => { snapCompute(t); if (signers[i]) t.partialSign(signers[i]); });
-  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: noScale ? null : vol, heldBack: hb, compounded: { feeX: before.feeX - keptFees.x, feeY: before.feeY - keptFees.y }, keptFees, added: { x: addX, y: addY } };
+  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: noScale ? null : vol, heldBack: hb, compounded: { feeX: before.feeX - keptFees.x, feeY: before.feeY - keptFees.y }, keptFees, added: { x: addX, y: addY }, ...(withMix ? { mix, heldLegs } : {}) };
 }
 
 export const asPubkey = (s) => new PublicKey(s);

@@ -14,11 +14,12 @@ export const HOSTED_ACTIONS = ["enroll", "withdraw", "resume"];
 export const SIGN_WINDOW_MS = 10 * 60_000; // a signed request is good for 10 minutes
 
 /**
- * What the owner signs. genome / router: the options chosen with the request (lines only when given).
+ * What the owner signs. genome / router / mix / deposit: the options chosen with the request (lines only when given;
+ * pass them through cleanHostedOptions first, so both sides print exactly the same numbers).
  * @param {string} action
- * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean }} p
+ * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean, mix?: string, deposit?: { sol: number, coin: number, price: number, at: number } }} p
  */
-export function hostedMessage(action, { owner, pool, at, genome, router }) {
+export function hostedMessage(action, { owner, pool, at, genome, router, mix, deposit }) {
   const what = {
     enroll: "Create my Morph keeper wallet for this pool. Morph Guardian may run the keeper in it: Meteora moves in this pool only, money out only to my wallet.",
     withdraw: "Stop my hosted Morph keeper and send everything in its keeper wallet back to my wallet.",
@@ -26,7 +27,9 @@ export function hostedMessage(action, { owner, pool, at, genome, router }) {
   }[action];
   if (!what) throw new Error("unknown action");
   const opts = (genome != null && genome !== "" ? `genome: ${genomeLine(genome)}\n` : "")
-    + (typeof router === "boolean" ? `multi-pool router: ${router ? "on (moves liquidity between this coin's pools)" : "off"}\n` : "");
+    + (typeof router === "boolean" ? `multi-pool router: ${router ? "on (moves liquidity between this coin's pools)" : "off"}\n` : "")
+    + (MIXES.includes(mix) ? `deposit mix: ${MIX_NAMES[mix]}\n` : "")
+    + (deposit && typeof deposit === "object" ? `deposit: ${plainNumber(deposit.sol)} SOL + ${plainNumber(deposit.coin)} coins at ${plainNumber(deposit.price)} SOL per coin, time ${plainNumber(deposit.at)}\n` : "");
   return `Morph hosted keeper: ${action}\n${what}\nwallet: ${owner}\npool: ${pool}\n${opts}time: ${at}`;
 }
 
@@ -67,7 +70,49 @@ export function cleanHostedOptions(b = {}) {
     if (typeof b.router !== "boolean") return { options: {}, error: "router must be true or false" };
     options.router = b.router;
   }
+  if (b?.mix != null) {
+    if (!MIXES.includes(b.mix)) return { options: {}, error: "mix must be sol, token or both" };
+    options.mix = b.mix;
+  }
+  if (b?.deposit != null) {
+    const d = cleanDeposit(b.deposit);
+    if (!d) return { options: {}, error: "deposit must be { sol, coin, price, at } with plain numbers of 0 or more" };
+    options.deposit = d;
+  }
   return { options, error: null };
+}
+
+// ---- Deposit choice: what goes into the pool (SOL only, tokens only, or both) and what the owner put in ----
+// A new hosted keeper gets mix "sol" unless the owner chose otherwise. Keepers from before this option have no mix
+// in their settings, and the keeper then behaves exactly as it always did.
+export const MIXES = ["sol", "token", "both"];
+const MIX_NAMES = { sol: "SOL only", token: "tokens only", both: "SOL + tokens" };
+const DEP_MAX = { sol: 1e7, coin: 1e15, price: 1e9, at: 1e14 };
+const p12 = (x) => { const n = Number(Number(x).toPrecision(12)); return Math.abs(n) < 1e-18 ? 0 : n; };
+
+/** { sol, coin, price, at } as plain numbers of 0 or more (12 significant digits; at in whole ms), or null. */
+export function cleanDeposit(d) {
+  if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+  const out = {};
+  for (const k of ["sol", "coin", "price", "at"]) {
+    const v = d[k] == null || d[k] === "" ? 0 : d[k];
+    if (typeof v !== "number" && typeof v !== "string") return null;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > DEP_MAX[k]) return null;
+    out[k] = k === "at" ? Math.round(n) : p12(n);
+  }
+  return out;
+}
+
+/** A number written out in full (never 1.8e-7), the same in every browser and in Node. */
+export function plainNumber(x) {
+  const n = Number(x);
+  if (!Number.isFinite(n)) return "0";
+  if (n === 0) return "0";
+  const a = Math.abs(n);
+  if (a >= 1e-6 && a < 1e21) return String(n);
+  if (a >= 1e21) return BigInt(Math.round(n)).toString();
+  return n.toFixed(20).replace(/0+$/, "").replace(/\.$/, "") || "0";
 }
 
 const pc1 = (x) => `${Math.round(x * 1000) / 10}%`;
@@ -108,5 +153,8 @@ export function hostedSettingsSummary(s = {}) {
     else if (g) out.genome = { name: g.name, widths: g.widths, weights: g.weights, from: genomeId(g.origin) };
   }
   if (typeof s.router === "boolean") out.router = s.router;
+  if (MIXES.includes(s.mix)) out.mix = s.mix;
+  const d = s.deposit != null ? cleanDeposit(s.deposit) : null;
+  if (d) out.deposit = d;
   return out;
 }
