@@ -6,11 +6,12 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
-import { PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
+import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, createCloseAccountInstruction, getMint } from "@solana/spl-token";
 import { coinRefusal, TOKEN } from "../netlify/lib/token22.mjs";
 import { hostedMessage, guardianMessage, SIGN_WINDOW_MS } from "../netlify/lib/hosted.mjs";
 import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile } from "./turnkey.mjs";
+import { payOutSharedFees } from "./sharedfees.mjs";
 import { SOL_MINT, P } from "./policy.mjs";
 import { policyVersion, selftestFile } from "./selftest.mjs";
 import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
@@ -34,6 +35,21 @@ export function startHosted({ dir, cfg, me, conn, say }) {
   const loadRec = (owner, pool) => { try { return JSON.parse(readFileSync(recFile(owner, pool), "utf8")); } catch { return null; } };
   const saveRec = (r) => writeFileSync(recFile(r.owner, r.pool), JSON.stringify(r, null, 2), { mode: 0o600 });
   const kids = new Map(); // keeper -> { proc, stop }
+
+  // Creator fees: if the owner made the keeper wallet a pump.fun fee recipient, the Guardian pays the shares out
+  // (permissionless, Guardian pays the network fee) every 30 minutes; the SOL lands in the keeper wallet and the
+  // keeper adds it to the pool. Runs in the background so a slow RPC never holds up the other keepers.
+  let guardianKp = null;
+  try { guardianKp = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(join(dir, "guardian-key.json"), "utf8")))); } catch {}
+  const feeAt = new Map(), feeBusy = new Set();
+  function payFees(rec) {
+    if (!guardianKp || feeBusy.has(rec.keeper) || Date.now() - (feeAt.get(rec.keeper) || 0) < 30 * 60_000) return;
+    feeBusy.add(rec.keeper); feeAt.set(rec.keeper, Date.now());
+    payOutSharedFees({ conn, mint: rec.coin, keeper: rec.keeper, payer: guardianKp })
+      .then((r) => { if (r.sent) { say(`hosted: creator fees paid out for ${rec.keeper.slice(0, 4)}…: ${(r.keeperLamports / 1e9).toFixed(4)} SOL to the keeper wallet (${r.sent})`); try { appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "creator-fees", owner: rec.owner, pool: rec.pool, keeper: rec.keeper, sig: r.sent, lamports: r.keeperLamports, at: Date.now() }) + "\n"); } catch {} } })
+      .catch((e) => say(`hosted: creator fees for ${rec.keeper.slice(0, 4)}…: ${e.message}`))
+      .finally(() => feeBusy.delete(rec.keeper));
+  }
 
   // notes are public on the site: keep them short and free of links or long ids from error messages
   const clean = (s) => String(s || "").replace(/https?:\/\/\S+/g, "[link]").replace(/[0-9a-f-]{32,}/gi, "[id]").slice(0, 160);
@@ -82,7 +98,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       const w = await createKeeperWallet({ key: tk, orgId: cfg.turnkeyOrgId, owner: k.owner, pool: k.pool, mintX, mintY, coinProgram,
         onSubOrg: (subOrgId, keeper) => appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "sub-org", owner: k.owner, pool: k.pool, subOrgId, keeper, at: Date.now() }) + "\n") });
       saveRec({ owner: k.owner, pool: k.pool, mintX, mintY, coin, coinProgram, decimals, ...w, createdAt: Date.now(), stopped: false, handled: at });
-      await report({ owner: k.owner, pool: k.pool, status: "ready", keeper: w.keeper, subOrgId: w.subOrgId, note: "Send SOL (and the coin, if you like) to your keeper wallet to start." });
+      await report({ owner: k.owner, pool: k.pool, status: "ready", keeper: w.keeper, subOrgId: w.subOrgId, note: "Send SOL to your keeper wallet to start." });
     } catch (e) {
       // a half-made wallet is kept on record (never remade or reused automatically) so it can be checked by hand
       if (e.subOrgId) saveRec({ owner: k.owner, pool: k.pool, subOrgId: e.subOrgId, keeper: e.keeper || null, broken: true, error: String(e.message).slice(0, 200), createdAt: Date.now(), stopped: true, handled: at });
@@ -95,8 +111,8 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     return {
       site: cfg.site, pool: rec.pool, coin: rec.coin, devWallet: rec.keeper,
       hosted: { keeper: rec.keeper, owner: rec.owner, subOrgId: rec.subOrgId, turnkeyKeyFile: tkKeyFile(dir), guardianKeyFile: join(dir, "guardian-key.json") },
-      checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 12, slippagePct: 1,
-      swarm: { enabled: false }, shape: { engine: "site" }, jarvis: { enabled: true },
+      checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 24, slippagePct: 1, // the downloadable keeper's defaults
+      swarm: { enabled: true, generationMinutes: 60, netFitness: true }, jarvis: { enabled: true },
       creatorFeesToPool: false, topUpAtSol: 0, marketMaker: { enabled: false }, backstopPool: { enabled: false }, lastStand: { enabled: false },
       armor: { enabled: true, rangeRescue: true, rescuePerDay: 6, autoCompound: true, compoundAtSol: 0.03, compoundEveryHours: 3 },
       launchArmor: { enabled: true }, feeLadder: { enabled: false }, auto: { enabled: true, locked: [] },
@@ -223,9 +239,10 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           continue;
         }
         if (rAt && rAt > (rec.handled || 0)) { rec = { ...rec, stopped: false, handled: rAt }; saveRec(rec); }
+        if (!rec.stopped && kids.has(rec.keeper) && rec.coin) payFees(rec); // pump.fun shared creator fees -> keeper wallet
         if (!rec.stopped && !kids.has(rec.keeper) && k.status !== "withdrawing") {
           startKid(rec);
-          if (k.status !== "running") await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: "Running. If you haven't yet, send SOL (and the coin, if you like) to your keeper wallet." });
+          if (k.status !== "running") await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: "Running." });
         }
       } catch (e) { say(`hosted: ${k.owner?.slice(0, 4)}…: ${e.message}`); }
     }

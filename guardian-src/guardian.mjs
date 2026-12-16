@@ -300,6 +300,25 @@ else if (cmd === "turnkey-diag") {
     catch (e) { console.log(`theft check: ${refusedByTurnkey(e) ? "refused (good)" : "NOT counted as a refusal"} | ${e.name} code=${e.code ?? "-"} status=${e.activityStatus ?? "-"} | ${String(e.message).slice(0, 160)}`); }
   })().catch((e) => { console.error(`diag stopped: ${e.message}`); process.exit(1); });
 }
+else if (cmd === "fees-check") {
+  // read-only: does this hosted keeper receive the coin's pump.fun creator fees, and is a payout due? Sends nothing.
+  (async () => {
+    const cfg = loadConfig(), keeper = String(process.argv[3] || "");
+    const { readdirSync } = await import("node:fs");
+    const f = readdirSync(join(DIR, "hosted")).find((n) => n.endsWith(".json") && JSON.parse(readFileSync(join(DIR, "hosted", n), "utf8")).keeper === keeper);
+    if (!f) throw new Error("no hosted keeper with that wallet");
+    const rec = JSON.parse(readFileSync(join(DIR, "hosted", f), "utf8"));
+    const { sharedFeeStatus } = await import("./sharedfees.mjs");
+    const conn = new Connection(cfg.rpc, "confirmed");
+    const st = await sharedFeeStatus(conn, rec.coin, keeper);
+    console.log(`coin ${rec.coin.slice(0, 6)}…: keeper is ${st.shared ? `a fee recipient (${st.shareBps / 100}%)` : "NOT a fee recipient yet"}`);
+    if (st.shared) {
+      const sdk = await import("@pump-fun/pump-sdk");
+      const m = await new sdk.OnlinePumpSdk(conn).getMinimumDistributableFee(new PublicKey(rec.coin), new PublicKey(keeper));
+      console.log(`waiting to be paid out: ${Number(m.distributableFees.toString()) / 1e9} SOL (minimum ${Number(m.minimumRequired.toString()) / 1e9}), payout possible: ${m.canDistribute}`);
+    }
+  })().catch((e) => { console.error(`fees-check stopped: ${e.message}`); process.exit(1); });
+}
 else if (cmd === "turnkey-org") {
   const id = String(process.argv[3] || "").trim();
   if (!/^[0-9a-f-]{36}$/.test(id)) { console.error("That doesn't look like a Turnkey organization id."); process.exit(1); }
