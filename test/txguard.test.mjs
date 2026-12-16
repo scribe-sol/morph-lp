@@ -51,4 +51,18 @@ t("priority fee above the cap: refused (1.4M units at 1.5 lamports each = 0.0021
   assert.match(ok(tx(...cb(1_500_000, 1_400_000), add2(myCoin, myWsol))), /priority fee/);
   assert.equal(checkTx(tx(...cb(1_500_000, 1_400_000), add2(myCoin, myWsol)), { me, guardian, maxPrioritySol: 0.003 }), null);
 });
+t("liquidity or fee claims in a pool that isn't this keeper's: refused when the keeper's pools are given", () => {
+  const mine = { me, guardian, pools: [pool.toBase58()] };
+  assert.equal(checkTx(tx(...cb(), add2(myCoin, myWsol), claim2(myCoin, myWsol)), mine), null);
+  const other = R();
+  const addOther = new TransactionInstruction({ programId: DLMM, keys: add2(myCoin, myWsol).keys.map((k, i) => (i === 1 ? m(other) : k)), data: add2(myCoin, myWsol).data });
+  assert.match(checkTx(tx(...cb(), addOther), mine), /isn't this keeper's/);
+});
+t("swaps are refused (a re-morph never swaps)", () => {
+  const swapDisc = Buffer.from("414b3f4ceb5b5b88", "hex");
+  const sw = new TransactionInstruction({ programId: DLMM, keys: [m(pool), m(DLMM, false), m(R()), m(R()), m(myWsol), m(myCoin), m(coin, false), m(NATIVE_MINT, false), m(R()), m(DLMM, false), m(me, false, true)], data: Buffer.concat([swapDisc, Buffer.alloc(20)]) });
+  assert.match(ok(tx(...cb(), sw)), /not allowed/);
+  assert.ok(!Object.values(DLMM_ALLOWED).some((v) => v.name.startsWith("swap")));
+});
+
 console.log(`\n${passed} passed`);
