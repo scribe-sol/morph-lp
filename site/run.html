@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Run it here · Morph liquidity</title>
+<meta name="description" content="A Morph keeper that runs on Morph Guardian: no download. Your own keeper wallet in Turnkey that can only move money back to you.">
+<link rel="icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+.livehead{margin:26px 0 6px}.livehead h1{font-size:clamp(28px,4.4vw,46px);margin:0}
+.linkrow{display:flex;gap:8px;margin:14px 0 18px;flex-wrap:wrap}.linkrow input{flex:1;min-width:240px;font:14px ui-monospace,monospace;min-height:44px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 14px}
+.row{display:flex;align-items:center;gap:10px}.row .tag{margin-left:auto}
+.tag{font-size:12px;padding:3px 9px;border-radius:999px;background:#e9ddff;color:var(--acc);white-space:nowrap}.tag.ok{background:#d8f0e1;color:#1d7a46}.tag.warn{background:#f6dcd8;color:#b3261e}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.dep{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-top:10px}.dep label{display:flex;flex-direction:column;font-size:13px;color:var(--mute);gap:4px}
+.dep input{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);width:140px}
+.how{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:18px 0 26px}
+.how div{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}.how b{display:block;margin-bottom:4px}
+code{font-size:13px;word-break:break-all}.warn{color:#b3261e}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <div><button class="btn primary" id="conn">Connect wallet</button><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
+</nav></header>
+<main class="wrap">
+  <div class="livehead"><h1>Run it here</h1></div>
+  <p class="mute">A Morph keeper that runs on Morph Guardian, so nothing needs downloading and no computer has to stay on. It re-morphs, adds and pulls liquidity in your pool, from a keeper wallet that's yours.</p>
+  <div class="how">
+    <div><b>Your own keeper wallet</b>Made for you in Turnkey, where keys stay in secure hardware. You're its owner: you sign in with your own wallet, and you can take everything back at any time.</div>
+    <div><b>Guardian can only do this</b>Meteora moves in your pool only. No swaps, no handing positions or token accounts to anyone. Money can leave only to your own wallet. Turnkey checks every transaction against these rules before signing.</div>
+    <div><b>Leave any time</b>"Withdraw everything" closes the positions and sends the SOL and coin back to your wallet.</div>
+  </div>
+  <div class="linkrow"><input id="coin" placeholder="Coin address (it needs a Meteora coin/SOL pool)" aria-label="Coin address"><button class="btn" id="findbtn">Find pool</button></div>
+  <div id="found"></div>
+  <div id="mine"></div>
+  <p class="small mute">LP positions can lose money compared with holding, and a keeper can't prevent that. Not financial advice. <a href="/docs#hosted">How it works</a></p>
+</main>
+<footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs#hosted">Docs</a></span></div></footer>
+<script src="https://unpkg.com/@solana/web3.js@1.99.0/lib/index.iife.min.js"></script>
+<script src="/run.js"></script>
+<script src="/menu.js" defer></script>
+</body>
+</html>
