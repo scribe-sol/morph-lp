@@ -43,6 +43,8 @@ const taped = (sig) => { TAPE.push({ at: Date.now(), sig, why: lastWhy }); if (T
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function loadKey() {
+  // Hosted keeper (run by Morph Guardian): the wallet lives in Turnkey, and Turnkey signs only what its policy allows.
+  if (cfg.hosted) return { publicKey: new PublicKey(cfg.hosted.keeper), hosted: true };
   const p = join(DIR, "dev-key.txt");
   if (!existsSync(p)) throw new Error("dev-key.txt is missing. Paste your dev wallet's private key into dev-key.txt (see README).");
   const raw = readFileSync(p, "utf8").trim();
@@ -105,6 +107,23 @@ async function sendSigned(b64) {
 async function main() {
   const key = loadKey();
   const me = key.publicKey.toBase58();
+  // Sign a transaction with this keeper's wallet and return it base64-encoded, ready for /api/send.
+  let hostedMod = null, guardianKey = null;
+  if (key.hosted) {
+    hostedMod = await import("../guardian-src/tk-sign.mjs");
+    guardianKey = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(cfg.hosted.guardianKeyFile, "utf8"))));
+  }
+  const tkKey = key.hosted ? hostedMod.loadTurnkeyKey(cfg.hosted.turnkeyKeyFile) : null;
+  async function signTx(tx) {
+    if (!key.hosted) { tx.partialSign(key); return tx.serialize().toString("base64"); }
+    const raw = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+    const signed = await hostedMod.signTx({ key: tkKey, subOrgId: cfg.hosted.subOrgId, keeper: me, tx: raw });
+    return Buffer.from(signed).toString("base64");
+  }
+  // The dashboard report is signed by the wallet itself, or for a hosted keeper by the Guardian that runs it.
+  const signReport = (text) => key.hosted
+    ? { sig: bs58.encode(ed25519.sign(new TextEncoder().encode(text), guardianKey.secretKey.slice(0, 32))), hostedBy: guardianKey.publicKey.toBase58() }
+    : { sig: bs58.encode(ed25519.sign(new TextEncoder().encode(text), key.secretKey.slice(0, 32))) };
   // Every transaction the website builds is checked instruction by instruction before this keeper signs it
   // (keeper-src/txguard.mjs): only Meteora pool moves into and out of this wallet's own accounts, wrapping its
   // own SOL, its own creator-fee claims, Morph Guardian as operator, and a priority fee under the cap.
@@ -240,8 +259,7 @@ async function main() {
       const f = await api("/api/fee-split", { owner: me, treasury: wallet, mint: cfg.coin || COIN, sol: sendSol, coin: sendCoin });
       const tx = Transaction.from(Buffer.from(f.tx, "base64"));
       if (!splitOnly(tx, wallet, BigInt(Math.floor(sendSol * 1e9)), sendCoin)) throw new Error(`${label} transaction has unexpected instructions, refusing to sign`);
-      tx.partialSign(key);
-      const sig = await sendSigned(tx.serialize().toString("base64"));
+      const sig = await sendSigned(await signTx(tx));
       const cur = state.split || {};
       state.split = { ...cur, [`owed${k}Sol`]: sol - sendSol, [`owed${k}Coin`]: coin - sendCoin, [`paid${k}Sol`]: (cur[`paid${k}Sol`] || 0) + sendSol, [`paid${k}Coin`]: (cur[`paid${k}Coin`] || 0) + sendCoin, [`last${k}Paid`]: Date.now() };
       saveState(state);
@@ -277,8 +295,8 @@ async function main() {
       // the server takes reports up to 60 KB: the tape is the first thing to go if a report runs long
       let text = JSON.stringify(body);
       if (text.length > 55_000 && body.tape) { delete body.tape; text = JSON.stringify(body); }
-      const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(text), key.secretKey.slice(0, 32)));
-      await api("/api/swarm", { report: text, sig }); lastReport = Date.now();
+      const { sig, hostedBy } = signReport(text);
+      await api("/api/swarm", { report: text, sig, hostedBy }); lastReport = Date.now();
     } catch (e) { if (Date.now() - lastReport > 30 * 60_000) say(`(couldn't publish the swarm report: ${e.message})`); }
   }
 
@@ -297,8 +315,7 @@ async function main() {
     for (const t of b.txs) {
       const tx = Transaction.from(Buffer.from(t, "base64"));
       { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
-      tx.partialSign(key);
-      const sig = await sendSigned(tx.serialize().toString("base64"));
+      const sig = await sendSigned(await signTx(tx));
       say(`  open done  https://solscan.io/tx/${sig}`);
     }
     // This put back everything the stopped re-morph pulled (state.sol / state.coin already count it), so the
@@ -306,6 +323,21 @@ async function main() {
     // and that second time it comes out of the wallet's own SOL.
     if (state.restore) { state = { ...state, restore: null }; saveState(state); }
     say("Liquidity is back in the pool.");
+  }
+
+  // Hosted keeper, no positions yet: put what was sent to the keeper wallet into the pool, in the shape the site
+  // engine picks (or a plain ±34-bin shape if it can't search yet). Keeps enough SOL for Meteora's deposits and fees.
+  async function hostedFirstDeploy(pos) {
+    const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
+    if (!(bal.sol > 0.1) && !(Number(bal.token) > 0)) { if (Date.now() - (state.waitSaid || 0) > 3_600_000) { say(`Waiting for the first deposit: send SOL (and the coin, if you like) to ${me}.`); state = { ...state, waitSaid: Date.now() }; saveState(state); } return; }
+    let lg = eOpt.on ? await engineLegs(pos, "start") : null;
+    if (!lg) lg = [{ fromOffset: -34, toOffset: -1, xValueShare: 0, yValueShare: 0.5 }, { fromOffset: 0, toOffset: 34, xValueShare: 0.5, yValueShare: 0 }];
+    const reserve = lg.length * 0.0575 + 2 * 0.0715 + 0.05;
+    const sol = Math.max(0, bal.sol - reserve), coin = Math.max(0, Number(bal.token) || 0);
+    if (sol < 0.01 && coin <= 0) { say(`The keeper wallet has ${bal.sol.toFixed(4)} SOL: not enough yet for Meteora's refundable deposits (about ${reserve.toFixed(2)} SOL) plus liquidity.`); return; }
+    state = { ...state, legs: lg, sol: sol + 0.08, coin }; saveState(state); // redeploy keeps 0.08 back for fees
+    say(`First deposit: ${sol.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toLocaleString()} coin` : ""} into the pool.`);
+    await redeploy();
   }
 
   // ---- The Backstop's own pool: same pair, higher fee tier (settings.backstopPool) ----
@@ -318,8 +350,7 @@ async function main() {
     for (let i = 0; i < b64s.length; i++) {
       const tx = Transaction.from(Buffer.from(b64s[i], "base64"));
       { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
-      tx.partialSign(key);
-      const sig = await sendSigned(tx.serialize().toString("base64"));
+      const sig = await sendSigned(await signTx(tx));
       say(`  ${kinds?.[i] || "tx"} done  https://solscan.io/tx/${sig}`);
     }
   };
@@ -370,7 +401,8 @@ async function main() {
       await retune();
       const pos = await api(`/api/positions?pool=${cfg.pool}&owner=${me}`);
       const s = pos.summary;
-      if (!s) await redeploy();
+      if (!s && key.hosted && !(state.legs?.length && (state.sol > 0 || state.coin > 0))) await hostedFirstDeploy(pos);
+      else if (!s) await redeploy();
       else {
         // The base shape is fixed and never re-read from the pool: the server widens or tightens it for volatility
         // on every re-morph, so re-reading an already-widened layout would make it grow each time.
@@ -572,8 +604,7 @@ async function main() {
                 const tx = Transaction.from(Buffer.from(b.tx, "base64"));
                 if (tx.feePayer?.toBase58() !== me) throw new Error("not paid by your wallet");
                 if (!burnOnly(tx, BigInt(b.raw))) throw new Error("transaction is not a plain burn of Morph, refusing to sign");
-                tx.partialSign(key);
-                const sig = await sendSigned(tx.serialize().toString("base64"));
+                const sig = await sendSigned(await signTx(tx));
                 state.ls = recordBurn(state.ls, { coin: z.coin, sol: z.sol, sig, now, drop: j.drop });
                 alert("laststand", `Last Stand burned ${z.coin.toLocaleString()} coin (worth ${z.sol.toFixed(4)} SOL, matching creator fees earned)  https://solscan.io/tx/${sig}`);
                 saveState(state); await publish();
@@ -767,6 +798,7 @@ async function main() {
               for (const t of c.txs || []) {
                 const vtx = VersionedTransaction.deserialize(Buffer.from(t, "base64"));
                 if (!claimOnly(vtx)) throw new Error("claim transaction has unexpected instructions, refusing to sign");
+                if (key.hosted) throw new Error("a hosted keeper doesn't claim creator fees");
                 vtx.sign([key]);
                 const sig = await sendSigned(Buffer.from(vtx.serialize()).toString("base64"));
                 say(`  creator fees claimed  https://solscan.io/tx/${sig}`);
@@ -787,8 +819,7 @@ async function main() {
           for (let i = 0; i < r.txs.length; i++) {
             const tx = Transaction.from(Buffer.from(r.txs[i], "base64"));
             { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
-            tx.partialSign(key);
-            try { const sig = await sendSigned(tx.serialize().toString("base64")); say(`  ${r.kinds[i]} done  https://solscan.io/tx/${sig}`); }
+            try { const sig = await sendSigned(await signTx(tx)); say(`  ${r.kinds[i]} done  https://solscan.io/tx/${sig}`); }
             catch (e) { say(`  ${r.kinds[i]} failed: ${e.message}`); ok = false; break; }
           }
           done.push(Date.now());
