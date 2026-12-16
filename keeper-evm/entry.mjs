@@ -10,6 +10,7 @@ import { initialGenome, evolve, report } from "../keeper-src/swarm.mjs";
 import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJarvis } from "../keeper-src/jarvis.mjs";
 import { checkTx } from "./guard.mjs";
 import { segmentsOf, agentOfRange, intervalWidths } from "./shape.mjs";
+import { runHook, HOOK_CHAINS } from "./hook.mjs";
 
 // The chains and DEX contracts this keeper will sign for. The site cannot change these.
 export const CHAINS = {
@@ -27,14 +28,17 @@ const loadState = () => { try { return JSON.parse(readFileSync(STATE, "utf8")); 
 const saveState = (s) => { try { writeFileSync(STATE, JSON.stringify(s, (k, v) => (typeof v === "bigint" ? v.toString() : v), 2)); } catch {} };
 const say = (m) => { const line = `${new Date().toLocaleString()}  ${m}`; console.log(line); try { appendFileSync(LOG, line + "\n"); } catch {} };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// "mode": "hook" drives a Morph Hook vault on Uniswap v4 (hook.mjs); anything else is the v3 / PancakeSwap keeper below
+const HOOK = cfg.mode === "hook";
 
 // local test chain: only when settings say chain "local" (never used for real money)
-if (cfg.chain === "local" && cfg.localChain) CHAINS.local = { id: cfg.localChain.id, name: "Local test chain", native: "ETH", rpc: cfg.localChain.rpc, explorer: "", dexes: { uniswap: { name: "Uniswap v3 (local)", npm: cfg.localChain.npm } } };
-const chain = CHAINS[cfg.chain];
-if (!chain) throw new Error(`settings.json "chain" must be ${Object.keys(CHAINS).join(" or ")}`);
-const dexKey = cfg.dex || Object.keys(chain.dexes)[0], dex = chain.dexes[dexKey];
-if (!dex) throw new Error(`settings.json "dex" must be ${Object.keys(chain.dexes).join(" or ")} on ${chain.name}`);
-const COIN = getAddress(cfg.coin);
+if (!HOOK && cfg.chain === "local" && cfg.localChain) CHAINS.local = { id: cfg.localChain.id, name: "Local test chain", native: "ETH", rpc: cfg.localChain.rpc, explorer: "", dexes: { uniswap: { name: "Uniswap v3 (local)", npm: cfg.localChain.npm } } };
+if (HOOK && cfg.chain === "local" && cfg.localChain) HOOK_CHAINS.local = { id: cfg.localChain.id, name: "Local test chain", native: "ETH", rpc: cfg.localChain.rpc, explorer: "" };
+const chain = HOOK ? HOOK_CHAINS[cfg.chain] : CHAINS[cfg.chain];
+if (!chain) throw new Error(`settings.json "chain" must be ${Object.keys(HOOK ? HOOK_CHAINS : CHAINS).join(" or ")}`);
+const dexKey = HOOK ? null : cfg.dex || Object.keys(chain.dexes)[0], dex = HOOK ? null : chain.dexes[dexKey];
+if (!HOOK && !dex) throw new Error(`settings.json "dex" must be ${Object.keys(chain.dexes).join(" or ")} on ${chain.name}`);
+const COIN = HOOK ? null : getAddress(cfg.coin);
 
 function loadKey() {
   const p = join(DIR, "evm-key.txt");
@@ -225,4 +229,15 @@ async function main() {
   }
 }
 
-main().catch((e) => { say(`Stopped: ${e.message}`); process.exit(1); });
+// Morph Hook mode: the keeper wallet only reshapes and sets the fee of a vault inside the hook (guard.mjs checkHookTx)
+async function mainHook() {
+  const provider = new JsonRpcProvider(cfg.rpc || chain.rpc, chain.id, { staticNetwork: true });
+  const wallet = new Wallet(loadKey(), provider);
+  if (cfg.wallet && getAddress(cfg.wallet) !== wallet.address) throw new Error(`evm-key.txt is the key for ${wallet.address}, but this keeper is set up for ${cfg.wallet}. Paste that wallet's key.`);
+  const net = await provider.getNetwork();
+  if (Number(net.chainId) !== chain.id) throw new Error(`the RPC is on chain ${net.chainId}, not ${chain.name} (${chain.id})`);
+  await runHook({ cfg, provider, wallet, chain, say, loadState, saveState,
+    writeReport: (r) => { try { writeFileSync(REPORT, JSON.stringify(r, null, 2)); } catch {} } });
+}
+
+(HOOK ? mainHook() : main()).catch((e) => { say(`Stopped: ${e.message}`); process.exit(1); });
