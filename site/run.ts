@@ -96,8 +96,9 @@ async function refresh() {
         ${k.note ? `<p class="small mute">${esc(k.note)}</p>` : ""}
         ${k.keeper && ["ready", "running"].includes(k.status) ? `<div class="dep"><label>SOL <input id="sol-${esc(k.pool)}" type="number" min="0" step="0.01" placeholder="0.5"></label><label>Coin (optional) <input id="cn-${esc(k.pool)}" type="number" min="0" step="any" placeholder="0"></label><button class="btn primary" data-dep="${esc(k.pool)}">Send to keeper wallet</button></div>
           <p class="small mute">Keep at least 0.6 SOL in it to start: Meteora holds about 0.06 SOL per position as a refundable deposit.</p>` : ""}
-        <div class="acts">${k.keeper && !["withdrawing", "withdrawn"].includes(k.status) ? `<button class="btn" data-act="withdraw" data-pool="${esc(k.pool)}">Withdraw everything to my wallet</button>` : ""}
-        ${k.status === "withdrawn" ? `<button class="btn" data-act="resume" data-pool="${esc(k.pool)}">Start again</button>` : ""}</div></div>`;
+        <div class="acts">${k.keeper && k.status !== "withdrawn" ? `<button class="btn" data-act="withdraw" data-pool="${esc(k.pool)}">${k.status === "withdrawing" ? "Ask again to withdraw" : "Withdraw everything to my wallet"}</button>` : ""}
+        ${k.keeper && ["withdrawn", "failed"].includes(k.status) ? `<button class="btn" data-act="resume" data-pool="${esc(k.pool)}">Start again</button>` : ""}
+        ${!k.keeper && k.status === "failed" ? `<button class="btn primary" data-retry="${esc(k.pool)}">Sign again</button>` : ""}</div></div>`;
     }).join("");
     if (list.some((k) => ["creating", "withdrawing"].includes(k.status))) timer = window.setTimeout(refresh, 5000);
   } catch { timer = window.setTimeout(refresh, 15000); }
@@ -109,7 +110,10 @@ $("conn").addEventListener("click", async () => { const c = await connectWallet(
 $("mine").addEventListener("click", (e: Event) => {
   const t = e.target as HTMLElement;
   const d = t.closest("button[data-dep]") as HTMLButtonElement | null; if (d) { deposit(d.dataset.dep!); return; }
-  const a = t.closest("button[data-act]") as HTMLButtonElement | null; if (a) act(a.dataset.act as any, a.dataset.pool!);
+  const a = t.closest("button[data-act]") as HTMLButtonElement | null; if (a) { act(a.dataset.act as any, a.dataset.pool!); return; }
+  const r = t.closest("button[data-retry]") as HTMLButtonElement | null;
+  if (r) sign("enroll", r.dataset.retry!).then(() => { toast("Request sent again. Morph Guardian is making your keeper wallet (about a minute)."); refresh(); })
+    .catch((e: any) => toast(/reject|denied|cancel/i.test(String(e?.message)) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"));
 });
 (async () => {
   const q = new URL(location.href).searchParams.get("coin"); if (q) { $("coin").value = q; find(); }
