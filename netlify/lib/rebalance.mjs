@@ -8,13 +8,28 @@
 //   3. reopen the same shape centred on the current active bin
 // Nothing here signs for the owner. The website has the wallet sign; the keeper
 // signs locally with the owner's own keypair.
-import { Keypair, PublicKey } from "@solana/web3.js";
+import { Keypair, PublicKey, VersionedTransaction, ComputeBudgetProgram } from "@solana/web3.js";
 import BN from "bn.js";
 import { withPriority, livePriority, capCompute } from "./dlmm.mjs";
 // What a single open (init position + add, up to 69 bins) or withdraw (remove + claim + close) needs at most.
 // Measured on mainnet: 54k to 254k units. The SDK falls back to 1.4M when it can't simulate (the tokens
 // only reach the wallet after the withdraw), and priority fees are charged on that limit.
 const OPEN_CU = 400_000, WITHDRAW_CU = 450_000;
+
+/** Lower a transaction's compute-unit limit to what a simulation used, plus 15% (never above `cap`, never below 20,000). */
+export async function fitCompute(conn, tx, cap) {
+  if (!cap) return null;
+  try {
+    const r = await conn.simulateTransaction(new VersionedTransaction(tx.compileMessage()), { sigVerify: false, replaceRecentBlockhash: true });
+    const used = r.value.err ? 0 : Number(r.value.unitsConsumed) || 0;
+    if (!(used > 0)) return null;
+    const limit = Math.min(cap, Math.max(20_000, Math.ceil(used * 1.15)));
+    const cb = ComputeBudgetProgram.programId.toBase58();
+    const ix = tx.instructions.find((i) => i.programId.toBase58() === cb && i.data[0] === 2);
+    if (ix) ix.data.writeUInt32LE(limit, 1); else tx.instructions.unshift(ComputeBudgetProgram.setComputeUnitLimit({ units: limit }));
+    return limit;
+  } catch { return null; }
+}
 
 const big = (v) => BigInt(typeof v === "string" ? v : v?.toString?.() ?? "0");
 const toUnits = (v, d) => new BN(BigInt(Math.max(0, Math.floor(v * 10 ** d))).toString());
@@ -200,8 +215,12 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
     if (kinds[i] === "withdraw") capCompute(t, WITHDRAW_CU);
     withPriority(t, micro);
     t.feePayer = owner; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight;
-    if (signers[i]) t.partialSign(signers[i]);
   });
+  // the priority fee is charged on the compute-unit limit, so set each limit from a simulation of that transaction
+  // (+15%) instead of the fixed caps. A transaction that can't be simulated yet (an open that needs the funds a
+  // withdrawal earlier in the batch frees up) keeps its cap. Done before anything signs: signatures cover the limit.
+  await Promise.all(txs.map((t, i) => fitCompute(conn, t, kinds[i] === "withdraw" ? WITHDRAW_CU : kinds[i] === "open" ? OPEN_CU : null)));
+  txs.forEach((t, i) => { if (signers[i]) t.partialSign(signers[i]); });
   return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: noScale ? null : vol, heldBack: hb, compounded: { feeX: before.feeX - keptFees.x, feeY: before.feeY - keptFees.y }, keptFees, added: { x: addX, y: addY } };
 }
 
