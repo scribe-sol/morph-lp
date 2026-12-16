@@ -6,6 +6,7 @@ import { connection, handleCached, loadPool } from "../lib/dlmm.mjs";
 import { positionsOf, summarize } from "../lib/rebalance.mjs";
 import { creatorOf } from "../lib/creator.mjs";
 import { listCoins } from "../lib/registry.mjs";
+import { getStore } from "@netlify/blobs";
 
 const SOL = "So11111111111111111111111111111111111111112";
 // $MORPH itself, so the page is never empty while the list fills
@@ -39,6 +40,11 @@ function morphScore(c) {
   return { score, grade, scoreParts: Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, Math.round(v)])) };
 }
 
+// hosted keeper records (netlify/functions/hosted.mjs), keyed owner:pool
+async function hostedFor(owner, pool) {
+  try { return await getStore({ name: "hosted" }).get(`${owner}:${pool}`, { type: "json" }); } catch { return null; }
+}
+
 export default handleCached(30, async () => {
   const conn = await connection();
   const seen = new Set(), list = [];
@@ -48,7 +54,11 @@ export default handleCached(30, async () => {
   const rows = await Promise.all(list.slice(0, 40).map(async (c) => {
     try {
       const dev = await creatorOf(conn, new PublicKey(c.mint)).catch(() => ({}));
-      if (dev.creator && dev.creator !== c.owner) return null; // not the coin's own dev wallet
+      // the coin's own dev wallet, or a hosted keeper ("Run it here") that the dev started for this pool
+      if (dev.creator && dev.creator !== c.owner) {
+        const h = await hostedFor(dev.creator, c.pool);
+        if (!h || h.keeper !== c.owner) return null;
+      }
       const { dlmm } = await loadPool(c.pool);
       const { activeBin, positions } = await positionsOf(dlmm, new PublicKey(c.owner));
       if (!positions.length) return null;
