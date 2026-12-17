@@ -94,6 +94,11 @@
   status = 200
 
 [[redirects]]
+  from = "/discover"
+  to = "/discover.html"
+  status = 200
+
+[[redirects]]
   from = "/docs"
   to = "/docs.html"
   status = 200
