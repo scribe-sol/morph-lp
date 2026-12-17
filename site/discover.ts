@@ -123,7 +123,7 @@ function card(c: any, i: number) {
     </dl>
     ${estimate(c)}
     <div class="acts"><a class="btn ${c.failed > 0 ? "soft" : "primary"} block" href="${addHref(mint, pool)}">Add liquidity</a></div>
-    <div class="minor"><a href="https://app.meteora.ag/dlmm/${pool}" target="_blank" rel="noopener noreferrer">Pool on Meteora</a><a href="${esc(dex)}" target="_blank" rel="noopener noreferrer">Chart</a><span class="sc" title="${c.realBuying1hUsd != null ? "Real buying for the coin's size, boosted by a rising price and new buyers; 100 is the best coin on the board right now" : "Fees for the pool's size, trading, and checks passed"}">Score ${esc(c.score)}/100</span></div>
+    <div class="minor"><a href="https://app.meteora.ag/dlmm/${pool}" target="_blank" rel="noopener noreferrer">Pool on Meteora</a><a href="${esc(dex)}" target="_blank" rel="noopener noreferrer">Chart</a><span class="sc" title="${c.realBuying1hUsd != null ? "Real buying for the coin's size, boosted by a rising price and new buyers; 100 is the best coin right now with no failed check" : "Fees for the pool's size, trading, and checks passed"}">Score ${esc(c.score)}/100</span></div>
   </article>`;
 }
 
