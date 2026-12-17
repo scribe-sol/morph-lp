@@ -3,7 +3,7 @@ import "./ref";
 const $ = (id: string) => document.getElementById(id)!;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const fmt = (v: number, d = 4) => (v == null || !isFinite(v) ? "—" : (Math.round(v * 10 ** d) / 10 ** d).toLocaleString(undefined, { maximumFractionDigits: d }));
-const sgn = (v: number, d = 4) => (v > 0 ? "+" : v < 0 ? "−" : "") + fmt(Math.abs(v), d);
+const sgn = (v: number, d = 4) => (v == null || !isFinite(v) ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + fmt(Math.abs(v), d));
 const cls = (v: number) => (v > 0 ? "pos" : v < 0 ? "neg" : "");
 const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 const syms = new Map<string, string>();
@@ -59,3 +59,94 @@ async function load() {
   } catch (e: any) { $("rows").innerHTML = `<tr><td colspan="7" class="mute">Couldn't load stats (${esc(e?.message ?? e)}). Retrying…</td></tr>`; }
 }
 load(); setInterval(load, 120_000);
+
+// ---------- Project stats (/api/project-stats): the honest tripod first, then the rest, each with its sample size ----------
+const CA = "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe";
+const GROUPS: [string, string][] = [["traction", "Traction"], ["capital", "Capital"], ["performance", "Performance"], ["leaderboard", "Leaderboard"], ["engine", "Engine"], ["other", "Other"]];
+const SIGNED = new Set(["vsHoldSol", "vsHoldMedianPct", "priceMoveSol", "feesMinusIlSol", "vs5050Sol", "swarmMeasuredSol", "evolution2MedianPct"]);
+const nOf = (st: any) => (st?.n == null ? "" : `n = ${fmt(st.n, 0)}`);
+function val(st: any, v: any = st?.value): string {
+  if (v == null) return "—";
+  if (st.id === "swarmWinRates") return `Scalper ${fmt(v.scalper, 0)}% · Flank ${fmt(v.flank, 0)}% · Backstop ${fmt(v.backstop, 0)}%`;
+  const d = st.unit === "%" ? 2 : st.unit === "SOL" ? 4 : 0;
+  const s = SIGNED.has(st.id) ? sgn(v, d) : fmt(v, d);
+  const span = (x: string) => (SIGNED.has(st.id) ? `<span class="${cls(v)}">${x}</span>` : x);
+  return span(st.unit === "%" ? `${s}%` : st.unit === "SOL" ? `${s} SOL` : s);
+}
+function scopeLine(st: any): string {
+  const b = st?.byScope; if (!b) return "";
+  const one = (k: string, name: string) => {
+    const x = b[k]; if (!x) return "";
+    const extra = x.pct != null ? ` (${sgn(x.pct, 2)}%)` : x.wallets != null ? ` · ${fmt(x.wallets, 0)} wallet${x.wallets === 1 ? "" : "s"}` : "";
+    return `${name}: ${val(st, x.value)}${extra}${x.n != null ? ` · n = ${fmt(x.n, 0)}` : ""}`;
+  };
+  return [one("users", "Users"), one("project", "Ours"), one("all", "All")].filter(Boolean).join("<br>");
+}
+function extraLine(st: any): string {
+  switch (st.id) {
+    case "vsHoldSol": return st.pct != null ? `${sgn(st.pct, 2)}% · ${fmt(st.totalSol, 2)} SOL now (with what was sent out, after network fees) vs ${fmt(st.holdSol, 2)} SOL held` : "";
+    case "vsHoldMedianPct": return st.beating != null ? `${fmt(st.beating, 0)} of ${fmt(st.n, 0)} keepers ahead of holding` : "";
+    case "vs5050Sol": return st.pct != null ? `${sgn(st.pct, 2)}%` : "";
+    case "swarmMeasuredSol": return st.feesSol != null ? `${fmt(st.feesSol)} SOL fees − ${fmt(st.lossSol)} SOL price-move loss` : "";
+    case "positionSize": return st.average != null ? `median ${fmt(st.value)} SOL · average ${fmt(st.average)} SOL` : "";
+    case "remorphCost24h": return st.avgSol != null ? `${fmt(st.count, 0)} re-morphs · ${fmt(st.avgSol, 5)} SOL each on average` : "";
+    case "compoundedSol": return st.compounds ? `${fmt(st.compounds, 0)} times` : "";
+    case "newWallets7d": return st.previous7d != null ? `week before: ${fmt(st.previous7d, 0)}` : st.trackedSince ? `since ${esc(st.trackedSince)}` : "";
+    case "retention7d": return st.n ? `${fmt(st.retained, 0)} of ${fmt(st.n, 0)} keepers` : "";
+    case "inRange24h": case "inRange7d": case "inRange30d": return st.mean != null ? `median keeper · mean ${fmt(st.mean, 1)}%` : "";
+    case "guardianPulls": return `${fmt(st.ok, 0)} went through · ${fmt(st.last7d, 0)} in the last 7 days${st.capped ? " · may undercount" : ""}`;
+    case "ladderMoves7d": return st.lowerBound ? "at least this many" : "";
+    case "treasuryPaidSol": return st.referrerPaidSol != null ? `plus ${fmt(st.referrerPaidSol)} SOL to referrers` : "";
+    case "referrals": return `${fmt(st.coinsReferred, 0)} coins referred · ${fmt(st.keepersPayingReferrer, 0)} keepers paying a referrer`;
+    case "evolution2MedianPct": return st.lp ? `${fmt(st.lp.breakEvenPct, 0)}% of ${fmt(st.lp.windows, 0)} weeks at or above holding · old Morph ${sgn(st.lp.oldMorphMedianOfCoinsPct, 2)}%` : "";
+    case "fittestSpreadSol": return st.max != null ? `largest ${fmt(st.max)} SOL` : "";
+    case "hostedKeepers": return st.byStatus ? Object.entries(st.byStatus).map(([k, v]) => `${esc(k)} ${v}`).join(" · ") : "";
+    default: return "";
+  }
+}
+function card(st: any, pill = ""): string {
+  const x = extraLine(st), sc = scopeLine(st);
+  return `<div class="card"><small>${esc(st.label)}</small><b>${val(st)}</b>${pill}${x ? `<small>${x}</small>` : ""}${sc ? `<small>${sc}</small>` : ""}<small>${nOf(st)}${st.n != null ? " · " : ""}${esc(st.window)}</small></div>`;
+}
+// plain text (a ticker is whatever its creator typed): escaped where it goes into the page
+const coinLabel = async (p: any) => (!p ? "—" : p.mint === CA ? "Morph" : p.symbol ? `$${p.symbol}` : p.mint ? await sym(p.mint) : short(String(p.pool ?? "")));
+async function lbRows(list: any[], what: (p: any) => string) {
+  if (!list?.length) return `<p class="mute">None yet.</p>`;
+  const names = await Promise.all(list.map(coinLabel));
+  return `<div class="tw"><table class="proof"><tbody>${list.map((p, i) => `<tr><td>${esc(names[i])}${p.scope === "project" ? " <span class=\"pill pill-info\">ours</span>" : ""}</td><td>${what(p)}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+async function projectStats() {
+  try {
+    const d = await (await fetch("/api/project-stats")).json();
+    if (d.error) throw new Error(d.error);
+    const S = d.stats || {};
+    const v = S.vsHoldSol || {};
+    const pill = v.value == null ? "" : v.value > 0 ? `<span class="pill pill-good">ahead of holding</span>` : v.value < 0 ? `<span class="pill pill-bad">behind holding</span>` : `<span class="pill">even with holding</span>`;
+    $("ps-tripod").innerHTML = card(S.putInSol || {}) + card(S.feesSol || {}) + card(v, pill);
+    const u = v.byScope?.users;
+    const ledger = S.priceMoveSol?.value != null ? `LP fees ${sgn(S.feesSol?.value)} SOL, price moves (impermanent loss) ${sgn(S.priceMoveSol.value)} SOL, network fees ${sgn(-(S.networkFeesSol?.value ?? 0))} SOL: together ${sgn(v.value)} SOL against holding.` : "";
+    $("ps-verdict").innerHTML = v.value == null ? `<div class="notice notice-info">No keeper with a Truth Card has reported in the last ${fmt(d.window?.days, 0)} days yet.</div>`
+      : `<div class="notice ${v.value < 0 || (u?.value ?? 0) < 0 ? "notice-bad" : "notice-good"}"><b>${v.value < 0 ? "Behind holding" : v.value > 0 ? "Ahead of holding" : "Even with holding"}: ${sgn(v.value)} SOL (${sgn(v.pct, 2)}%) across ${fmt(v.n, 0)} keeper${v.n === 1 ? "" : "s"}.</b> ${ledger}${u?.n ? ` Users only: ${sgn(u.value)} SOL (${sgn(u.pct, 2)}%), n = ${fmt(u.n, 0)}.` : ""} ${fmt(d.sample?.unverified ?? 0, 0)} unverified report${d.sample?.unverified === 1 ? "" : "s"} left out.</div>`;
+    const lb = d.leaderboards || {};
+    const groups = await Promise.all(GROUPS.map(async ([g, title]) => {
+      const cards = Object.values(S).filter((st: any) => st.group === g).map((st: any) => card(st)).join("");
+      let extra = "";
+      if (g === "leaderboard") {
+        extra = `<h3>Top by LP fees</h3>${await lbRows(lb.topByFees, (p) => `${fmt(p.feesSol)} SOL fees · vs holding <span class="${cls(p.vsHoldSol)}">${sgn(p.vsHoldPct, 2)}%</span>`)}`
+          + `<h3>Top by vs holding</h3>${await lbRows(lb.topByVsHoldPct, (p) => `<span class="${cls(p.vsHoldSol)}">${sgn(p.vsHoldPct, 2)}% (${sgn(p.vsHoldSol)} SOL)</span> · ${fmt(p.days, 1)} days`)}`
+          + `<h3>Users' best and worst position vs holding</h3>${await lbRows((() => {
+            const w = lb.biggestWin?.users, l = lb.biggestLoss?.users;
+            const same = w && l && w.pool === l.pool && w.vsHoldSol === l.vsHoldSol;
+            return [w && { ...w, tag: "Best" }, l && !same && { ...l, tag: "Worst" }].filter(Boolean);
+          })(), (p) => `${p.tag}: <span class="${cls(p.vsHoldSol)}">${sgn(p.vsHoldSol)} SOL (${sgn(p.vsHoldPct, 2)}%)</span> · fees ${fmt(p.feesSol)} SOL · price moves ${sgn(p.priceMoveSol)} SOL`)}`;
+      }
+      return cards || extra ? `<h3>${title}</h3><div class="card-grid">${cards}</div>${extra}` : "";
+    }));
+    $("ps-groups").innerHTML = groups.join("");
+    $("ps-nc").innerHTML = `<dl>${(d.notComputable || []).map((x: any) => `<dt>${esc(x.label)}</dt><dd>${esc(x.reason)} Needs: ${esc(x.needs)}</dd>`).join("")}</dl>`;
+    $("ps-defs").innerHTML = Object.values(S).map((st: any) => `<dt>${esc(st.label)}</dt><dd>${esc(st.definition)} Window: ${esc(st.window)}.</dd>`).join("")
+      + `<dt>Who counts</dt><dd>Only verified keepers: a coin Morph built liquidity for, or a hosted keeper. One row per pool and keeper wallet; a hosted keeper counts for the wallet that owns it. Ours = ${esc(d.scope?.project)}.</dd>`;
+  } catch (e: any) { $("ps-tripod").innerHTML = `<div class="card"><small>Couldn't load project stats (${esc(e?.message ?? e)}). Retrying…</small></div>`; }
+}
+projectStats(); setInterval(projectStats, 600_000);

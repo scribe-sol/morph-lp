@@ -40,6 +40,15 @@ table.proof{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0 18p
 .proof td{padding:10px 6px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums;vertical-align:top}
 .proof td small{color:var(--mute);display:block;font-size:12px}
 .pos{color:#1d7a46}.neg{color:#b3261e}
+.ps{margin:22px 0 34px}
+.ps h2{margin:0 0 4px}.ps h3{margin:26px 0 10px}
+.ps .card{padding:16px 18px}
+.ps .card small{display:block;color:var(--mute);font-size:13px;line-height:1.4}
+.ps .card b{display:block;font:500 24px/1.25 Geist,sans-serif;font-variant-numeric:tabular-nums;margin:4px 0 6px}
+.ps .card .pill{margin:2px 0 6px}
+.ps .tripod .card b{font-size:30px}
+.ps details{margin:12px 0}.ps summary{cursor:pointer;font-weight:500}
+.ps dl{margin:8px 0 0}.ps dt{font-weight:500;margin-top:10px}.ps dd{margin:2px 0 0;color:var(--mute);font-size:14px}
 .tw{overflow-x:auto}
 </style>
 </head>
@@ -51,6 +60,16 @@ table.proof{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0 18p
 <main class="wrap">
   <div class="livehead"><h1>Morph stats</h1><span class="dot"><i></i>LIVE</span></div>
   <p class="mute">Every Morph keeper added up. Each number comes from that keeper's latest report, signed by the wallet that runs it (the site checks the signature), and every transaction behind it is on Solana: use the links in the table to check them yourself.</p>
+  <section class="ps" id="project" aria-live="polite">
+    <h2>Project stats</h2>
+    <p class="mute" id="ps-intro">The honest numbers first: what went in, the LP fees it earned, and how it did against simply holding, with every cost and price move counted. Each number says how many keepers it rests on (n). Our own keepers (the dev wallet, which runs the main pool and the 2% pool, and our own hosted keeper) are shown apart from users'.</p>
+    <div class="card-grid tripod" id="ps-tripod"><div class="card"><small>Loading…</small><b>—</b></div></div>
+    <div id="ps-verdict"></div>
+    <div id="ps-groups"></div>
+    <details id="ps-nc-wrap"><summary>Not tracked yet, and why</summary><div id="ps-nc"></div></details>
+    <details><summary>How every number is worked out</summary><dl id="ps-defs"></dl></details>
+  </section>
+  <h2>Every keeper, latest reports</h2>
   <div class="totals" id="tot"><div class="stat"><small>Loading…</small><b>—</b></div></div>
   <h3>LP fees per day <span class="mute" id="since" style="font-weight:400;font-size:15px"></span></h3>
   <div class="chart" id="chart"></div><div class="cdays" id="cdays"></div>
