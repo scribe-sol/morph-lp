@@ -197,3 +197,12 @@ test("/live: finds the pool itself, never posts a missing creator as the wallet,
   assert.match(fn, /const symP = findSymbol\(meteoraP,/);
   assert.ok(fn.indexOf("const symP") < fn.indexOf("const meteora = await meteoraP"));
 });
+
+test("pickPool: a hosted pool found by the owner's wallet carries the keeper wallet that holds the positions", async () => {
+  const { pickPool } = await import("../netlify/lib/livefind.mjs");
+  const k = "1kUN47dhhRm4uhHE6sNBscTUTuDCALhRjydZYXC9nbU", p = "5ouVjaptpiNzPPACUYViUSLS7iVU3Wag9far7me4ZPxw";
+  const r = pickPool({ ownerPools: [{ pool: p, source: "hosted", at: 1, keeper: k }], meteora: [] });
+  assert.equal(r.pool, p); assert.equal(r.source, "hosted"); assert.equal(r.keeper, k);
+  const r2 = pickPool({ override: p, ownerPools: [{ pool: p, source: "hosted", keeper: k }] });
+  assert.equal(r2.keeper, undefined);
+});
