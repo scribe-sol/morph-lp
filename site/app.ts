@@ -1,4 +1,4 @@
-import { connectWallet, findProvider, toast, canWalletSend, walletSendOne } from "./wallet";
+import { connectWallet, findProvider, toast, canWalletSend, walletSendOne, b64ToBytes, signAll, addKeySigs, relay } from "./wallet";
 import { getRef } from "./ref";
 import { decode, encode, render, Genes, Shape } from "../src/core/genome.js";
 import { spot, SOL_DEPTHS, TOKEN_DEPTHS, ONE_SIDED_PREFIX } from "../src/core/presets.js";
@@ -286,7 +286,7 @@ async function createPool() {
       else {
         const signed = await wallet.signTransaction(tx);
         note.textContent = "Sending…";
-        const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [bytesToB64(signed.serialize())] }) });
+        const s = await relay([signed.serialize()]);
         const sent = await s.json();
         if (!s.ok || !sent.results?.[0]?.ok) throw new Error(sent.error || JSON.stringify(sent.results?.[0]?.err) || "send failed");
       }
@@ -478,8 +478,6 @@ async function connect() {
   if (ONE_BUTTON_247) refreshHosted();
 }
 
-const b64ToBytes = (b: string) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
-const bytesToB64 = (u: Uint8Array) => { let s = ""; for (const x of u) s += String.fromCharCode(x); return btoa(s); };
 
 // Guardian: offered on every deposit once it's set up. Normally it rides in the deposit transactions themselves;
 // positions whose transaction had no room get it in one follow-up approval.
@@ -533,7 +531,7 @@ async function deploy() {
 
 // relay one signed transaction (one per request keeps every call well under the function time limit)
 async function sendOne(tx: any): Promise<{ ok: boolean; sig?: string; err?: string }> {
-  const r = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [bytesToB64(tx.serialize())] }) });
+  const r = await relay([tx.serialize()]);
   const j = await r.json().catch(() => null);
   const x = j?.results?.[0];
   if (!r.ok || !x) return { ok: false, err: j?.error || `the server didn't answer (HTTP ${r.status}); check your wallet on Solscan before retrying` };
@@ -815,12 +813,7 @@ async function openLegs(owner: string, legs: any[], log: (h: string) => void, pr
 // and these keys add their signatures last.
 const newKeys = (n: number) => Array.from({ length: n }, () => solanaWeb3.Keypair.generate());
 async function walletThenKeys(txs: any[], keys: any[]) {
-  const signed = wallet.signAllTransactions && txs.length > 1 ? await wallet.signAllTransactions(txs) : await (async () => { const o = []; for (const t of txs) o.push(await wallet.signTransaction(t)); return o; })();
-  const byKey = new Map(keys.map((k: any) => [k.publicKey.toBase58(), k]));
-  for (const t of signed) {
-    for (const s of t.signatures) { const k = byKey.get(s.publicKey.toBase58()); if (k) t.partialSign(k); }
-  }
-  return signed;
+  return addKeySigs(await signAll(wallet, txs), keys);
 }
 
 // One updating line at the end of a log box ("Approve 2 of 3 in wallet…", "Confirming…"); null removes it.
@@ -909,7 +902,9 @@ async function signAndSend(txs: any[], label: (i: number) => string, log: (h: st
     }
     return sigs;
   }
-  const signed = wallet.signAllTransactions && txs.length > 1 ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])];
+  if (!txs.length) throw new Error("the server sent no transactions to sign");
+  // every transaction: one signAllTransactions approval, or one signTransaction at a time, in order
+  const signed = await signAll(wallet, txs);
   const sigs: string[] = [];
   for (let i = 0; i < signed.length; i++) {
     const x = await sendOne(signed[i]);

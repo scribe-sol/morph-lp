@@ -1,23 +1,21 @@
 // /bond: lock liquidity in a Morph Liquidity Bond (simple lock), see a bond, claim its fees, extend it,
 // and after unlock unwind and withdraw. The wallet only signs; this page sends to the cluster itself.
-import { connectWallet, toast } from "./wallet";
+import { connectWallet, toast, b64ToBytes, signAll, addKeySigs, relay } from "./wallet";
 
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)!;
 const esc = (s: any) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" } as any)[c]);
 const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 const fmt = (n: number) => (Math.abs(n) >= 1000 ? n.toLocaleString(undefined, { maximumFractionDigits: 0 }) : n.toLocaleString(undefined, { maximumFractionDigits: 6 }));
-const b64ToBytes = (b: string) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
 let wallet: any = null, me = "";
 // mainnet when the Bond is deployed there (or ?cluster=devnet to try the test network)
 let CLUSTER: "mainnet-beta" | "devnet" = "mainnet-beta", PROGRAM = "";
 // devnet: send straight to the public devnet RPC. mainnet: send through Morph's relay (/api/send), which
 // simulates first, and read the status through /api/bond (the public mainnet RPC refuses browsers).
 const RPC = () => (CLUSTER === "devnet" ? "https://api.devnet.solana.com" : "https://api.mainnet-beta.solana.com");
-const bytesToB64 = (u: Uint8Array) => { let s = ""; u.forEach((c) => (s += String.fromCharCode(c))); return btoa(s); };
 async function sendRaw(conn: any, raw: Uint8Array): Promise<string> {
   if (CLUSTER === "devnet") return conn.sendRawTransaction(raw, { maxRetries: 5 });
-  const r = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [bytesToB64(raw)] }) }).then((x) => x.json());
+  const r = await relay([raw]).then((x) => x.json());
   const x = r?.results?.[0];
   if (!x?.sig) throw new Error(x?.err || r?.error || "the transaction couldn't be sent");
   if (!x.ok) throw new Error(`failed on-chain: ${typeof x.err === "string" ? x.err : JSON.stringify(x.err)}`);
@@ -52,8 +50,9 @@ async function signAndSend(b64s: string[], say: (s: string) => void, keys: any[]
     if ((who !== me && !byKey.has(who)) || s.signature) throw new Error("the server sent a transaction signed by (or needing) another key; nothing was signed");
   }
   if (placed.some((p: any) => !byKey.has(p.position))) throw new Error("the server placed the shape with a position key this page didn't make; nothing was signed");
-  const signed = wallet.signAllTransactions && txs.length > 1 ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])];
-  for (const t of signed) for (const s of t.signatures) { const k = byKey.get(s.publicKey.toBase58()); if (k) t.partialSign(k); }
+  if (!txs.length) throw new Error("the server sent no transactions to sign");
+  // every transaction: one signAllTransactions approval, or one signTransaction at a time, in order
+  const signed = addKeySigs(await signAll(wallet, txs), keys);
   const sigs: string[] = [];
   for (const t of signed) {
     const sig = await sendRaw(conn, t.serialize()).catch((e: any) => { throw Object.assign(new Error(`transaction ${sigs.length + 1} of ${signed.length}: ${e?.message ?? e}`), { at: sigs.length }); });

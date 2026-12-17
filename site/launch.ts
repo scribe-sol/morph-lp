@@ -1,4 +1,4 @@
-import { connectWallet } from "./wallet";
+import { connectWallet, b64ToBytes, signAll, relay } from "./wallet";
 // Launch flow (pump.fun or Raydium LaunchLab): metadata + unsigned tx(s) from our server,
 // signatures from the new mint key and the user's wallet.
 declare const solanaWeb3: any;
@@ -18,8 +18,6 @@ async function connect() {
   return wallet;
 }
 
-const bytesToB64 = (u: Uint8Array) => { let s = ""; for (const x of u) s += String.fromCharCode(x); return btoa(s); };
-const b64ToBytes = (b: string) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
 
 async function launch(e: Event) {
   e.preventDefault();
@@ -50,8 +48,10 @@ async function launch(e: Event) {
     const txs = (j.txs || [j.tx]).map((t: string) => solanaWeb3.VersionedTransaction.deserialize(b64ToBytes(t)));
     const mk = mintKp.publicKey.toBase58();
     log("Waiting for your wallet…");
-    // the wallet signs first (Phantom flags transactions that arrive already signed), then the new coin's key
-    const signed = txs.length > 1 && wallet.signAllTransactions ? await wallet.signAllTransactions(txs) : [await wallet.signTransaction(txs[0])].concat(txs.length > 1 ? await Promise.all(txs.slice(1).map((t: any) => wallet.signTransaction(t))) : []);
+    if (!txs.length) throw new Error("the server sent no transactions to sign");
+    // the wallet signs first (Phantom flags transactions that arrive already signed), then the new coin's key.
+    // Every transaction: one signAllTransactions approval, or one signTransaction at a time, in order (never two prompts at once)
+    const signed = await signAll(wallet, txs);
     for (const tx of signed) {
       const keys = tx.message.staticAccountKeys.slice(0, tx.message.header.numRequiredSignatures).map((k: any) => k.toBase58());
       if (keys.includes(mk)) tx.sign([mintKp]);
@@ -59,7 +59,7 @@ async function launch(e: Event) {
     log("Sending…");
     let lastSig = "";
     for (const st of signed) {
-      const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [bytesToB64(st.serialize())] }) });
+      const s = await relay([st.serialize()]);
       const sent = await s.json();
       if (!s.ok) throw new Error(sent.error || "send failed");
       const res = sent.results[0];
