@@ -211,6 +211,12 @@ function keeperPanel(r: any) {
   if (r.engine) card("Shape", "Website engine", r.engine.at ? `Last search ${since(Number(r.engine.at))}: ${r.engine.picked === "evolved" ? "evolved shape" : `Meteora ${esc(String(r.engine.picked).replace("-R", " ±"))} bins`}.` : "First search running.");
   else card("Swarm", `Generation ${r.generation}`, `Next evolution in ${mins} min (every ${r.minutes || 60} min).`);
   if (r.jarvis?.streak) { const s = r.jarvis.streak; const w = Object.entries(s).filter(([, n]: any) => n > 0).map(([k, n]: any) => `${k[0].toUpperCase() + k.slice(1)} ${n}`).join(", "); const nb = newbornLine(r.jarvis); card("Jarvis", w ? "Strikes" : "No strikes", (w || "Every agent earned last generation.") + (nb ? `<br>${nb}` : "")); }
+  // SOL-only wall (policy.solBelow): the keeper reports solBelow only while it's on
+  if (r.solBelow && typeof r.solBelow === "object") {
+    const b = Number(r.solBelow.boughtCoin), avg = Number(r.solBelow.avgCostSol), parked = Number(r.solBelow.parkedCoin);
+    const bought = b > 0 && avg > 0 ? `Bought on dips so far: ${fmt(b)} coin at an average of ${fmt(avg)} SOL${r.solBelow.reoffer ? ", offered back only at or above that price." : ", held in the wallet."}` : "Nothing bought on dips yet.";
+    card("Mode", "SOL-only wall", `SOL sits below the price as a wall that buys dips; none of the coin held before is put above the price. ${bought}${parked > 0 ? ` ${fmt(parked)} coin is set aside in the wallet; this mode never sells it.` : ""} <a href="/docs#sol-wall">How it works</a>`);
+  }
   if (r.router) card("Multi-pool Router", r.router.enabled === false ? "Off" : "On", r.router.enabled === false ? "Liquidity stays in this pool." : routerShares(r.router));
   if (r.feeSplit) card("LP fee split", `${Math.round(r.feeSplit.pool * 100)} / ${Math.round(r.feeSplit.owner * 100)} / ${Math.round(r.feeSplit.treasury * 100)}`, `Back into the shape / to the wallet / Morph treasury. Sent to the treasury so far: ${fmt(r.feeSplit.toTreasury || 0)} SOL.`);
   if (r.armor) card("Armor", "On", `Range Rescue, auto-compound and the Truth Card. Time in range today: ${r.armor.range?.pct24h ?? "tracking"}${r.armor.range?.pct24h != null ? "%" : ""}.`);

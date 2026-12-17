@@ -1,13 +1,24 @@
 // Builds the static site into site/dist, and pre-bundles the serverless functions
 // into netlify/dist-functions (fully self-contained, so Netlify ships them as-is).
-import { buildSync } from "esbuild";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { buildSync, transformSync } from "esbuild";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 const out = "site/dist";
 mkdirSync(out, { recursive: true });
 for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu", "metrics", "bond", "run", "genomes", "discover", "arena"]) {
   buildSync({ entryPoints: [`site/${name}.ts`], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${name}.js` });
 }
-for (const f of readdirSync("site")) if (/\.(html|css|png|jpg|webp|svg|txt)$/.test(f)) copyFileSync(`site/${f}`, `${out}/${f}`);
+// Pages load faster: the Google Fonts stylesheet no longer holds up the first paint (it loads alongside and the text
+// shows in the fallback font until Geist arrives, as display=swap already allowed), and styles.css is minified.
+const FONT_CSS = "https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap";
+const FONT_LINK = `<link href="${FONT_CSS}" rel="stylesheet">`;
+const FONT_FAST = `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n<link rel="preload" as="style" href="${FONT_CSS}">\n`
+  + `<link rel="stylesheet" href="${FONT_CSS}" media="print" onload="this.media='all'">\n<noscript>${FONT_LINK}</noscript>`;
+const fastHtml = (html: string) => html.split(FONT_LINK).join(FONT_FAST);
+for (const f of readdirSync("site")) {
+  if (f.endsWith(".html")) writeFileSync(`${out}/${f}`, fastHtml(readFileSync(`site/${f}`, "utf8")));
+  else if (f.endsWith(".css")) writeFileSync(`${out}/${f}`, transformSync(readFileSync(`site/${f}`, "utf8"), { loader: "css", minify: true }).code);
+  else if (/\.(png|jpg|webp|svg|txt)$/.test(f)) copyFileSync(`site/${f}`, `${out}/${f}`);
+}
 // the public JS client (site/sdk/morph.mjs), served as-is at /sdk/morph.mjs
 mkdirSync(`${out}/sdk`, { recursive: true });
 for (const f of readdirSync("site/sdk")) if (f.endsWith(".mjs")) copyFileSync(`site/sdk/${f}`, `${out}/sdk/${f}`);

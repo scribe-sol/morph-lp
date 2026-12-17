@@ -32,7 +32,7 @@
 </nav></header>
 <main class="wrap doc">
   <nav aria-label="Docs sections">
-    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#hosted">Run it here</a><a href="#settings">Keeper settings</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#genome">Shape Genome</a><a href="#inherit">Inherited newborns</a><a href="#copy-swarm">Copy-Swarm</a><a href="#router">Multi-pool Router</a><a href="#api">API and webhooks</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#discover">Discover</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#hook">Morph Hook (beta)</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
+    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#hosted">Run it here</a><a href="#settings">Keeper settings</a><a href="#sol-wall">SOL-only wall (beta)</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#genome">Shape Genome</a><a href="#inherit">Inherited newborns</a><a href="#copy-swarm">Copy-Swarm</a><a href="#router">Multi-pool Router</a><a href="#api">API and webhooks</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#discover">Discover</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#hook">Morph Hook (beta)</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
   </nav>
   <article>
     <h2 id="start">Quick start</h2>
@@ -94,6 +94,7 @@
       <li><b>Creator fees</b>: on pump.fun, the coin's dev (the coin admin) can add the keeper wallet as a creator-fee recipient. pump.fun allows that one change after launch, then it's locked. The Guardian then pays the shares out about every 30 minutes once enough is waiting, paying the network fee itself, and the SOL lands in the keeper wallet. The keeper adds it to the pool. Only the coin's dev can set this.</li>
       <li><b>Which coins</b>: coin/SOL pools. Token-2022 coins work if their only extensions are metadata pointer and token metadata. Pools with farming rewards aren't supported.</li>
       <li><b>Cost</b>: Turnkey charges per signature; Morph pays it. The keeper wallet pays the normal Solana network fees for its own moves, as the downloaded keeper does.</li>
+      <li><b>SOL-only wall (beta)</b>: off unless you tick it before Start. A running keeper's card has <b>Turn on</b> / <b>Turn off</b>. See <a href="#sol-wall">SOL-only wall</a>.</li>
     </ul>
     <p><b>Download or Run it here?</b> With the download, the key stays in a file on your PC, and you can change every setting. With Run it here there's no key file: the keeper wallet is a Turnkey wallet owned by your Phantom and limited by the policy, and it runs the default settings.</p>
 
@@ -118,6 +119,26 @@
     </table>
     <p><b>Wallet budget.</b> A re-morph only puts back what it took out of your position, plus the share of fees you chose. The one way new SOL from your wallet can go in is the idle-SOL sweep, and the budget caps it: at 0 (the default) the keeper never adds new SOL from your wallet, and above 0 it adds at most that much, ever. My positions shows how much of the budget has been used.</p>
     <p>pump.fun pays creator fees to the dev wallet for all of its coins together. If one wallet runs keepers for several coins, turn creator fees on for one of them only.</p>
+
+    <h2 id="sol-wall">SOL-only wall (beta)</h2>
+    <p>An opt-in mode for a keeper, <b>off by default</b>. It keeps your SOL as a wall under the price to buy dips. It puts none of the coin you already hold above the price, so that coin is never sold into pumps. Coin the wall buys on dips is only offered back at or above what it paid.</p>
+    <ul>
+      <li><b>What goes in</b>: the keeper builds the same evolved shape as usual, but opens only its lower half, and only with SOL. The coin already in your wallet (and any coin in the pool when you turn it on) is never put above the price by this mode. It stays in the wallet.</li>
+      <li><b>What it buys</b>: as the price falls into the wall, the wall's SOL turns into coin. The keeper records what that coin cost. At a re-morph, once the price is at or above that average cost, it puts that coin back on offer above the price, so it is never sold at a loss. Below cost, it waits in the wallet.</li>
+      <li><b>Following the price up</b>: when the price climbs away from the wall, the keeper follows it up only when the re-morph pays for itself, or once the price is 10 bins and 5% above the wall. The price falling into the wall never re-morphs by itself: that's the wall doing its job.</li>
+      <li><b>A spent wall</b>: if the price goes all the way through the wall, the wall is all coin and almost no SOL. The keeper then holds instead of pulling it out. As the price climbs back through it, that coin sells at what it was bought at, plus the LP fee, and the wall refills with SOL.</li>
+      <li><b>Paused while it's on</b>: market-maker coin top-ups, the Fee Ladder, and moving the Backstop to its 2% pool. The deposit mix setting is set aside too.</li>
+    </ul>
+    <p><b>The trade-off.</b></p>
+    <ul>
+      <li><b>Fewer fees.</b> Nothing of yours sits above the price, so buys earn you nothing until the wall has bought coin to offer back.</li>
+      <li><b>A bigger bet on the coin.</b> In a fall, the wall turns your SOL into coin. If the coin keeps falling, you hold more of something worth less.</li>
+      <li><b>It can run out.</b> Once the wall's SOL is spent, a long dump runs straight through it. The wall slows a fall; it can't stop one.</li>
+    </ul>
+    <p><b>Turning it on.</b> On <a href="/keeper">/keeper</a>, tick <b>SOL-only wall (beta)</b> above the download button. On <a href="/run">/run</a> (shown once Morph Guardian has been updated for it), tick it before <b>Start</b>, or press <b>Turn on</b> on a running keeper's card and sign one message (free, moves nothing). It needs a deposit with SOL in it, so it can't be used with Tokens only. You only choose on or off. Morph sets the rest: in <code>settings.json</code> it's <code>"policy": { ..., "solBelow": true, "reoffer": true, "chaseBins": 10, "chasePct": 5 }</code>.</p>
+    <p><b>Turning it on for a keeper that's already running.</b> The keeper switches over once, at its next round: one re-morph takes the old shape out of the pool, the coin stays in the wallet, and the SOL goes back in as the wall. It counts toward the day's re-morph limit like any other. A hosted keeper is restarted between rounds to pick up the change, never in the middle of a re-morph. For a downloaded keeper, set <code>"solBelow"</code> in <code>"policy"</code> to <code>true</code> or <code>false</code> in <code>settings.json</code> and restart it.</p>
+    <p><b>Turning it off.</b> The keeper forgets what the wall bought (it keeps only the lifetime totals) and goes back to its usual shape (your deposit choice) at its next re-morph. Coin it set aside in the wallet is then handled like any other coin there. Turning it on again later starts over with a fresh switch-over.</p>
+    <p>While it's on, the Keeper tab of <a href="#dashboard">your coin's dashboard</a> shows <b>Mode: SOL-only wall</b>, with the coin bought on dips and its average cost.</p>
 
     <h2 id="swarm">The Swarm</h2>
     <p>The keeper splits your liquidity between three agents. They're bands of one shape in the same pool, owned by the same wallet, so they never trade against each other.</p>
@@ -308,7 +329,7 @@ await addWebhook(signer, { owner: window.solana.publicKey.toBase58(), url: "http
       <li><b>Liquidity</b>: price, liquidity, whether it's in range, unclaimed fees, the shape on a chart, and each position.</li>
       <li><b>Swarm</b>: each agent's share, width and fees, the generation, and the Memory.</li>
       <li><b>Armor</b>: the Truth Card (value vs holding, and vs holding 50/50), time in range, and alerts.</li>
-      <li><b>Keeper</b>: online or offline, last check-in, running since, Jarvis, and the extras that are on. The keeper checks in at least every 5 minutes with a report signed by its wallet, so nobody else can post one.</li>
+      <li><b>Keeper</b>: online or offline, last check-in, running since, Jarvis, the extras that are on, and the mode when the <a href="#sol-wall">SOL-only wall</a> is on. The keeper checks in at least every 5 minutes with a report signed by its wallet, so nobody else can post one.</li>
       <li><b>Activity</b>: every move the wallet made on this coin's pool, with its transaction.</li>
     </ul>
     <p>Creator fees shown on the page belong to the dev wallet, so they're the same for every coin that wallet launched.</p>

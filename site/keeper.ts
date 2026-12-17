@@ -1,6 +1,8 @@
 import { getRef } from "./ref";
 import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./genome-ui";
 import { hookSettings, mergeChains, normalizeHookState, isAddr, shortAddr as shortHex, liveUrl } from "./evm-hook-lib.mjs";
+// the SOL-only wall (beta): only on / off is chosen here; the settings it writes are fixed in netlify/lib/solwall.mjs
+import { solWallPolicy, SOL_WALL_LABEL, SOL_WALL_WHAT, SOL_WALL_TRADEOFF, SOL_WALL_NEEDS_SOL } from "../netlify/lib/solwall.mjs";
 // One-click keeper: paste a coin address, download a ready-to-run keeper folder for it.
 // The folder holds the keeper program, settings filled in for this coin, and an empty dev-key.txt.
 // The dev's private key is only ever typed into that file on their own PC; this page never sees it.
@@ -91,6 +93,13 @@ DEPOSIT AND POLICY (in settings.json)
 - "coinCap": the most of the position that may sit in your coin (0 to 1). 0 by default, so coin exposure is opt-in.
 - "policy": the Evolution 2 rules, evolved in the backtest (/metrics). "mode": "lp" for liquidity on someone else's coin.
   Exits are off ("allowExit": false): it stays in the pool. Set "allowExit": true only if you want it to pull out in a dump.
+- "policy.solBelow" (the SOL-only wall, beta; off unless you ticked it): only SOL goes in, as a wall below price that
+  buys dips. Your wallet's coin is never put above price. Coin the wall buys ("reoffer": true) goes back on offer above
+  price only when price is at or above what it paid. "chaseBins" / "chasePct" (10 and 5): how far price must climb
+  above the wall before following it up is forced. Trade-off: fewer fees, a bigger bet on the coin, and once the
+  wall's SOL is spent a long dump runs through it. To turn it on or off later, set "solBelow" in "policy" to true or
+  false and restart the keeper; turned on, it switches over once at its next round (the coin in the pool comes out
+  and stays in your wallet, the SOL goes back in as the wall).
 - "marketMaker": off unless you turned it on; then it adds coin from your wallet above price.
 
 RISK
@@ -199,6 +208,13 @@ DEPOSIT AND POLICY (in settings.json)
 - "coinCap": the most of the position that may sit in your coin (0 to 1). 0 by default, so coin exposure is opt-in.
 - "policy": the Evolution 2 rules, evolved in the backtest (/metrics). "mode": "coin" for your own coin: it only changes
   the shape's width and how often it re-morphs; it never pulls your liquidity out and never sells your coin.
+- "policy.solBelow" (the SOL-only wall, beta; off unless you ticked it): only SOL goes in, as a wall below price that
+  buys dips. Your wallet's coin is never put above price. Coin the wall buys ("reoffer": true) goes back on offer above
+  price only when price is at or above what it paid. "chaseBins" / "chasePct" (10 and 5): how far price must climb
+  above the wall before following it up is forced. Trade-off: fewer fees, a bigger bet on the coin, and once the
+  wall's SOL is spent a long dump runs through it. To turn it on or off later, set "solBelow" in "policy" to true or
+  false and restart the keeper; turned on, it switches over once at its next round (the coin in the pool comes out
+  and stays in your wallet, the SOL goes back in as the wall).
 - "marketMaker": off unless you turned it on; then it adds coin from your wallet above price.
 
 ARMOR (in settings.json, "armor")
@@ -291,7 +307,8 @@ async function kPolicy() {
   let file: any = null;
   try { const r = await fetch(`/policy/${mode}.json`); if (r.ok) file = await r.json(); } catch {}
   const genes = file?.genes && typeof file.genes === "object" ? file.genes : undefined;
-  return { mode, ...(genes ? { genes } : {}), source: (genes && file?.source) || "default", allowExit: false };
+  // SOL-only wall (beta): off adds nothing, so settings.json is exactly what it was before this choice existed
+  return { mode, ...(genes ? { genes } : {}), source: (genes && file?.source) || "default", allowExit: false, ...solWallPolicy(kc("ks-solwall", false)) };
 }
 /** settings.json keys for the deposit choice: mix, coinCap 0 (coin exposure is opt-in), deposit when the link had it. */
 function kMixSettings() {
@@ -353,11 +370,16 @@ function renderKS() {
       "Burned coin is gone for good.");
   }
   $("ksf").innerHTML = h;
+  // SOL-only wall (beta, Solana only): next to the download button rather than inside Customize, so it's seen
+  const wall = document.getElementById("kwall");
+  if (wall) wall.innerHTML = evm ? "" : chk({ id: "ks-solwall", label: `${SOL_WALL_LABEL} <span class="mute">(off unless you tick it)</span>`, def: false,
+    help: `${esc(SOL_WALL_WHAT)} ${esc(SOL_WALL_TRADEOFF)} <a href="/docs#sol-wall">How it works</a>` });
   $("ksf").querySelectorAll(".kx > .kck input").forEach((c: HTMLInputElement) => {
     const box = $("ksf").querySelector(`.kxf[data-for="${c.id}"]`) as HTMLElement;
     c.addEventListener("change", () => { box.hidden = !c.checked; });
   });
   document.getElementById("ks-mix")?.addEventListener("change", () => renderAuto());
+  document.getElementById("ks-solwall")?.addEventListener("change", () => renderAuto());
   // show the limit right away when a number is out of range
   $("ksf").querySelectorAll('input[type="number"]').forEach((el: HTMLInputElement) => {
     el.addEventListener("change", () => { if (el.value.trim() !== "") el.value = String(kv(el.id, Number(el.value))); });
@@ -385,7 +407,7 @@ async function loadAuto() {
     box.innerHTML = `<div class="ka"><b>Auto</b><p class="small mute" style="margin:6px 0 0">Couldn't read the coin right now (${esc(e?.message ?? e)}), so the standard settings are filled in. The keeper re-tunes itself once it's running.</p><p class="small mute" style="margin:6px 0 0">${esc(policyLine())}</p></div>`;
   }
 }
-const policyLine = () => `Deposit: ${MIX_NAME[kMix()]}, nothing swapped. Rules: ${policyMode() === "coin" ? "your coin's pool, so it never pulls out and never sells your coin" : "stays in the pool (exits off)"}.${QS.get("genome") ? " Starts from the genome in your link." : ""}`;
+const policyLine = () => `Deposit: ${MIX_NAME[kMix()]}, nothing swapped. Rules: ${policyMode() === "coin" ? "your coin's pool, so it never pulls out and never sells your coin" : "stays in the pool (exits off)"}.${kc("ks-solwall", false) ? " SOL-only wall: on (SOL below price only)." : ""}${QS.get("genome") ? " Starts from the genome in your link." : ""}`;
 function renderAuto() {
   if (!auto) return;
   const why = auto.reasons.map((x: string) => `<li>${esc(x)}</li>`).join("");
@@ -588,6 +610,8 @@ async function lookup(e?: Event) {
 async function download() {
   if (!setup) return;
   if (setup.evm) return downloadEVM();
+  // the SOL-only wall is built from SOL: a tokens-only keeper would have nothing to build it with
+  if (kc("ks-solwall", false) && kMix() === "token") { log(esc(SOL_WALL_NEEDS_SOL), "err"); return; }
   const btn = $("dl"); btn.disabled = true;
   try {
     log("Building your keeper folder…");

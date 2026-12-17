@@ -1,6 +1,8 @@
 // "Run it here": a keeper that runs on Morph Guardian, so nothing needs downloading. See netlify/lib/hosted.mjs.
 import { connectWallet, findProvider, toast, canWalletSend, walletSendOne } from "./wallet";
 import { cleanHostedOptions } from "../netlify/lib/hosted.mjs";
+// the SOL-only wall (beta): only on / off is chosen here; its settings are fixed in netlify/lib/solwall.mjs
+import { SOL_WALL_LABEL, SOL_WALL_WHAT, SOL_WALL_TRADEOFF, SOL_WALL_NEEDS_SOL } from "../netlify/lib/solwall.mjs";
 // the enroll / deposit / withdraw steps, shared with /app's one-button "Run it 24/7"
 import { signHosted, sendDeposit, STATUS_TEXT, profitCheck } from "./hosted-flow.mjs";
 // typed amounts are read strictly and confirmed in the card before any deposit is built; a new keeper wallet is waited for
@@ -64,20 +66,41 @@ function typedDeposit(pool: string, at: number) {
 // Options chosen on this page for a start (enroll / resume): the genome only when picked, the Router only when the
 // user changed the checkbox and it differs from what this keeper already has (off for a new one). Leaving it out keeps
 // the keeper's current Router setting. Nothing chosen = the same message as before. A new keeper always gets its
-// deposit choice (mix, SOL only unless picked); a restart only when it was changed here.
-let routerTouched = false;
+// deposit choice (mix, SOL only unless picked); a restart only when it was changed here. The SOL-only wall works like
+// the Router: sent only when the box was changed and differs from what this keeper has (off for a new one).
+let routerTouched = false, wallTouched = false;
 const routerBox = () => document.getElementById("h-router") as HTMLInputElement | null;
 const routerOf = (pool: string) => keepers.find((k) => k.pool === pool)?.settings?.router === true;
-function startOptions(action: "enroll" | "resume", pool: string, at: number): { genome?: any; router?: boolean; mix?: Mix; deposit?: any } {
-  const out: { genome?: any; router?: boolean; mix?: Mix; deposit?: any } = {};
+const wallBox = () => document.getElementById("h-solwall") as HTMLInputElement | null;
+const wallOf = (pool: string) => keepers.find((k) => k.pool === pool)?.settings?.solBelow === true;
+// The switch is offered only once /api/hosted says Morph Guardian runs a version that knows it (solWall in its
+// answers): an older guardian would never accept a request carrying it. Until then the box stays hidden, unticked and
+// never sent, and keeper cards have no Turn on / Turn off.
+let solWallReady = false;
+function setSolWallReady(ok: unknown) {
+  solWallReady = ok === true;
+  const l = document.getElementById("h-solwall-l");
+  if (l) l.style.display = solWallReady ? "" : "none";
+  const n = document.getElementById("h-solwall-note");
+  if (n) n.style.display = solWallReady ? "" : "none";
+  if (!solWallReady) { const b = wallBox(); if (b) b.checked = false; wallTouched = false; wallUI(); }
+}
+function startOptions(action: "enroll" | "resume", pool: string, at: number): { genome?: any; router?: boolean; mix?: Mix; deposit?: any; solBelow?: boolean } {
+  const out: { genome?: any; router?: boolean; mix?: Mix; deposit?: any; solBelow?: boolean } = {};
   const g = genomeSetting(hostedGenome); if (g !== undefined) out.genome = g;
   if (routerTouched) {
     const want = !!routerBox()?.checked;
     if (want !== routerOf(pool)) out.router = want;
   }
+  if (wallTouched && solWallReady) {
+    const want = !!wallBox()?.checked;
+    if (want !== wallOf(pool)) out.solBelow = want;
+  }
   const cur = keepers.find((k) => k.pool === pool)?.settings?.mix;
   if (action === "enroll" || (mixTouched && chosenMix() !== cur)) out.mix = chosenMix();
   const d = typedDeposit(pool, at); if (d) out.deposit = d;
+  // the SOL-only wall needs SOL: also with this keeper's current deposit choice when it isn't being changed here
+  if ((out.solBelow ?? wallOf(pool)) === true && (out.mix ?? cur) === "token") throw new Error(SOL_WALL_NEEDS_SOL);
   // the exact values both sides print in the signed message (12 significant digits, whole ms)
   const { options, error } = cleanHostedOptions(out);
   if (error) throw new Error(error);
@@ -88,6 +111,12 @@ function syncRouterBox() {
   const box = routerBox(); if (!box || routerTouched) return;
   const vals = [...new Set(keepers.filter((k) => k.settings && typeof k.settings.router === "boolean").map((k) => k.settings.router as boolean))];
   box.checked = vals.length === 1 ? vals[0] : false;
+}
+// the SOL-only wall box starts off: it's a choice for the next Start; a running keeper changes it on its own card
+function wallUI() {
+  const note = document.getElementById("h-solwall-mix");
+  // (style, not hidden: .gopt small sets display)
+  if (note) note.style.display = wallBox()?.checked && chosenMix() === "token" ? "block" : "none";
 }
 
 async function sign(action: "enroll" | "withdraw" | "resume", pool: string) {
@@ -112,6 +141,7 @@ async function find() {
     const r = await fetch(`/api/hosted?find=${encodeURIComponent(coin)}`); const j = await r.json();
     if (!r.ok) throw new Error(j.error || "couldn't find a pool");
     found = j;
+    setSolWallReady(j.solWall);
     const m0 = (document.getElementById("h-mix") as HTMLSelectElement | null)?.value || urlMix || "sol";
     const sol0 = urlDep?.sol ? plain(urlDep.sol) : "", coin0 = urlDep?.coin ? plain(urlDep.coin) : "";
     $("found").innerHTML = `<div class="card"><b>${esc(j.name)}</b> <span class="mute">pool ${esc(short(j.pool))}</span>
@@ -124,7 +154,7 @@ async function find() {
       <div class="acts"><button class="btn primary" id="enroll">Start</button></div>
       <p class="setup" id="h-setup" role="status" hidden></p></div>`;
     document.getElementById("enroll")!.addEventListener("click", enroll);
-    document.getElementById("h-mix")!.addEventListener("change", () => { mixTouched = true; mixUI(); });
+    document.getElementById("h-mix")!.addEventListener("change", () => { mixTouched = true; mixUI(); wallUI(); });
     document.getElementById("h-max")!.addEventListener("click", maxCoin);
     for (const id of ["h-sol", "h-coin", "h-mix"]) document.getElementById(id)!.addEventListener(id === "h-mix" ? "change" : "input", profitLine);
     mixUI();
@@ -274,7 +304,7 @@ async function refresh() {
   let list: any[] | null = null;
   try {
     const r = await fetch(`/api/hosted?owner=${wallet.address}`); const j = await r.json();
-    if (r.ok) list = (j.keepers || []) as any[];
+    if (r.ok) { list = (j.keepers || []) as any[]; setSolWallReady(j.solWall); }
   } catch { /* a missed read: try again */ }
   if (list) {
     // a keeper wallet just asked for may not be in the list yet: show the record the request returned until it is
@@ -318,7 +348,8 @@ function keeperCard(k: any) {
         ${k.keeper ? `<p class="small">Keeper wallet <a href="https://solscan.io/account/${esc(k.keeper)}" target="_blank" rel="noopener">${esc(short(k.keeper))}</a> · <a href="/me?wallet=${esc(k.keeper)}">positions</a> · <a href="#" data-copy="${esc(k.keeper)}">copy</a></p>
         <p class="small mute">Creator fees: on pump.fun, add this keeper wallet as your coin's fee recipient (pump.fun allows one change after launch). Fees then go into the pool automatically.</p>` : ""}
         ${k.note && ["failed", "withdrawing"].includes(k.status) ? `<p class="small mute">${esc(k.note)}</p>` : ""}
-        ${settingsLine(k.settings)}
+        ${settingsLine(k.settings, !(solWallReady && k.keeper && ["ready", "running"].includes(k.status)))}
+        ${solWallReady && k.keeper && ["ready", "running"].includes(k.status) ? wallRow(k) : ""}
         ${k.keeper && ["ready", "running"].includes(k.status) ? sendRow(k) : ""}
         <div class="acts">${k.keeper && k.status !== "withdrawn" ? `<button class="btn" data-act="withdraw" data-pool="${esc(k.pool)}">${k.status === "withdrawing" ? "Ask again to withdraw" : "Withdraw"}</button>` : ""}
         ${k.keeper && ["withdrawn", "failed"].includes(k.status) ? `<button class="btn" data-act="resume" data-pool="${esc(k.pool)}">Start again</button>` : ""}
@@ -336,21 +367,49 @@ function sendRow(k: any) {
     <div class="dep-confirm"></div>`;
 }
 
+// The SOL-only wall on a keeper that's ready or running: its current setting and one button to change it. Changing it
+// signs a "resume" carrying only this switch (free, moves nothing); Morph Guardian restarts the keeper between rounds
+// and, turned on, the keeper does its own one-time switch-over at its next round.
+function wallRow(k: any) {
+  const on = k.settings?.solBelow === true, tok = k.settings?.mix === "token" && !on;
+  return `<div class="row small" style="margin-top:10px"><span>${esc(SOL_WALL_LABEL)}: <b>${on ? "on" : "off"}</b></span>
+    ${tok ? `<span class="mute">Needs SOL: this keeper runs tokens only.</span>` : `<button class="btn" type="button" data-wall="${esc(k.pool)}" data-on="${on ? "0" : "1"}">${on ? "Turn off" : "Turn on"}</button>`}</div>`;
+}
+async function setWall(pool: string, want: boolean) {
+  const k = keepers.find((x) => x.pool === pool); if (!k?.keeper || !wallet || !solWallReady) return;
+  if (want && k.settings?.mix === "token") { toast(esc(SOL_WALL_NEEDS_SOL), "err"); return; }
+  const ask = want
+    ? `Turn on the ${SOL_WALL_LABEL}?\n\n${SOL_WALL_WHAT}\n\n${SOL_WALL_TRADEOFF}\n\nAt its next round the keeper switches over once: the coin in the pool comes out and stays in your keeper wallet, and the SOL goes back in as the wall. Your wallet signs a message (free, moves nothing).`
+    : `Turn off the ${SOL_WALL_LABEL}?\n\nThe keeper goes back to its usual shape (your deposit choice) at its next re-morph. Coin the wall set aside in the keeper wallet is then handled like any other coin in it. Your wallet signs a message (free, moves nothing).`;
+  if (!confirm(ask)) return;
+  try {
+    const { options, error } = cleanHostedOptions({ solBelow: want });
+    if (error) throw new Error(error);
+    await signHosted({ provider: wallet.provider, owner: wallet.address, action: "resume", pool, options, at: Date.now() });
+    toast(want ? "SOL-only wall on. Your keeper switches over at its next round." : "SOL-only wall off. Your keeper goes back to its usual shape at its next re-morph.");
+    refresh();
+  } catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
+}
+
 // what a hosted keeper was started with (genome, Router, deposit choice), from the site's public summary
-function settingsLine(s: any) {
-  if (!s || (!s.genome && s.router == null && !s.mix)) return "";
+// (wall: name the SOL-only wall here too; a ready or running keeper's card has its own row for it)
+function settingsLine(s: any, wall = true) {
+  if (!s || (!s.genome && s.router == null && !s.mix && !(wall && s.solBelow === true))) return "";
   const g = s.genome ? (s.genome.id ? `genome <a href="/genomes">${esc(short(s.genome.id.split(":")[0]))}</a> (Copy-Swarm)` : `genome \u201c${esc(s.genome.name || "from a file")}\u201d (file)`) : "";
   const r = s.router == null ? "" : `Multi-pool Router ${s.router ? "on" : "off"}`;
   const m = (MIXES as string[]).includes(s.mix) ? `deposit ${MIX_NAME[s.mix as Mix]}` : "";
-  return `<p class="small mute">Started with: ${[m, g, r].filter(Boolean).join(" · ")}</p>`;
+  const w = wall && s.solBelow === true ? "SOL-only wall on" : "";
+  return `<p class="small mute">Started with: ${[m, g, r, w].filter(Boolean).join(" · ")}</p>`;
 }
 
 // ---- options for the next start: a genome to start from, and the opt-in Multi-pool Router ----
 {
   const box = $("hopts") as unknown as HTMLElement;
   box.innerHTML = `<div id="h-genome"></div>${routerCheckbox("h-router", "A hosted keeper wallet's Turnkey policy only allows its own pool, so moves into the coin's other pools are refused for now.")}
-    <p class="small mute" style="margin:6px 0 0">These go with your next Start (or Start again). Hosted keepers: newborn agents inherit from similar coins' genomes. The Router box shows your keeper's current setting; it only changes if you change it.</p>`;
+    <label class="gopt" id="h-solwall-l" style="display:none"><input type="checkbox" id="h-solwall"> <span>${esc(SOL_WALL_LABEL)} <span class="mute">(off unless you tick it)</span><small>${esc(SOL_WALL_WHAT)} ${esc(SOL_WALL_TRADEOFF)} <a href="/docs#sol-wall">How it works</a></small><small id="h-solwall-mix" style="color:var(--bad);display:none">${esc(SOL_WALL_NEEDS_SOL)}</small></span></label>
+    <p class="small mute" style="margin:6px 0 0">These go with your next Start (or Start again). Hosted keepers: newborn agents inherit from similar coins' genomes. The Router box shows your keeper's current setting; it only changes if you change it.<span id="h-solwall-note" style="display:none"> A running keeper's SOL-only wall is switched on its own card below.</span></p>`;
   routerBox()?.addEventListener("change", () => { routerTouched = true; });
+  wallBox()?.addEventListener("change", () => { wallTouched = true; wallUI(); });
   picker = genomePicker(document.getElementById("h-genome")!, {
     initial: QS.get("genome"),
     onChange: (c) => { hostedGenome = c; },
@@ -369,6 +428,7 @@ $("mine").addEventListener("click", (e: Event) => {
   const cf = t.closest("button[data-confirm]") as HTMLButtonElement | null; if (cf) { cf.disabled = true; confirmDeposit(cf.dataset.confirm!); return; }
   const cn = t.closest("button[data-cancel]") as HTMLButtonElement | null; if (cn) { cancelDeposit(cn.dataset.cancel!); return; }
   const a = t.closest("button[data-act]") as HTMLButtonElement | null; if (a) { act(a.dataset.act as any, a.dataset.pool!); return; }
+  const w = t.closest("button[data-wall]") as HTMLButtonElement | null; if (w) { setWall(w.dataset.wall!, w.dataset.on === "1"); return; }
   const r = t.closest("button[data-retry]") as HTMLButtonElement | null;
   if (r) { const pool = r.dataset.retry!; sign("enroll", pool).then((j: any) => watchSetup(pool, j?.keeper))
     .catch((e: any) => toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err")); }

@@ -92,13 +92,16 @@ export function hostedDeposit({ mix, sol, coin }) {
  * The options a start signs: the deposit choice (always, on a new keeper), what's put in, and a genome if one was picked.
  * Run it 24/7 on /app sets nothing else: Auto, the Swarm, Jarvis, Armor (auto-compound), pool economics, inherited
  * newborns, the Evolution 2 policy and re-morph cost control are the hosted keeper's defaults (guardian-src/hosted.mjs
- * settingsFor). The Multi-pool Router stays off. Returns the cleaned options (exactly what gets signed) or throws.
+ * hostedKeeperSettings). The Multi-pool Router stays off. solBelow (the SOL-only wall, /run): only when given as
+ * true / false; left out, the keeper keeps what it has (off for a new one). Returns the cleaned options (exactly what
+ * gets signed) or throws.
  */
-export function startOptions({ mix, deposit, genome } = {}) {
+export function startOptions({ mix, deposit, genome, solBelow } = {}) {
   const out = {};
   if (genome != null && genome !== "") out.genome = genome;
   if (mix != null) out.mix = mix;
   if (deposit) out.deposit = deposit;
+  if (solBelow != null) out.solBelow = solBelow;
   const { options, error } = cleanHostedOptions(out);
   if (error) throw new Error(error);
   return options;
