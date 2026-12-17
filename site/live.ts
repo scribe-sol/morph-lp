@@ -2,7 +2,7 @@
 import { normalizeGenome } from "../netlify/lib/genome.mjs";
 import { shapeHtml, downloadGenome, ensureGenomeCss } from "./genome-ui";
 import { normalizeHookState, truthCard, rangeBars, coinPriceAtTick, feeLabel, lockStatus, tapeLabel, txLink, addrLink, isAddr, shortAddr, mergeChains, fmtNum, referenceGap, betaLabel, ticksToPct } from "./evm-hook-lib.mjs";
-// /live            → $MORPH
+// /live            → MORPH
 // /live?coin=MINT  → any coin deployed with Morph (its dev wallet's positions in its coin/SOL pool)
 const $ = (id: string) => document.getElementById(id)!;
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -11,31 +11,49 @@ const SOL = "So11111111111111111111111111111111111111112";
 const q = new URLSearchParams(location.search);
 const COIN = (q.get("coin") || "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe").replace(/[^1-9A-HJ-NP-Za-km-z]/g, "");
 
-let poolAddr = q.get("pool") || "", dev = "", sym = "coin", lastOk = 0;
-
+const isB58 = (s: string) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);
+const SHORT = `${COIN.slice(0, 4)}…${COIN.slice(-4)}`;
+let poolAddr = (q.get("pool") || "").replace(/[^1-9A-HJ-NP-Za-km-z]/g, ""), dev = "", sym = SHORT, lastOk = 0;
+/** A symbol to show: plain (no "$"), never empty or the word "coin"; the short mint (first 4…last 4) when none is known. */
 async function j(url: string, init?: RequestInit) { const r = await fetch(url, init); const b = await r.json().catch(() => ({})); if (!r.ok) throw new Error(b.error || `HTTP ${r.status}`); return b; }
+const plainSym = (s: unknown) => { const t = typeof s === "string" ? s.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "").trim().replace(/^\$+/, "").trim().slice(0, 16) : ""; return t && !/^(coin|unknown|token)$/i.test(t) ? t : ""; };
 
 async function setup() {
-  const coin = await j(`/api/coin?mint=${COIN}`);
   // ?owner=<wallet>: show a community LP's own Morph positions and Swarm instead of the dev's
   const ownerQ = (q.get("owner") || "").replace(/[^1-9A-HJ-NP-Za-km-z]/g, "");
-  dev = ownerQ.length >= 32 ? ownerQ : coin.creator;
-  const meta = await fetch(`/api/meta/${COIN}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  sym = meta?.symbol || "coin";
-  $("title").textContent = `$${sym} · Morph liquidity`;
-  document.title = `$${sym} live · Morph liquidity`;
-  if (!poolAddr) {
-    // the coin's coin/SOL pool (asking as the dev wallet only checks; nothing is built or signed)
-    const cp = await j("/api/create-pool", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: coin.creator, mintX: COIN, mintY: SOL, binStep: 100, feeBps: 100, price: coin.priceSol || 1e-9 }) });
-    if (!cp.exists) throw new Error("This coin has no Morph pool yet.");
-    poolAddr = cp.pool;
-  }
+  const owner = isB58(ownerQ) ? ownerQ : "";
+  // who launched the coin is only needed without &owner= (it can take a while to trace, so it isn't waited on otherwise)
+  const coinP = owner ? Promise.resolve(null) : j(`/api/coin?mint=${COIN}`).catch(() => null);
+  // the pool the owner's keeper runs (else the coin's deepest Meteora coin/SOL pool; &pool= always wins) and the symbol
+  const find = await j(`/api/live-find?mint=${COIN}${owner ? `&owner=${owner}` : ""}${isB58(poolAddr) ? `&pool=${poolAddr}` : ""}`).catch(() => null);
+  sym = plainSym(find?.symbol) || SHORT;
+  $("title").textContent = `${sym} · Morph liquidity`;
+  document.title = `${sym} live · Morph liquidity`;
+  const coin: any = await coinP;
+  dev = owner || (isB58(coin?.creator || "") ? coin.creator : "") || (isB58(find?.owner || "") ? find.owner : "");
+  // Which pool: &pool= always. The dev's view (no owner): Morph's standard 1% coin/SOL pool as before, else one on Morph's
+  // coins list, else the coin's deepest Meteora coin/SOL pool. With an owner: the pool the owner's keeper runs, else the
+  // deepest Meteora coin/SOL pool, else the standard pool.
+  // The standard pool is checked on-chain (asking as the wallet only checks; nothing is built or signed).
+  let stdTried = false;
+  const stdPool = async () => {
+    if (stdTried) return ""; stdTried = true;
+    const cp = await j("/api/create-pool", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: dev, mintX: COIN, mintY: SOL, binStep: 100, feeBps: 100, price: coin?.priceSol || 1e-9 }) }).catch(() => null);
+    return cp?.exists && isB58(cp.pool || "") ? cp.pool : "";
+  };
+  const morphFound = ["keeper", "hosted", "registry"].includes(find?.source) && isB58(find?.pool || "");
+  if (!isB58(poolAddr) && !owner && dev) poolAddr = await stdPool();
+  if (!isB58(poolAddr) && morphFound) poolAddr = find.pool;
+  if (!isB58(poolAddr) && isB58(find?.pool || "")) poolAddr = find.pool;
+  if (!isB58(poolAddr) && dev) poolAddr = await stdPool();
+  if (!isB58(poolAddr)) throw new Error("Couldn't find a Meteora coin/SOL pool for this coin. If it has one, add &pool=<pool address> to the link.");
+  if (!dev) throw new Error("Couldn't tell whose liquidity to show for this coin. Add &owner=<wallet> to the link.");
   $("links").innerHTML = [
     `<a href="https://app.meteora.ag/dlmm/${poolAddr}" target="_blank" rel="noopener">Pool on Meteora</a>`,
     `<a href="https://solscan.io/account/${poolAddr}" target="_blank" rel="noopener">Pool on Solscan</a>`,
-    COIN.endsWith("pump") ? `<a href="https://pump.fun/coin/${COIN}" target="_blank" rel="noopener">$${esc(sym)} on pump.fun</a>` : `<a href="https://dexscreener.com/solana/${COIN}" target="_blank" rel="noopener">$${esc(sym)} on DexScreener</a>`,
+    COIN.endsWith("pump") ? `<a href="https://pump.fun/coin/${COIN}" target="_blank" rel="noopener">${esc(sym)} on pump.fun</a>` : `<a href="https://dexscreener.com/solana/${COIN}" target="_blank" rel="noopener">${esc(sym)} on DexScreener</a>`,
     `<span class="mute">CA <span class="mono">${COIN}</span></span>`,
-    `<span class="mute">This page is $${esc(sym)}'s own dashboard: bookmark it.</span>`,
+    `<span class="mute">This page is ${esc(sym)}'s own dashboard: bookmark it.</span>`,
   ].join("");
 }
 
@@ -195,7 +213,7 @@ const keeperUrl = () => `/keeper?mint=${COIN}${(q.get("owner") || "") ? `&owner=
 const since = (ms: number) => { const s = Math.max(0, (Date.now() - ms) / 1000); return s < 90 ? `${Math.round(s)}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
 function noKeeper() {
   $("s-keeper").textContent = "Not set up"; $("s-keeper").className = "warn"; $("kpsum").textContent = "";
-  const box = `<div class="kempty"><b>No keeper is reporting for $${esc(sym)} yet.</b><p class="mute" style="margin:6px 0 0">Without one, this coin's liquidity only moves when someone re-morphs it by hand. The keeper runs on your own computer and shows up here once it starts.</p><a class="btn primary" href="${keeperUrl()}">Set up the keeper</a></div>`;
+  const box = `<div class="kempty"><b>No keeper is reporting for ${esc(sym)} yet.</b><p class="mute" style="margin:6px 0 0">Without one, this coin's liquidity only moves when someone re-morphs it by hand. The keeper runs on your own computer and shows up here once it starts.</p><a class="btn primary" href="${keeperUrl()}">Set up the keeper</a></div>`;
   $("s-inr").textContent = "—";
   $("kpanel").innerHTML = box; $("swarm").innerHTML = box; $("swgen").textContent = ""; $("memory").innerHTML = `<p class="mute">Starts once the keeper is running.</p>`; $("memsum").textContent = "";
 }
@@ -365,12 +383,12 @@ function cardImage(t: any, rg: any) {
   const ink = "#141216", acc = "#6a3fd6", mute = "#5f5864";
   const done = (logo?: HTMLImageElement) => {
     if (logo) g.drawImage(logo, 60, 48, 190, 190 * logo.height / logo.width);
-    g.fillStyle = ink; g.font = "700 46px Geist, sans-serif"; g.fillText(`$${sym} Truth Card`, 290, 100);
+    g.fillStyle = ink; g.font = "700 46px Geist, sans-serif"; g.fillText(`${sym} Truth Card`, 290, 100);
     g.fillStyle = mute; g.font = "24px Geist, sans-serif"; g.fillText(`Morph liquidity vs simply holding · since ${new Date(t.since).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}`, 290, 140);
     const H = headline(t);
     g.fillStyle = H.vs >= 0 ? acc : "#b3261e"; g.font = "700 96px Geist, sans-serif";
     g.fillText(`${sgn(H.vs)} SOL`, 60, 320);
-    g.fillStyle = mute; g.font = "28px Geist, sans-serif"; g.fillText(`${H.basis ? H.label.replace("the coin", `$${sym}`) : "vs holding"}${H.pct != null ? ` (${sgn(H.pct, 2)}%)` : ""}`, 64, 365);
+    g.fillStyle = mute; g.font = "28px Geist, sans-serif"; g.fillText(`${H.basis ? H.label.replace("the coin", sym) : "vs holding"}${H.pct != null ? ` (${sgn(H.pct, 2)}%)` : ""}`, 64, 365);
     const cells: [string, string][] = [["Value now", `${fmt(t.valueSol)} SOL`], ["Holding instead", `${fmt(H.hold)} SOL`], ["LP fees earned", `${fmt(t.feesSol)} SOL`],
       ["Time in range 24h", rg.pct24h == null ? "tracking" : `${rg.pct24h}%`], ["Fees compounded", `${fmt(t.compoundedSol)} SOL`], ["Price since start", t.priceChangePct == null ? "—" : `${sgn(t.priceChangePct, 2)}%`]];
     cells.forEach(([k, v], i) => {
@@ -432,10 +450,10 @@ async function hookLive() {
       const raw = await j(`/api/evm-hook?chain=${encodeURIComponent(chain)}&coin=${coin}&hook=${hook}${tsQ}&t=${Date.now()}`);
       const s: any = normalizeHookState(raw);
       if (!s.coin.address) s.coin.address = coin;
-      const nat = s.native.symbol || c.native, sym = s.coin.symbol;
+      const nat = s.native.symbol || c.native, sym = plainSym(s.coin.symbol) || shortAddr(s.coin.address || coin);
       if (first) {
-        $("title").textContent = s.official ? `$${sym} · Morph Hook (beta)` : `$${sym} · v4 hook pool (not Morph Hook)`;
-        document.title = s.official ? `$${sym} live · Morph Hook on ${c.name}` : `$${sym} live · v4 hook pool (not Morph Hook)`;
+        $("title").textContent = s.official ? `${sym} · Morph Hook (beta)` : `${sym} · v4 hook pool (not Morph Hook)`;
+        document.title = s.official ? `${sym} live · Morph Hook on ${c.name}` : `${sym} live · v4 hook pool (not Morph Hook)`;
         first = false;
       }
       // a hook address that isn't the chain's Morph Hook: say so plainly, above everything else
