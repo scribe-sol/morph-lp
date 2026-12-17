@@ -20,6 +20,10 @@ import { hostedMessage, guardianMessage, cleanHostedOptions, hostedSettingsSumma
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const SOL = "So11111111111111111111111111111111111111112";
+const HOSTED_CLOSED = "Hosted keepers open soon: Morph Guardian is finishing its safety checks. The downloadable keeper works today.";
+const FARMING_REFUSAL = "Pools with farming rewards aren't supported for hosted keepers yet.";
+// the guardian refuses these too (guardian-src/hosted.mjs readPoolMints): checked here so nobody signs or sends for nothing
+const hasFarmingRewards = (lb) => (lb?.rewardInfos || []).some((r) => { const m = r?.mint?.toBase58?.(); return !!m && m !== PublicKey.default.toBase58(); });
 const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig), new TextEncoder().encode(msg), bs58.decode(pub)); } catch { return false; } };
 const key = (owner, pool) => `${owner}:${pool}`;
 // what anyone may see about a hosted keeper (the Turnkey sub-organization id is kept off the public list)
@@ -33,17 +37,38 @@ export default handle(async (req) => {
     const find = u.searchParams.get("find");
     if (find) {
       if (!B58.test(find)) throw new HttpError(400, "bad coin address");
-      const j = await (await fetch(`https://dlmm.datapi.meteora.ag/pools?query=${find}&sort_by=tvl:desc&page_size=10`)).json().catch(() => null);
-      const p = (j?.data || []).find((x) => (x.token_x?.address === find && x.token_y?.address === SOL) || (x.token_y?.address === find && x.token_x?.address === SOL));
+      const isPair = (x) => (x?.token_x?.address === find && x?.token_y?.address === SOL) || (x?.token_y?.address === find && x?.token_x?.address === SOL);
+      // &pool=<pool>: that pool (e.g. from a /app?ca=&pool= link), if it really is this coin's coin/SOL pool
+      const want = u.searchParams.get("pool");
+      let p = null;
+      if (want && B58.test(want)) p = await (await fetch(`https://dlmm.datapi.meteora.ag/pools/${want}`)).json().catch(() => null);
+      if (!isPair(p)) {
+        const j = await (await fetch(`https://dlmm.datapi.meteora.ag/pools?query=${find}&sort_by=tvl:desc&page_size=10`)).json().catch(() => null);
+        p = (j?.data || []).find(isPair);
+      }
       if (!p) throw new HttpError(404, "No Meteora coin/SOL pool for this coin yet. Create one in the app first.");
-      // today's price in SOL per coin, read from the pool itself (for the deposit the owner signs); left out if unreadable
-      let price = null;
+      // today's price in SOL per coin, read from the pool itself (for the deposit the owner signs); left out if unreadable.
+      // Also whether a hosted keeper can run this pool at all (the same checks enroll and the guardian make), so the
+      // page can say so before anything is signed.
+      let price = null, hosted = { ok: HOSTED_OPEN, why: HOSTED_OPEN ? null : HOSTED_CLOSED };
       try {
         const { dlmm } = await loadPool(p.address);
         const ppt = Number((await dlmm.getActiveBin()).pricePerToken); // Y per X
         if (ppt > 0) price = dlmm.tokenX.publicKey.toBase58() === find ? ppt : 1 / ppt;
+        if (hosted.ok) {
+          const coinTok = dlmm.tokenX.publicKey.toBase58() === SOL ? dlmm.tokenY : dlmm.tokenX;
+          const why = hasFarmingRewards(dlmm.lbPair) ? FARMING_REFUSAL : coinRefusal(coinTok.owner?.toBase58?.() || TOKEN, coinTok.mint?.tlvData);
+          if (why) hosted = { ok: false, why };
+        }
       } catch {}
-      return { pool: p.address, name: p.name, tvl: Number(p.tvl) || 0, binStep: p.pool_config?.bin_step, baseFeePct: p.pool_config?.base_fee_pct, symbol: (p.token_x?.address === find ? p.token_x : p.token_y)?.symbol || "", price };
+      const solTok = p.token_x?.address === SOL ? p.token_x : p.token_y;
+      const num = (v) => { const x = Number(v); return Number.isFinite(x) && x >= 0 ? x : null; };
+      // what LPs keep: the pool's fees less the protocol's cut (the same as /api/discover)
+      const lpFees = (f, pr) => (f != null && pr != null && pr > 0 && pr < f ? f - pr : f);
+      return { pool: p.address, name: p.name, tvl: Number(p.tvl) || 0, binStep: p.pool_config?.bin_step, baseFeePct: p.pool_config?.base_fee_pct, symbol: (p.token_x?.address === find ? p.token_x : p.token_y)?.symbol || "", price,
+        // pool activity for the profit estimate on /app (USD, from Meteora's data service; null when it doesn't say)
+        volume24Usd: num(p.volume?.["24h"]), fees24Usd: lpFees(num(p.fees?.["24h"]), num(p.protocol_fees?.["24h"])), solUsd: num(solTok?.price),
+        hosted };
     }
     // an unsigned deposit for the owner's wallet: SOL (and coin) from the owner to their own keeper wallet, nothing else
     if (u.searchParams.get("deposit")) {
@@ -130,7 +155,7 @@ export default handle(async (req) => {
       const recs = await Promise.all(blobs.map((x) => store.get(x.key, { type: "json" })));
       if (recs.filter((r) => r?.status === "creating" && Date.now() - Number(r.updatedAt || 0) < 30 * 60_000).length >= 20) throw new HttpError(429, "Lots of keeper wallets are being made right now. Try again in a few minutes.");
     }
-    if (!HOSTED_OPEN) throw new HttpError(503, "Hosted keepers open soon: Morph Guardian is finishing its safety checks. The downloadable keeper works today.");
+    if (!HOSTED_OPEN) throw new HttpError(503, HOSTED_CLOSED);
     const { dlmm } = await loadPool(pool);
     const mintX = dlmm.tokenX.publicKey.toBase58(), mintY = dlmm.tokenY.publicKey.toBase58();
     if (mintX !== SOL && mintY !== SOL) throw new HttpError(400, "Hosted keepers run coin/SOL pools only.");
