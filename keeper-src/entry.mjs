@@ -9,7 +9,8 @@ import { checkTx, txCostSol, priorityLamports } from "./txguard.mjs";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
 import { initialGenome, legsOf, creditFees, evolve, report, restGeneration, markout } from "./swarm.mjs";
-import { lsDefaults, initLS, tickLS, judgeLS, sizeLS, recordBurn, lsReport } from "./laststand.mjs";
+import { lsDefaults, initLS, tickLS, judgeLS, sizeLS, recordBurn, lsReport, burnableCoin } from "./laststand.mjs";
+import { dustOf, leftoverSide, clampLeftover, leftoverCap, buildLeftover, addDust, subDust, reconcileDust, dustRedeposit, gasFloor, sweepableSol, ownCoin, inWallet, remorphFunds } from "./dust.mjs";
 import { initMemory, openShape, closeShape, tickShape, pickWidth, nudge, memoryReport, widthLean, scaleLegs, lesson } from "./memory.mjs";
 import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport, sleepGenome } from "./quiet.mjs";
 import { treasuryTxOk } from "./feesplit.mjs";
@@ -187,6 +188,20 @@ async function main() {
   const alert = (kind, text) => {
     say(text);
     if (aOpt.enabled) { state = { ...state, armorEvents: pushEvent(state.armorEvents, kind, text) }; saveState(state); telegram(aOpt, `Morph keeper (${(cfg.coin || COIN).slice(0, 4)}…): ${text}`); }
+  };
+  // Wallet dust (keeper-src/dust.mjs): what an open left in the wallet (its small safety margin). It is pool money:
+  // counted in the Truth Card and put back on the next re-morph, never as new money.
+  const keepDust = (add) => {
+    const a = dustOf({ dust: add });
+    if (!(a.sol > 0 || a.coin > 0)) return;
+    state = { ...state, dust: addDust(state.dust, a) }; saveState(state);
+  };
+  // never assume it's still there: shrink it to what the wallet really holds (after what state.restore claims)
+  const checkDust = (bal) => {
+    const c = reconcileDust(state.dust, bal, state.restore);
+    if (!c.shrunk) return;
+    state = { ...state, dust: c.dust }; saveState(state);
+    say(`Wallet dust: the wallet holds less than the re-morph leftovers counted (spent, paid in fees or burned), so ${c.shrunk.sol > 0 ? `${c.shrunk.sol.toFixed(6)} SOL` : ""}${c.shrunk.sol > 0 && c.shrunk.coin > 0 ? " + " : ""}${c.shrunk.coin > 0 ? `${Math.round(c.shrunk.coin).toLocaleString()} coin` : ""} no longer counts. Now ${c.dust.sol.toFixed(6)} SOL + ${Math.round(c.dust.coin).toLocaleString()} coin.`);
   };
   say(`Morph Keeper running for ${me}`);
   say(`Instinct: agents are scored on fees minus what price moves take from them${cfg.swarm?.netFitness === false ? " (off in settings: fees only)" : ""}.`);
@@ -428,6 +443,9 @@ async function main() {
       const sig = await sendSigned(await signTx(tx));
       say(`  open done  https://solscan.io/tx/${sig}`);
     }
+    // bin-array rent never comes back: the Truth Card counts it with the network fees; the open's margin is wallet dust
+    FEES_PAID += costOf(txs).rentSol;
+    keepDust(buildLeftover(sol, coin, legsAmt));
     // This put back everything the stopped re-morph pulled (state.sol / state.coin already count it), so the
     // leftover note from that re-morph is settled. Keeping it would add the same amount again next round,
     // and that second time it comes out of the wallet's own SOL.
@@ -478,12 +496,15 @@ async function main() {
   const bpSendCounted = async (r, reason) => {
     const f0 = FEES_PAID, s0 = SENT, txs = r.txs.map((t) => Transaction.from(Buffer.from(t, "base64"))), rent = costOf(txs).rentSol;
     const fees = (Number(r.before?.feeY) || 0) + (Number(r.before?.feeX) || 0) * (Number(r.price) || 0);
-    try { await signAndSend(r.txs, r.kinds); }
+    let landed = false;
+    try { await signAndSend(r.txs, r.kinds); landed = true; }
     finally {
       if (SENT > s0) {
         const cost = Math.max(0, FEES_PAID - f0) + rent;
         state = { ...state, remorph: recordRemorph(state.remorph, { costSol: cost, feesSol: fees, reason, pool: "backstop" }, rmOpt) }; saveState(state);
       }
+      // bin-array rent never comes back: once the batch landed, the Truth Card counts it with the network fees (as the main pool's)
+      if (landed) FEES_PAID += rent;
     }
   };
   // the Backstop's bands, widened like the main shape was on its last re-morph
@@ -525,6 +546,8 @@ async function main() {
     say(why === "ladder" ? `Adding ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin to the 2% pool in ${legsAmt.length} pieces...` : `Moving the Backstop into its pool: ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin in ${legsAmt.length} pieces...`);
     const b = await api("/api/build", { pool, user: me, slippagePct: 2.5, legs: legsAmt });
     await signAndSend(b.txs, b.txs.map(() => "open"));
+    FEES_PAID += costOf(b.txs.map((t) => Transaction.from(Buffer.from(t, "base64")))).rentSol;
+    keepDust(buildLeftover(sol, coin, legsAmt));
     state = { ...state, bpMigrated: true, bpCenter: mainActive }; saveState(state);
     if (why !== "ladder") say("The Backstop now lives in its own higher-fee pool.");
   }
@@ -647,6 +670,9 @@ async function main() {
                 const r2 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: pos.activeBinId, noScale: true, ...mixArgs() });
                 await bpSendCounted(r2, "backstop"); done.push(Date.now());
                 state = { ...state, bpCenter: pos.activeBinId, bpReshape: false }; saveState(state);
+                // (a Fee Ladder move's leftover is in its restore instead: it reads the wallet). The server's number is never
+                // trusted past what this batch withdrew (keeper-src/dust.mjs clampLeftover).
+                keepDust(clampLeftover(leftoverSide(r2.leftover), leftoverCap(bpPos.summary, null)));
                 say("Backstop pool re-centred.");
                 recentred = true;
               } catch (e) { say(`  Backstop re-centre stopped: ${e.message}. Will try again next round.`); }
@@ -779,7 +805,10 @@ async function main() {
           if (j.awake !== state.ls.awake) say(j.awake ? `Last Stand awake: ${j.why}.` : `Last Stand back to sleep: ${j.why}.`);
           state.ls = { ...state.ls, awake: j.awake, why: j.why };
           if (lsOpt.enabled && j.awake) {
-            const held = Number((await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => ({}))).token) || 0;
+            const lsBal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+            if (lsBal) checkDust(lsBal);
+            // only the wallet's own coin: never the pool's coin waiting there to go back (dust, a stopped re-morph's coin)
+            const held = burnableCoin(Number(lsBal?.token) || 0, state);
             const z = sizeLS(state.ls, pos.price, held, now, lsOpt);
             if (z.coin >= 1) {
               try {
@@ -830,15 +859,23 @@ async function main() {
           else if (tr.event?.back) alert("range", `Back in range after ${tr.event.minutes} min.`);
           outOfRange = !inRange;
           const bs = bpNow?.summary;
-          const sol = s.amountY + s.feeY + (bs ? bs.amountY + bs.feeY : 0) + (state.restore?.sol || 0);
-          const coin = s.amountX + s.feeX + (bs ? bs.amountX + bs.feeX : 0) + (state.restore?.coin || 0);
+          // pool money waiting in the wallet counts too: a stopped re-morph's (restore) and the re-morphs' leftovers (dust).
+          // Dust is checked against the wallet every 30 min, so the card never counts dust that has gone.
+          if ((dustOf(state).sol > 0 || dustOf(state).coin > 0) && now - (state.dustCheckedAt || 0) > 30 * 60_000) {
+            const wb = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+            if (wb) { checkDust(wb); state = { ...state, dustCheckedAt: now }; }
+          }
+          const dust = dustOf(state), wal = inWallet(state);
+          const sol = s.amountY + s.feeY + (bs ? bs.amountY + bs.feeY : 0) + wal.sol;
+          const coin = s.amountX + s.feeX + (bs ? bs.amountX + bs.feeX : 0) + wal.coin;
           const feesTotal = state.swarm?.total ? Object.values(state.swarm.total).reduce((a, b) => a + (Number(b) || 0), 0) : 0;
-          if (!state.truth && pos.price > 0) { state = { ...state, truth: initTruth(null, { sol, coin, price: pos.price, feesTotal, now, holdBasis: holdBasisFor(cfg.mix), deposit: cfg.deposit }) }; say(`Truth Card: tracking from now. ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin in the pool${bs ? "s" : ""}.`); }
+          // a new card tracks from now: fees and bin-array rent paid before it (e.g. a hosted keeper's first deploy) aren't its costs
+          if (!state.truth && pos.price > 0) { state = { ...state, truth: initTruth(null, { sol, coin, price: pos.price, feesTotal, now, holdBasis: holdBasisFor(cfg.mix), deposit: cfg.deposit }) }; FEES_PAID = 0; say(`Truth Card: tracking from now. ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin in the pool${bs ? "s" : ""}.`); }
           if (state.truth && state.truth.h50Sol == null) state = { ...state, truth: truth50(state.truth, pos.price, now) };
           // Truth Card basis: scored against holding the mix chosen at deploy (cards made before the basis existed get it now)
           if (state.truth && !state.truth.holdBasis) state = { ...state, truth: truthBasis(state.truth, holdBasisFor(cfg.mix), pos.price, { deposit: cfg.deposit, now }) };
           if (state.truth && FEES_PAID > 0) { state.truth.networkFeesSol = (state.truth.networkFeesSol || 0) + FEES_PAID; FEES_PAID = 0; }
-          state = { ...state, truthCard: truthCard(state.truth, { sol, coin, price: pos.price, feesTotal, now }) };
+          state = { ...state, truthCard: truthCard(state.truth, { sol, coin, price: pos.price, feesTotal, now, dust, burned: { coin: state.ls?.totalCoin || 0, sol: state.ls?.totalSol || 0 } }) };
           if (!state.lastRemorphAt) state = { ...state, lastRemorphAt: now };
           unclaimed = s.feeY + s.feeX * pos.price;
           compound = compoundDue(unclaimed, state.lastRemorphAt, aOpt, now);
@@ -892,7 +929,8 @@ async function main() {
           const need = wantCoin - (s.amountX + s.feeX);
           if (need > wantCoin * 0.25 && Date.now() - last > gapMin * 60_000) {
             // never more than a slice of what the wallet holds right now, so the dev bag is never sold all at once
-            const held = Number((await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`)).token) || 0;
+            // the wallet's own coin only (not dust or a stopped re-morph's coin waiting to go back: that isn't new money)
+            const held = ownCoin(Number((await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`)).token) || 0, state);
             const slice = held * (Number(mm.maxShareOfWalletPerTopUp) || 0.25);
             addCoin = Math.floor(Math.max(0, Math.min(need, perTopUp, perDay - today, total - ever, slice)));
           }
@@ -914,7 +952,8 @@ async function main() {
         let sweep = false;
         if (!restoring && !ecNow?.sitOut && cfg.walletSolReserve != null && Date.now() - (state.lastSweep || 0) > 60 * 60_000) {
           const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
-          const extra = bal ? Math.floor((bal.sol - Number(cfg.walletSolReserve)) * 1e4) / 1e4 : 0;
+          // re-morph dust isn't idle wallet SOL: it goes back as a restore, never as new money against the budget
+          const extra = bal ? sweepableSol(bal.sol, Number(cfg.walletSolReserve), state.dust) : 0;
           // Wallet budget: the most SOL the keeper may ever add from the wallet on top of what's already in
           // the position. Re-morphs only put back what they took out, plus fees; this sweep is the one way new
           // wallet SOL goes in, so it's capped here. null = no cap (older settings files).
@@ -1078,9 +1117,25 @@ async function main() {
             } catch (e) { say(`  LaunchLab creator-fee claim stopped: ${e.message}`); }
           }
           const slip = state.launchPhase?.on ? Math.max(Number(cfg.slippagePct) || 1, laOpt.slippagePct) : Number(cfg.slippagePct) || 1;
-          const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: slip, claimCreatorFees: useFees && !llFees, addCoin: addCoin || undefined, addSol: addSol || undefined,
+          // Wallet dust (keeper-src/dust.mjs): the leftovers of earlier opens go back in with this re-morph, as pool money
+          // (a restore), never as new money: not "put in", not against the wallet budget, not a market-maker top-up. Capped by
+          // what the wallet holds now (before this batch), after the SOL and coin this re-morph already takes from it, the gas
+          // floor and rent for any extra positions. Not when part of this re-morph moves on to the Backstop pool (migrate,
+          // Fee Ladder up): that move takes whatever the batch leaves in the wallet, so dust added here would just ride along.
+          let dustIn = { sol: 0, coin: 0 };
+          if (before) checkDust(before);
+          const dust0 = dustOf(state);
+          if (before && !migrate && !ladderUp && (dust0.sol > 0 || dust0.coin > 0)) {
+            const extraPositions = Math.max(0, mainLegs.length - pos.positions.length);
+            dustIn = dustRedeposit(dust0, before, { floorSol: gasFloor(cfg), rentSol: extraPositions * 0.0575 + 0.0715, addingSol: addSol - llClaimed, addingCoin: addCoin });
+            if (dustIn.sol > 0 || dustIn.coin > 0) say(`  plus ${dustIn.sol.toFixed(6)} SOL${dustIn.coin > 0 ? ` + ${Math.round(dustIn.coin).toLocaleString()} coin` : ""} left in the wallet by earlier re-morphs (pool money going back, not new money).`);
+            else if (dust0.sol >= 0.01 && Date.now() - (state.dustWaitSaidAt || 0) > 6 * 3_600_000) { say(`  Wallet dust: ${dust0.sol.toFixed(4)} SOL waits in the wallet (counted on the Truth Card): not enough SOL above the ${gasFloor(cfg).toFixed(2)} SOL gas floor and rent to put it back yet.`); state = { ...state, dustWaitSaidAt: Date.now() }; }
+          }
+          // what this re-morph takes from the wallet, and the part of it that is new money (never the dust)
+          const funds = remorphFunds({ addSol, addCoin, llClaimed, sweep, restoring, dustIn });
+          const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: slip, claimCreatorFees: useFees && !llFees, addCoin: funds.sendCoin || undefined, addSol: funds.sendSol || undefined,
             noScale: (eOpt.on && engineLive) || undefined, holdBack: migrate ? state.swarm.weights.backstop : ladderUp ? ladderUp.hold : undefined, feeKeep: split ? 1 - split.pool : undefined, ...mixArgs() });
-          const isMM = addCoin > 0 && !restoring;
+          const isMM = funds.isMM;
           // Check every transaction of the batch before sending any: a refusal halfway through would leave the
           // withdrawn funds in the wallet and the shape not reopened.
           const batch = r.txs.map((t) => Transaction.from(Buffer.from(t, "base64")));
@@ -1109,8 +1164,14 @@ async function main() {
               coinAdds: isMM ? [...(state.coinAdds || []), [Date.now(), addCoin]] : state.coinAdds,
               coinAddedTotal: (state.coinAddedTotal || 0) + (isMM ? addCoin : 0) }; saveState(state);
           };
+          // Wallet dust going back in is taken off the count before anything is sent: if this batch stops after an open
+          // (or the keeper is stopped mid-batch) the dust may already be in the pool, and counting it on would make the next
+          // re-morph put the same amount in again from the owner's own SOL. Given back below only if no open was tried.
+          if (dustIn.sol > 0 || dustIn.coin > 0) { state = { ...state, dust: subDust(state.dust, dustIn) }; saveState(state); }
+          let openTried = false;
           let ok = true; const fees0 = FEES_PAID, sent0 = SENT;
           for (let i = 0; i < batch.length; i++) {
+            if (r.kinds[i] === "open") openTried = true;
             try { const sig = await sendSigned(await signTx(batch[i])); if (i === 0) countIn(); say(`  ${r.kinds[i]} done  https://solscan.io/tx/${sig}`); }
             catch (e) { say(`  ${r.kinds[i]} failed: ${e.message}`); ok = false; break; }
           }
@@ -1120,13 +1181,31 @@ async function main() {
           if (sentAny) done.push(Date.now());
           if (sentAny && rescue) { state = { ...state, range: recordRescue(state.range) }; saveState(state); }
           if (ok) {
+            // Wallet dust: what went back in is settled; this batch's own leftover is the new dust. With migrate / Fee Ladder up
+            // the leftover isn't added here: the Backstop move below takes it from the wallet (and counts its own leftover).
+            // The dust that went in was already taken off before sending. The server's leftover is an untrusted number: it is
+            // never counted past what this batch withdrew and was sent, nor past what the wallet really gained (dust.mjs).
+            {
+              const raw = !migrate && !ladderUp ? leftoverSide(r.leftover) : { sol: 0, coin: 0 };
+              if (raw.sol > 0 || raw.coin > 0) {
+                const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+                const extraRent = Math.max(0, mainLegs.length - pos.positions.length) * 0.0575;
+                const lo = clampLeftover(raw, leftoverCap(s, { sol: funds.sendSol, coin: funds.sendCoin }, before, after, bc.totalSol + extraRent, r.creatorFees));
+                if (lo.clamped) say(`  the server's leftover (${raw.sol.toFixed(6)} SOL + ${Math.round(raw.coin).toLocaleString()} coin) is more than this batch could have left: counting ${lo.sol.toFixed(6)} SOL + ${Math.round(lo.coin).toLocaleString()} coin.`);
+                state = { ...state, dust: addDust(state.dust, lo) }; saveState(state);
+              }
+              if (dustIn.sol > 0 || dustIn.coin > 0 || raw.sol > 0 || raw.coin > 0) {
+                const d = dustOf(state);
+                say(`  Wallet dust now ${d.sol.toFixed(6)} SOL + ${Math.round(d.coin).toLocaleString()} coin (the opens' safety margin): counted on the Truth Card, put back next re-morph.`);
+              }
+            }
             // Truth Card: what came in from the wallet, what went out, and the fees that went back in
-            if (sweep && budgetSol != null) state = { ...state, budgetUsed: Math.round(((Number(state.budgetUsed) || 0) + Math.max(0, addSol - llClaimed)) * 1e6) / 1e6 };
+            if (sweep && budgetSol != null) state = { ...state, budgetUsed: Math.round(((Number(state.budgetUsed) || 0) + funds.putInSol) * 1e6) / 1e6 };
             if (aOpt.enabled && state.truth) {
               const px = Number(r.price) || pos.price;
               const fv = (Number(r.before?.feeY) || 0) + (Number(r.before?.feeX) || 0) * px;
               const back = split ? split.pool : 1;
-              state.truth = truthAdd(state.truth, { sol: sweep ? Math.max(0, addSol - llClaimed) : 0, coin: isMM ? addCoin : 0, creatorFees: (r.creatorFees || 0) + llClaimed, price: px });
+              state.truth = truthAdd(state.truth, { sol: funds.putInSol, coin: funds.putInCoin, creatorFees: (r.creatorFees || 0) + llClaimed, price: px });
               if (split) state.truth = truthOut(state.truth, fv * (1 - back));
               if (fv > 0) state.truth = truthCompound(state.truth, fv * back);
               if (compound && fv > 0) say(`  auto-compound: ${(fv * back).toFixed(4)} SOL of LP fees back in the shape.`);
@@ -1199,6 +1278,8 @@ async function main() {
             if (state.swarmPending) { state = { ...state, swarmPending: false }; saveState(state); }
             if (swarmOn || eOpt.on) await publish();
           } else {
+            // no open was tried: the dust taken off before sending never left the wallet, so it counts again
+            if (!openTried && (dustIn.sol > 0 || dustIn.coin > 0)) { state = { ...state, dust: addDust(state.dust, dustIn) }; saveState(state); }
             // remember exactly what came out into the wallet, so the next round puts it back
             const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
             if (before && after) {

@@ -2,6 +2,8 @@
 // not bouncing), it burns Morph from the dev wallet. Each burn is sized by the creator fees earned
 // since the last burn (feeShare of their SOL value, at the current price), capped at maxWalletPct of
 // the wallet's coin and spaced minMinutes apart. It never buys, sells or trades.
+import { ownCoin } from "./dust.mjs";
+
 export const lsDefaults = { enabled: false, dropPct: 15, hours: 2, feeShare: 1, maxWalletPct: 10, minMinutes: 15, minSol: 0.01 };
 
 export function initLS(ls) {
@@ -29,6 +31,10 @@ export function judgeLS(ls, price, now, o) {
   if (drop * 100 >= o.dropPct && !bouncing) return { awake: true, drop, why: `price down ${(drop * 100).toFixed(1)}% over ${o.hours}h with no bounce` };
   return { awake: false, drop, why: bouncing ? "price is bouncing" : `price down ${(Math.max(0, drop) * 100).toFixed(1)}% over ${o.hours}h` };
 }
+
+// the wallet coin Last Stand may size a burn from: never the pool's own coin waiting in the wallet to go back in
+// (re-morph dust, state.dust.coin, or a stopped re-morph's coin, state.restore.coin; see dust.mjs)
+export const burnableCoin = (walletCoin, st) => ownCoin(walletCoin, st);
 
 // how much coin to burn now (0 if not due)
 export function sizeLS(ls, price, walletCoin, now, o) {

@@ -147,8 +147,11 @@ export function truthAdd(t, { sol = 0, coin = 0, creatorFees = 0, price = 0 }) {
 export function truthOut(t, sol) { if (t) t.outSol += Math.max(0, sol); return t; }
 export function truthCompound(t, sol) { if (t) { t.compounds++; t.compoundedSol += Math.max(0, sol); } return t; }
 
-/** The card: value now (pools, with unclaimed fees) plus anything taken out, against holding everything put in. */
-export function truthCard(t, { sol, coin, price, feesTotal, now = Date.now() }) {
+/** The card: value now (pools, with unclaimed fees) plus anything taken out, against holding everything put in.
+ * sol / coin already include the pool's money waiting in the wallet (state.restore, and the re-morph dust `dust`):
+ * `dust` here is only reported (dustSol / dustCoin), never added a second time. `burned` (Last Stand's burns from the
+ * wallet's own coin, { coin, sol }) is reported on its own line and never enters the gap: that coin was never in the pool. */
+export function truthCard(t, { sol, coin, price, feesTotal, now = Date.now(), dust = null, burned = null }) {
   if (!t || !(price > 0)) return null;
   const inSol = t.baseSol + t.addedSol + t.creatorFeesSol, inCoin = t.baseCoin + t.addedCoin;
   const hold = inSol + inCoin * price;
@@ -167,6 +170,11 @@ export function truthCard(t, { sol, coin, price, feesTotal, now = Date.now() }) 
     putInSol: r(t.addedSol), putInCoin: Math.round(t.addedCoin), creatorFeesSol: r(t.creatorFeesSol),
     priceChangePct: t.startPrice > 0 ? r(((price - t.startPrice) / t.startPrice) * 100, 2) : null,
     compounds: t.compounds, compoundedSol: r(t.compoundedSol),
+    // breakdown: pool money waiting in the wallet (counted in value), market-maker coin and creator fees counted in,
+    // and coin Last Stand burned from the wallet (kept apart from the gap)
+    dustSol: r(Math.max(0, Number(dust?.sol) || 0), 6), dustCoin: Math.round(Math.max(0, Number(dust?.coin) || 0)),
+    mmCoin: Math.round(t.addedCoin), cfSol: r(t.creatorFeesSol),
+    burnedFromWallet: { coin: Math.round(Math.max(0, Number(burned?.coin) || 0)), sol: r(Math.max(0, Number(burned?.sol) || 0)) },
     holdBasis: t.holdBasis || "mix", holdBasisSol: r(hb), vsBasisSol: r(total - hb), vsBasisPct: hb > 0 ? r(((total - hb) / hb) * 100, 2) : null,
     basisSource: t.basisSource || "tracking", hbLegacy: !!t.hbLegacy, ...(t.hbSince ? { hbSince: t.hbSince } : {}),
     // vs a 50/50 hold: value now + everything taken out, against every deposit split half SOL / half coin when it went in
