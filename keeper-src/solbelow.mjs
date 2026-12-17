@@ -23,6 +23,13 @@
 // A damaged ledger (not an object, a bad number) is read as no bought coin and no snap: nothing is offered (it starts
 // over from the next SOL-only open); the keeper never crashes on it.
 //
+// Coin offered from the wallet is only ever coin proven to be the wall's bought coin in the wallet (ledger.wal): ledger
+// coin taken out of the pool by a batch whose transactions all confirmed, less what later went back in. Ledger coin
+// whose place isn't proven (a batch that stopped part-way, then price moved through the pool) is never offered from the
+// wallet, however the ledger counts it, unless a re-read of the wallet's balance after that batch (proveWallet) shows it
+// arrived. An offer is capped at min(proven bought coin in the wallet, the wallet's coin less the parked coin), so the
+// dev's own coin (never bought by the wall) can never be offered in its place, even at or above average cost.
+//
 // Pure: no I/O. Unit-tested in test/keeper-solbelow.test.mjs.
 import { legsForHeld } from "../netlify/lib/mix.mjs";
 
@@ -94,7 +101,7 @@ export function spentWall(ledger, proj, { wallSol = 0, poolCoin = 0, price = 0, 
 
 const COUNTERS = ["boughtCoin", "boughtSol", "soldCoin", "soldSol", "feeCoin", "offers", "waits"];
 
-/** A fresh ledger. */
+/** A fresh ledger. (wal / walPend: see initLedger; a fresh ledger has no bought coin, proven or not.) */
 export function emptyLedger() {
   return { coin: 0, cost: 0, snap: null, parked: 0, boughtCoin: 0, boughtSol: 0, soldCoin: 0, soldSol: 0, feeCoin: 0, offers: 0, waits: 0 };
 }
@@ -106,7 +113,10 @@ function readSnap(s) {
   // against and never clean, until the next open that lands in full writes a fresh snap
   // price: SOL per coin when the snap was taken (the open's build price, or the reading's): no SOL of the wall sits above it
   // and no offered coin below it, so every buy since cost at most this and every sale fetched at least this
-  return { sol: s.sol, coin: s.coin, ledger: Math.min(s.ledger, s.coin), ...(pos(s.price) > 0 ? { price: s.price } : {}), ...(s.stale === true ? { stale: true } : {}) };
+  // read: the snap is a reading of the pool (absorb), taken in by a batch whose first transaction landed: the ledger coin
+  // it shows was in the pool when this keeper's own withdraws took it out. Not read: what an open put in, or what a
+  // stopped batch may have left; ledger coin it shows isn't proven to have come out to the wallet.
+  return { sol: s.sol, coin: s.coin, ledger: Math.min(s.ledger, s.coin), ...(pos(s.price) > 0 ? { price: s.price } : {}), ...(s.stale === true ? { stale: true } : {}), ...(s.read === true ? { read: true } : {}) };
 }
 // how far a reading may sit from what the wall can physically do (rounding, the active bin) before it isn't trusted
 const PLAUSIBLE = 0.03, SLACK = 0.003;
@@ -116,8 +126,8 @@ const PLAUSIBLE = 0.03, SLACK = 0.003;
  * numbers) → no bought coin, no snap (so nothing is offered), damaged: true for the log. Never throws.
  */
 export function initLedger(raw) {
-  if (raw == null) return emptyLedger();
-  if (typeof raw !== "object" || Array.isArray(raw)) return { ...emptyLedger(), damaged: true };
+  if (raw == null) return { ...emptyLedger(), wal: 0, walPend: 0 };
+  if (typeof raw !== "object" || Array.isArray(raw)) return { ...emptyLedger(), wal: 0, walPend: 0, damaged: true };
   const L = emptyLedger();
   const has = (k) => raw[k] !== undefined;
   // (a saved ledger carries its lifetime counters: it can never hold more coin than the wall bought plus coin fees;
@@ -129,11 +139,33 @@ export function initLedger(raw) {
   for (const k of COUNTERS) L[k] = okNum(raw[k]) ? raw[k] : 0;
   L.parked = okNum(raw.parked) ? raw.parked : 0;
   if (Number.isFinite(Number(raw.at)) && Number(raw.at) > 0) L.at = Number(raw.at);
-  if (bad) return { ...L, coin: 0, cost: 0, snap: null, damaged: true };
+  if (bad) return { ...L, coin: 0, cost: 0, snap: null, wal: 0, walPend: 0, damaged: true };
   L.coin = pos(raw.coin);
   L.cost = L.coin > 0 ? pos(raw.cost) : 0;
   L.snap = readSnap(raw.snap);
+  // wal: bought coin proven to be in the wallet (never more than the ledger's wallet part). A ledger saved without it
+  // (before it was tracked) is taken at its wallet part here; the keeper sets that to 0 when it starts (strictWallet).
+  // walPend: coin a wallet re-read after a stopped batch showed arriving, waiting for the next reading to say whether it
+  // was ledger coin (used once, by the next absorb).
+  L.wal = okNum(raw.wal) ? Math.min(raw.wal, walletPart(L)) : walletPart(L);
+  L.walPend = okNum(raw.walPend) ? raw.walPend : 0;
   return L;
+}
+const walletPart = (L) => Math.max(0, L.coin - (L.snap ? L.snap.ledger : 0));
+const clampWal = (L) => { L.wal = r9(Math.max(0, Math.min(pos(L.wal), walletPart(L)))); return L; };
+
+/**
+ * When the keeper starts: a ledger saved before proven wallet coin was tracked (no wal) has its wallet part unproven
+ * (it may count coin that was sold while a stopped batch left the pool's split unknown). It is kept in the ledger, but
+ * not offered from the wallet until proven again. Returns { L, unproven } (unproven: that coin, 0 if none).
+ */
+export function strictWallet(raw) {
+  const L = initLedger(raw);
+  if (raw && typeof raw === "object" && !Array.isArray(raw) && !okNum(raw.wal) && !L.damaged) {
+    const unproven = L.wal;
+    return { L: { ...L, wal: 0, walPend: 0 }, unproven };
+  }
+  return { L, unproven: 0 };
 }
 
 /** Average cost of the bought coin, SOL per coin (null: none held). */
@@ -199,11 +231,11 @@ export function absorb(ledger, before, { price = 0, feeKeep = 0 } = {}) {
     // coin LP fees: booked at the price they were claimed at (a coin fee is never "free" coin that could be sold under it)
     if (fee > 0 && px > 0) { feeCoin = fee; out.coin += fee; out.cost += fee * px; out.feeCoin += fee; }
     const inPool = C1 + feeCoin;
-    out.snap = { sol: r9(S1), coin: r9(C1 + fee), ledger: r9(Math.min(inPool, C1 + fee)), ...(px > 0 ? { price: px } : {}) };
+    out.snap = { sol: r9(S1), coin: r9(C1 + fee), ledger: r9(Math.min(inPool, C1 + fee)), ...(px > 0 ? { price: px } : {}), read: true };
   } else if (odd) {
     // only ledger coin is ever opened, so the pool's coin up to the ledger is ledger coin (none of it is counted twice);
     // anything past that is parked at the next open. Stale: nothing offered until an open lands in full.
-    out.snap = { sol: r9(S1), coin: r9(C1 + fee), ledger: r9(Math.min(out.coin, C1)), stale: true };
+    out.snap = { sol: r9(S1), coin: r9(C1 + fee), ledger: r9(Math.min(out.coin, C1)), stale: true, read: true };
   } else {
     // coin the wall didn't buy (or not known): measure nothing; whatever ledger coin it still holds stays counted.
     // Ledger coin the pool no longer holds either came out to the wallet (a withdraw of a stopped batch: still the
@@ -211,24 +243,33 @@ export function absorb(ledger, before, { price = 0, feeKeep = 0 } = {}) {
     // told apart exactly, so: if the pool's SOL went up since the snap, it is taken as sold and leaves the ledger (it is
     // nowhere in the wallet, and counting it there would later offer the wallet's own coin in its place); otherwise
     // (SOL went down or stayed: a withdraw) it stays the ledger's, in the wallet.
-    const was = L.snap?.ledger || 0, still = Math.min(was, C1 + fee), gone = was - still;
+    // (the pool's coin counts as ledger coin only past the coin the snap knew wasn't the ledger's)
+    const was = L.snap?.ledger || 0, other = L.snap ? Math.max(0, L.snap.coin - L.snap.ledger) : 0;
+    const still = Math.min(was, Math.max(0, C1 + fee - other)), gone = was - still;
     if (L.snap && gone > tolOf(was) && S1 > L.snap.sol + tolOf(L.snap.sol)) {
       const n = Math.min(gone, out.coin), avg = out.coin > 0 ? out.cost / out.coin : 0;
       out.cost = Math.max(0, out.cost - avg * n); out.coin = Math.max(0, out.coin - n);
       out.soldCoin += n; out.soldSol += Math.max(0, S1 - L.snap.sol); // (lifetime counters: approximate, unmeasured)
+    } else if (gone > 0) {
+      // kept as the ledger's, in the wallet, but proven there only as far as a wallet re-read showed coin arriving
+      // (walPend); the rest stays unproven: counted, never offered from the wallet
+      out.wal = pos(out.wal) + Math.min(gone, pos(out.walPend));
     }
-    out.snap = { sol: r9(S1), coin: r9(C1 + fee), ledger: r9(still), stale: true };
+    out.snap = { sol: r9(S1), coin: r9(C1 + fee), ledger: r9(still), stale: true, read: true };
   }
+  out.walPend = 0;
   if (out.coin <= 1e-12) { out.coin = 0; out.cost = 0; }
   out.coin = r9(out.coin); out.cost = r9(out.cost);
+  clampWal(out);
   delete out.damaged;
   return { L: out, bought, sold, feeCoin, measured, odd };
 }
 
 /**
  * Re-offer or wait, for a ledger already brought up to date (absorb). price: SOL per coin now. walletCoin: the most
- * coin the wallet can give (its balance less dust). Returns { offer, coin (to add from the wallet), poolCoin (ledger
- * coin already in the pool, goes above price with it), avg, why }.
+ * coin the wallet can give (its balance less dust and parked coin). Returns { offer, coin (to add from the wallet),
+ * poolCoin (ledger coin already in the pool, goes above price with it), avg, why }. The coin from the wallet is at most
+ * min(bought coin proven in the wallet (wal), walletCoin): never coin the ledger counts but can't prove is there.
  */
 export function offerPlan(ledger, { price = 0, reoffer = false, walletCoin = 0 } = {}) {
   const L = initLedger(ledger);
@@ -242,8 +283,7 @@ export function offerPlan(ledger, { price = 0, reoffer = false, walletCoin = 0 }
   const px = pos(Number(price));
   if (!(px > 0)) return no("no price");
   if (px < avg) return no("price below cost", { wait: true });
-  const walletPart = Math.max(0, L.coin - poolCoin);
-  const coin = Math.floor(Math.min(walletPart, pos(Number(walletCoin))) * 1e6) / 1e6;
+  const coin = Math.floor(Math.min(walletPart(L), pos(L.wal), pos(Number(walletCoin))) * 1e6) / 1e6;
   if (!(coin > 0) && !(poolCoin > 1e-9)) return no("no bought coin to hand");
   return { offer: true, coin, poolCoin, avg, why: "price at or above cost" };
 }
@@ -258,8 +298,15 @@ export function commitOpen(ledger, opened, { withdrawn = true, offered = false, 
   const prev = L.snap;
   const inX = (opened || []).reduce((t, o) => t + pos(Number(o?.amountX)), 0), inY = (opened || []).reduce((t, o) => t + pos(Number(o?.amountY)), 0);
   if (withdrawn && prev) L.parked = r9(L.parked + Math.max(0, prev.coin - prev.ledger));
+  // proven in the wallet: what was there, plus the ledger coin this (landed) batch withdrew, less the coin it opened. The
+  // withdrawn ledger coin counts when the snap is a reading this batch took out (read); otherwise (putting liquidity back
+  // into a pool found empty) only as far as a wallet re-read showed it arriving (walPend)
+  const outLedger = withdrawn && prev ? (prev.read ? prev.ledger : Math.min(prev.ledger, pos(L.walPend))) : 0;
+  L.wal = Math.max(0, pos(L.wal) + outLedger - inX);
+  L.walPend = 0;
   // only ledger coin is ever opened: more than the ledger holds would mean coin it doesn't know about went in
   L.snap = { sol: r9(inY), coin: r9(inX), ledger: r9(Math.min(inX, L.coin)), ...(pos(Number(price)) > 0 ? { price: Number(price) } : {}) };
+  clampWal(L);
   if (offered) L.offers++;
   if (waited) L.waits++;
   delete L.damaged;
@@ -282,11 +329,34 @@ export function commitFailed(ledger, { anyWithdrawn = false, allWithdrawn = fals
     const C = commitOpen(L, openedLanded, { withdrawn: true });
     const mx = pos(Number(openedMaybe?.amountX)), my = pos(Number(openedMaybe?.amountY));
     const coin = r9(C.snap.coin + mx);
-    return { ...C, snap: { sol: r9(C.snap.sol + my), coin, ledger: r9(Math.min(coin, C.coin)), stale: true } };
+    // (the open that stopped it may have taken its coin from the wallet: not proven there any more)
+    return clampWal({ ...C, wal: Math.max(0, pos(C.wal) - mx), snap: { sol: r9(C.snap.sol + my), coin, ledger: r9(Math.min(coin, C.coin)), stale: true } });
   }
   // none or some withdraws landed: the pool keeps all or part of what the last reading held (its ledger part stays
-  // counted as ledger; its coin fees, booked from the reading but still unclaimed in the pool, aren't booked twice)
-  return { ...L, snap: L.snap ? { ...L.snap, stale: true } : null };
+  // counted as ledger; its coin fees, booked from the reading but still unclaimed in the pool, aren't booked twice).
+  // Coin the landed withdraws took out is not proven to be in the wallet (only a wallet re-read can show it: proveWallet).
+  // (no longer a reading of what the pool holds: some of it came out)
+  const { read, ...snap } = L.snap || {};
+  return clampWal({ ...L, walPend: 0, snap: L.snap ? { ...snap, stale: true } : null });
+}
+
+/**
+ * The wallet re-read after a batch (the keeper reads the wallet's coin balance before and after every main-pool batch
+ * with the mode on). delta: the wallet's coin after − before. prevWal: bought coin proven in the wallet before the batch
+ * (after its reading was taken in). other: coin that could have come out of the pool without being the wall's (the
+ * reading's coin past its ledger part, coin fees kept out of the pool). At most prevWal + delta − other of the wallet's
+ * coin can be the wall's bought coin now, so proven coin is capped there: a batch whose numbers say more never makes
+ * more of the wallet's coin offerable. full: the batch landed in full; otherwise (a stopped batch) coin it showed arriving
+ * past what's proven waits as walPend, and becomes proven only if the next reading shows ledger coin gone from the pool
+ * that wasn't sold. delta not a number (the wallet couldn't be read): proven coin is left as it is, nothing pending.
+ */
+export function proveWallet(ledger, { delta, prevWal = 0, other = 0, full = true } = {}) {
+  const L = initLedger(ledger);
+  const d = Number(delta);
+  if (!Number.isFinite(d)) return { ...L, walPend: 0 };
+  const most = Math.max(0, pos(Number(prevWal)) + d - pos(Number(other)));
+  const wal = Math.min(pos(L.wal), most);
+  return clampWal({ ...L, wal, walPend: full ? 0 : r9(Math.max(0, most - wal)) });
 }
 
 /** Coin of this mode waiting in the wallet: parked (never offered) + the ledger's coin not in the pool. */
@@ -321,7 +391,7 @@ export function reconcile(ledger, available) {
     const avg = L.coin > 0 ? L.cost / L.coin : 0;
     L.coin = r9(Math.max(0, L.coin - b)); L.cost = L.coin > 0 ? r9(Math.max(0, L.cost - avg * b)) : 0;
   }
-  return { L, shrunk: { parked: p, bought: b } };
+  return { L: clampWal(L), shrunk: { parked: p, bought: b } };
 }
 
 /**
@@ -383,7 +453,7 @@ export function solBelowReport(ledger, o) {
   if (!o?.on) return undefined;
   const L = initLedger(ledger), w = walletCoin(L);
   const r = (x) => Math.round(x * 1e6) / 1e6;
-  return { reoffer: !!o.reoffer, boughtCoin: r(L.coin), avgCostSol: avgCost(L), costSol: r(L.cost), inPoolCoin: r(L.snap ? L.snap.ledger : 0), walletBoughtCoin: r(w.bought), parkedCoin: r(L.parked),
+  return { reoffer: !!o.reoffer, boughtCoin: r(L.coin), avgCostSol: avgCost(L), costSol: r(L.cost), inPoolCoin: r(L.snap ? L.snap.ledger : 0), walletBoughtCoin: r(w.bought), provenWalletCoin: r(L.wal), parkedCoin: r(L.parked),
     lifetime: { boughtCoin: r(L.boughtCoin), boughtSol: r(L.boughtSol), soldCoin: r(L.soldCoin), soldSol: r(L.soldSol), feeCoin: r(L.feeCoin), offers: L.offers, waits: L.waits } };
 }
 

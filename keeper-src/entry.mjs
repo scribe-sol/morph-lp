@@ -30,7 +30,7 @@ import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDu
 import { policyOpts, policyStep, policyRemorphed, policyReport, describePolicy } from "./policy.mjs";
 import { remorphOpts, initRemorph, seedLifetime, remorphGate, gateWithRescue, remorphWiden, recordRemorph, recordFailed, recordBlocked, tickOut, batchCost, shapeGeometry, anchorFrom, remorphReport, describeRemorph } from "./remorph.mjs";
 import { legsForHeld } from "../netlify/lib/mix.mjs";
-import { solBelowOpts, initLedger, absorb, offerPlan, commitOpen, commitFailed, walletCoin as sbWalletCoin, park, reconcile, sendLegs, solOnlyLegs, wallOf, chaseOf, spentWall, say as sbSay, solBelowReport, describeSolBelow } from "./solbelow.mjs";
+import { solBelowOpts, initLedger, absorb, offerPlan, commitOpen, commitFailed, walletCoin as sbWalletCoin, park, reconcile, sendLegs, solOnlyLegs, wallOf, chaseOf, spentWall, say as sbSay, solBelowReport, describeSolBelow, proveWallet, strictWallet } from "./solbelow.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const cfg = JSON.parse(readFileSync(join(DIR, "settings.json"), "utf8"));
@@ -208,6 +208,8 @@ async function main() {
   };
   // SOL-only wall: the bought-coin ledger (state.solBelow), and never counting coin the wallet no longer holds
   const sbSet = (L) => { state = { ...state, solBelow: { ...L, at: Date.now() } }; saveState(state); };
+  // a wallet balance's coin, or NaN when it wasn't read (then nothing is proven from it)
+  const sbTok = (b) => (b && b.token != null && Number.isFinite(Number(b.token)) ? Number(b.token) : NaN);
   const sbCheck = (bal) => {
     // (a reading without a token balance is no reading: the ledger is never wiped by a missing number)
     if (!sbOpt.on || !bal || !Number.isFinite(Number(bal.sol)) || bal.token == null || !Number.isFinite(Number(bal.token))) return;
@@ -259,7 +261,9 @@ async function main() {
   if (!(rawRemorph && rawRemorph.total != null)) saveState(state);
   // SOL-only wall: a damaged ledger reads as no bought coin (nothing offered); it never stops the keeper
   if (sbOpt.on) {
-    const L = initLedger(state.solBelow);
+    // (a ledger saved before proven wallet coin was tracked: its wallet part isn't offered until proven again)
+    const { L, unproven } = strictWallet(state.solBelow);
+    if (unproven > 0) say(`SOL-only wall: ${Math.round(unproven).toLocaleString()} bought coin in the wallet was counted before this keeper proved where its bought coin is, so it stays in the wallet (still counted, never offered) unless a later batch proves it.`);
     if (L.damaged) say("SOL-only wall: the bought-coin ledger in state.json was damaged, so it starts over with no bought coin (nothing is offered until the wall buys again).");
     else if (L.coin > 0) say(sbSay.holding(L));
     sbSet(L);
@@ -534,13 +538,21 @@ async function main() {
     // some land, the bought coin they put in stays the ledger's (in the pool), never parked as well
     if (sbOpt.on) sbSet(commitFailed(sbL0, { anyWithdrawn: true, allWithdrawn: true, openedLanded: [], openedMaybe: { amountX: legsAmt.reduce((t, l) => t + l.amountX, 0), amountY: legsAmt.reduce((t, l) => t + l.amountY, 0) } }));
     say(`Putting the liquidity back: ${sol.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toFixed(2)} coin` : ""} in ${legsAmt.length} pieces...`);
-    const b = await api("/api/build", { pool: cfg.pool, user: me, slippagePct: 2, legs: legsAmt });
-    // every transaction is checked before any is sent, so a refusal never leaves the shape half put back
-    const txs = b.txs.map((t) => Transaction.from(Buffer.from(t, "base64")));
-    for (const tx of txs) { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
-    for (const tx of txs) {
-      const sig = await sendSigned(await signTx(tx));
-      say(`  open done  https://solscan.io/tx/${sig}`);
+    let txs;
+    try {
+      const b = await api("/api/build", { pool: cfg.pool, user: me, slippagePct: 2, legs: legsAmt });
+      // every transaction is checked before any is sent, so a refusal never leaves the shape half put back
+      txs = b.txs.map((t) => Transaction.from(Buffer.from(t, "base64")));
+      for (const tx of txs) { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
+      for (const tx of txs) {
+        const sig = await sendSigned(await signTx(tx));
+        say(`  open done  https://solscan.io/tx/${sig}`);
+      }
+    } catch (e) {
+      // SOL-only wall: the wallet is read again, so bought coin whose open never landed (or was never built or sent) is
+      // still proven to be there
+      if (sbOpt.on) { const a2 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null); sbSet(proveWallet(state.solBelow, { delta: sbTok(a2) - sbTok(bal), prevWal: sbL0.wal, other: 0, full: false })); }
+      throw e;
     }
     // bin-array rent never comes back: the Truth Card counts it with the network fees; the open's margin is wallet dust
     FEES_PAID += costOf(txs).rentSol;
@@ -1386,6 +1398,10 @@ async function main() {
             sbSet(a.L);
             if (a.odd) say(sbSay.odd(a)); else if (a.bought.coin > 0) say(sbSay.bought(a, a.L)); else if (a.sold.coin > 0) say(sbSay.sold(a, a.L)); else if (a.L.coin > 0) say(sbSay.holding(a.L));
           };
+          // SOL-only wall: this batch's reading taken in (what sbAbsorb saves) and the coin that could come out of the pool
+          // without being the wall's (the reading's other coin, coin fees kept out of the pool): for the wallet re-read
+          const sbRead = sbOpt.on ? absorb(state.solBelow, r.before, { price: Number(r.price) || pos.price, feeKeep: split ? 1 - split.pool : 0 }).L : null;
+          const sbOther = sbRead ? Math.max(0, (Number(r.before?.amountX) || 0) + (Number(r.before?.feeX) || 0) - (sbRead.snap?.ledger || 0)) : 0;
           let ok = true; const fees0 = FEES_PAID, sent0 = SENT;
           for (let i = 0; i < batch.length; i++) {
             if (r.kinds[i] === "open") openTried = true;
@@ -1423,6 +1439,9 @@ async function main() {
               // (where and at what price it was built: how far price later sits above the wall is read as a % from this)
               state = { ...state, sbWall: { bin: r.activeBinId, price: Number(r.price) || 0 } };
               sbSet(commitOpen(state.solBelow, r.opened, { withdrawn: true, offered: !!sbPlan?.offer, waited: !!sbPlan?.wait, price: Number(r.price) || 0 }));
+              // the wallet read again: never more of its coin proven bought than really came in
+              const sbAfter = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+              if (sbOpt.on) sbSet(proveWallet(state.solBelow, { delta: sbTok(sbAfter) - sbTok(before), prevWal: sbRead.wal, other: sbOther, full: true }));
               say(sbSay.wall(wallOf(r.opened, r.activeBinId)));
             }
             // Truth Card: what came in from the wallet, what went out, and the fees that went back in
@@ -1526,6 +1545,9 @@ async function main() {
               const w = r.kinds.map((k, i) => (k === "withdraw" ? i : -1)).filter((i) => i >= 0);
               const opensLanded = r.kinds.slice(0, landed).filter((k) => k === "open").length;
               sbSet(commitFailed(state.solBelow, { anyWithdrawn: w.some((i) => i < landed), allWithdrawn: w.length > 0 && w.every((i) => i < landed), openedLanded: (r.opened || []).slice(0, opensLanded), openedMaybe: r.kinds[landed] === "open" ? (r.opened || [])[opensLanded] : null }));
+              // the wallet re-read (above): coin that came in is proven the wall's only once the next reading shows ledger
+              // coin gone from the pool that wasn't sold; none of it is offered before then
+              if (sbOpt.on) sbSet(proveWallet(state.solBelow, { delta: sbTok(after) - sbTok(before), prevWal: sbRead.wal, other: sbOther, full: false }));
             }
             // if anything was sent, the attempt cost what landed and counts toward the daily limit, and the shape isn't the
             // one planned any more; either way the next attempt backs off (5 min, doubling to 30 while it keeps failing).
