@@ -6,6 +6,8 @@ import { computeProjectStats, rowsFrom, median, PROJECT, NOT_COMPUTABLE } from "
 import { drafts, plain, CA } from "../scripts/stats-post.mjs";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z"), DAY = 86_400_000, MIN = 60_000;
+// every users' keeper passes the on-chain check (the check itself is tested in test/verifypositions.test.mjs)
+const OK = () => ({ ok: true });
 const addr = (c) => c.repeat(40).slice(0, 40);
 const DEV = PROJECT.wallets[0], MAIN = PROJECT.mainPool;
 const P1 = addr("A"), U1 = addr("B"), P2 = addr("C"), U2 = addr("D"), KEEPER = addr("E"), U3 = addr("F"), M1 = addr("G"), M2 = addr("H"), STRANGER = addr("J"), REF = addr("K");
@@ -53,14 +55,14 @@ const dailyKeys = [
 const referrals = [{ kind: "lp", ref: REF, mint: M1, owner: U1 }, { kind: "coin", ref: REF, mint: M2, owner: U2 }];
 const guardianEvents = [[{ kind: "pull", ok: true, at: NOW - DAY }, { kind: "pull", ok: false, at: NOW - 20 * DAY }, { kind: "other" }]];
 const backtests = { lp: { generatedAt: "2026-12-15T08:00:00Z", testCoins: ["A", "B", "C"], evolved: { test: { medianOfCoinsPct: 0.08, medianAllWindowsPct: 0.01, breakEvenPct: 52, windows: 142, perCoin: [] } }, oldMorph: { test: { medianOfCoinsPct: -0.27 } } } };
-const run = (extra = {}) => computeProjectStats({ reports: [devR, u1R, u2R, u3R, strangerR], dailyKeys, coins, hosted, referrals, guardianEvents, backtests, symbols: { [M1]: "AAA" }, now: NOW, ...extra });
+const run = (extra = {}) => computeProjectStats({ reports: [devR, u1R, u2R, u3R, strangerR], dailyKeys, coins, hosted, referrals, guardianEvents, backtests, symbols: { [M1]: "AAA" }, now: NOW, onchain: OK, ...extra });
 
 test("median", () => {
   assert.equal(median([3, 1, 2]), 2); assert.equal(median([4, 1, 2, 3]), 2.5); assert.equal(median([]), null);
 });
 
 test("verification and scope: strangers out, hosted keeper counted for its owner, dev is project", () => {
-  const { rows, unverified } = rowsFrom({ reports: [devR, u1R, u2R, u3R, strangerR], coins, hosted, now: NOW });
+  const { rows, unverified } = rowsFrom({ reports: [devR, u1R, u2R, u3R, strangerR], coins, hosted, now: NOW, onchain: OK });
   assert.equal(unverified, 1);
   assert.equal(rows.length, 4);
   assert.equal(rows.find((r) => r.pool === MAIN).scope, "project");
@@ -70,7 +72,7 @@ test("verification and scope: strangers out, hosted keeper counted for its owner
 
 test("dedupe by pool + keeper wallet: the newest report wins", () => {
   const older = { ...u1R, at: NOW - 2 * DAY, armor: { truth: truth({ valueSol: 99, holdSol: 1 }) } };
-  const s = computeProjectStats({ reports: [older, u1R], coins, now: NOW });
+  const s = computeProjectStats({ reports: [older, u1R], coins, now: NOW, onchain: OK });
   assert.equal(s.sample.verified, 1);
   assert.equal(s.stats.tvlSol.value, 3.5);
 });
@@ -114,7 +116,7 @@ test("capital: TVL, median vs average position", () => {
 
 test("re-morphs and range use fresh reports; cost gate snapshot", () => {
   const stale = { ...u1R, at: NOW - 5 * 3_600_000 };
-  const s = computeProjectStats({ reports: [devR, stale, u2R], coins, hosted, now: NOW });
+  const s = computeProjectStats({ reports: [devR, stale, u2R], coins, hosted, now: NOW, onchain: OK });
   assert.equal(s.stats.remorphs24h.value, 4); assert.equal(s.stats.remorphs24h.n, 2);
   assert.equal(s.stats.remorphCost24h.value, 0.02); assert.equal(s.stats.remorphCost24h.avgSol, 0.005);
   assert.equal(s.stats.costGateHeldNow.value, 1);
@@ -185,7 +187,7 @@ test("every stat has a definition, a window and a sample size; notComputable has
 });
 
 test("empty stores: nulls, not zeros pretending to be data", () => {
-  const s = computeProjectStats({ reports: [], now: NOW });
+  const s = computeProjectStats({ reports: [], now: NOW, onchain: OK });
   assert.equal(s.stats.vsHoldSol.value, null); assert.equal(s.stats.vsHoldSol.n, 0);
   assert.equal(s.stats.tvlSol.value, null);
   assert.equal(s.stats.newWallets7d.value, null);
@@ -249,9 +251,9 @@ test("the owner's hosted keeper wallet counts as the project's even when its own
   const OURKEEPER = PROJECT.wallets[1], OWNER = addr("L");
   const r = report(P2, OURKEEPER, { truth: { valueSol: 2, holdSol: 2 } });
   const h = [{ owner: OWNER, pool: P2, keeper: OURKEEPER, mintX: M2, mintY: "So11111111111111111111111111111111111111112", status: "running" }];
-  const { rows } = rowsFrom({ reports: [r], hosted: h, now: NOW });
+  const { rows } = rowsFrom({ reports: [r], hosted: h, now: NOW, onchain: OK });
   assert.equal(rows[0].scope, "project");
-  const s = computeProjectStats({ reports: [r], hosted: h, now: NOW });
+  const s = computeProjectStats({ reports: [r], hosted: h, now: NOW, onchain: OK });
   assert.equal(s.stats.hostedKeepers.value, 0); // ours, not a user's
 });
 
@@ -260,28 +262,28 @@ test("a 2% pool report by the wallet whose main report already covers it isn't c
   const main = { ...devR, backstopPool: BS };
   const second = report(BS, DEV, { truth: { valueSol: 5, holdSol: 5 } });
   const c = [...coins, { pool: BS, owner: DEV, mint: PROJECT.mint }];
-  const s = computeProjectStats({ reports: [main, second], coins: c, now: NOW });
+  const s = computeProjectStats({ reports: [main, second], coins: c, now: NOW, onchain: OK });
   assert.equal(s.sample.verified, 1); assert.equal(s.sample.coveredByMainReport, 1);
   assert.equal(s.stats.putInSol.value, 20);
   // two reports naming each other: the newer is kept, never both dropped
   const a = { ...report(P1, U1), backstopPool: P2, at: NOW - 2 * MIN }, b = { ...report(P2, U1), backstopPool: P1, at: NOW - 3 * MIN };
-  const s2 = computeProjectStats({ reports: [a, b], coins: [{ pool: P1, owner: U1, mint: M1 }, { pool: P2, owner: U1, mint: M2 }], now: NOW });
+  const s2 = computeProjectStats({ reports: [a, b], coins: [{ pool: P1, owner: U1, mint: M1 }, { pool: P2, owner: U1, mint: M2 }], now: NOW, onchain: OK });
   assert.equal(s2.sample.verified, 1); assert.equal(s2.positions[0].pool, P1);
 });
 
 test("one malformed verified report is skipped, never throws; negative outSol and valueSol can't flatter", () => {
   const broken = { ...u1R, regime: { name: "chop", changes: "not an array" } };
-  const s = computeProjectStats({ reports: [devR, broken], coins, now: NOW });
+  const s = computeProjectStats({ reports: [devR, broken], coins, now: NOW, onchain: OK });
   assert.equal(s.sample.verified, 2);
   const neg = report(P1, U1, { truth: { valueSol: 3, holdSol: 4, outSol: -100 } });
-  assert.equal(computeProjectStats({ reports: [neg], coins, now: NOW }).stats.vsHoldSol.value, -1);
+  assert.equal(computeProjectStats({ reports: [neg], coins, now: NOW, onchain: OK }).stats.vsHoldSol.value, -1);
   const negV = report(P1, U1, { truth: { valueSol: -3, holdSol: 4 } });
-  assert.equal(computeProjectStats({ reports: [negV], coins, now: NOW }).stats.vsHoldSol.value, null);
+  assert.equal(computeProjectStats({ reports: [negV], coins, now: NOW, onchain: OK }).stats.vsHoldSol.value, null);
 });
 
 test("TVL counts keepers that reported in the last 24 hours only", () => {
   const old = { ...u1R, at: NOW - 3 * DAY };
-  const s = computeProjectStats({ reports: [devR, old], coins, now: NOW });
+  const s = computeProjectStats({ reports: [devR, old], coins, now: NOW, onchain: OK });
   assert.equal(s.stats.tvlSol.value, 21); assert.equal(s.stats.tvlSol.n, 1);
   assert.equal(s.stats.putInSol.value, 24); // the 7-day tripod still has both
 });
@@ -293,7 +295,7 @@ test("no wallet address anywhere in the API output", () => {
 
 test("drafts: no data gives no zeros; signed zero has no plus; users-behind line survives length pressure", () => {
   assert.equal(plain(null), "?"); assert.equal(plain(undefined), "?");
-  const empty = drafts(JSON.parse(JSON.stringify(computeProjectStats({ reports: [], now: NOW }))))[0];
+  const empty = drafts(JSON.parse(JSON.stringify(computeProjectStats({ reports: [], now: NOW, onchain: OK }))))[0];
   assert.ok(!/\b0 SOL/.test(empty.text), empty.text); assert.match(empty.text, /no keeper/i);
   assert.equal(empty.text.split("\n").pop(), CA);
   const s = JSON.parse(JSON.stringify(run()));
@@ -309,4 +311,15 @@ test("drafts: no data gives no zeros; signed zero has no plus; users-behind line
   assert.ok(t.length <= 600, String(t.length)); assert.equal(t.split("\n").pop(), CA);
   assert.match(t, /Users only/); assert.ok(t.includes("[WHAT WE'RE FIXING]"));
   assert.throws(() => drafts(s, { post: Number("abc") }));
+});
+
+test("% stats (median keeper, top by %) ignore positions under 0.1 SOL held", () => {
+  const big = report(P1, U1, { truth: { valueSol: 1, holdSol: 2, vsHoldSol: -1 } });
+  const tiny = report(P2, KEEPER, { truth: { valueSol: 0.05, holdSol: 0.001, vsHoldSol: 0.049 } }); // +4900%
+  const out = computeProjectStats({ reports: [big, tiny], coins, hosted, now: NOW, onchain: OK });
+  const med = out.stats.vsHoldMedianPct;
+  assert.equal(med.byScope.users.value, -50);
+  assert.equal(med.byScope.users.n, 1);
+  assert.ok(out.leaderboards.topByVsHoldPct.every((p) => p.holdSol >= 0.1));
+  assert.ok(!out.leaderboards.topByVsHoldPct.some((p) => p.vsHoldPct > 1000));
 });
