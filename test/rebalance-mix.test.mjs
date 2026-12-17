@@ -87,6 +87,9 @@ export async function run(build, fx, extra = {}) {
   return build({ conn, dlmm, owner, slippagePct: 2.5, positionKeys: posKeys, ...fx.args, ...extra });
 }
 export function digest(r) {
+  // leftover (what the reopen leaves in the wallet) was added later, purely as information: it changes no transaction,
+  // so it's left out of the recorded digests (test/dust.test.mjs checks it)
+  r = Object.fromEntries(Object.entries(r).filter(([k]) => k !== "leftover"));
   const { txs, ...rest } = r;
   const body = JSON.stringify({ keys: Object.keys(r), rest, txs: txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")) });
   return createHash("sha256").update(body).digest("hex").slice(0, 16);
