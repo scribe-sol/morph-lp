@@ -14,11 +14,16 @@
 // Rules:
 //   - Only verified keepers count: a registered Morph coin (the "coins" registry key <pool>:<owner>) or a hosted keeper.
 //     Anyone can sign a report with their own wallet; it isn't counted unless Morph built or hosts that position.
+//   - A users' keeper must also pass the on-chain check (onchain: verdicts from netlify/lib/verifypositions.mjs): its
+//     wallet holds DLMM positions in the report's pools, worth at least about what it reports. The registry is written
+//     when a deploy is *built*, which proves nothing landed. No verdict = not counted. The project's own wallets are trusted.
+//   - Concentration: a users' sum where one keeper is more than half (by size) is flagged (flags[], byScope.users.concentration).
 //   - One row per "<pool>:<keeper wallet>" (the store key; the newest report wins if a key repeats).
 //   - A hosted keeper's report is signed by its Turnkey keeper wallet; it is counted for the wallet that owns it.
 //   - "project" = keepers owned by the project's own wallets (the dev wallet); "users" = everyone else. Totals show both.
 //   - Each stat says what it is (definition), what time it covers (window) and how many keepers it rests on (n).
 //   - Anything the stored data can't support honestly is in notComputable, with what would have to be tracked.
+import { createHash } from "node:crypto";
 
 export const PROJECT = {
   mint: "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe",
@@ -26,6 +31,8 @@ export const PROJECT = {
   backstopPool: "DJD7PcRvHXgftTFwgWV2mihbAMLsPrgKPNSVnPxKJ8vR",
   wallets: ["DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX", "5SA3yJ8eip584DdijcQmNFzXT99dSZ2uFXpRhc9TRYSi"],
 };
+// % stats (median keeper, top by %) only use positions holding at least this much, so a dust-sized position can't post a huge %.
+export const MIN_PCT_HOLD_SOL = 0.1;
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -44,7 +51,12 @@ const mean = (xs) => (xs.length ? sum(xs) / xs.length : null);
 const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
 
 /** One row per verified keeper position, with everything the stats need (no wallet addresses leave this module). */
-export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets = PROJECT.wallets, now = Date.now() }) {
+// onchain: a Map "<pool>:<keeper wallet>" -> { ok, reason }, or a function (key) -> verdict, or null (nothing checked:
+// no users' keeper counts). Project keepers don't need one.
+const verdictFn = (onchain) => (typeof onchain === "function" ? onchain : onchain instanceof Map ? (k) => onchain.get(k) : () => null);
+
+export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets = PROJECT.wallets, now = Date.now(), onchain = null }) {
+  const verdictOf = verdictFn(onchain), reasons = {};
   const proj = new Set(projectWallets);
   const hostedBy = new Map(); // "<pool>:<keeper wallet>" -> hosted record
   for (const h of hosted || []) if (h && B58.test(h.pool || "") && B58.test(h.keeper || "")) hostedBy.set(`${h.pool}:${h.keeper}`, h);
@@ -73,10 +85,15 @@ export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets
   const rows = []; let covered = 0;
   for (const [key, r] of latest) {
     const h = hostedBy.get(key), reg = registered.get(key);
-    if (!h && !reg) { unverified++; continue; }
+    if (!h && !reg) { unverified++; reasons.notRegistered = (reasons.notRegistered || 0) + 1; continue; }
     if (coveredBy.has(key)) { covered++; continue; }
+    const owner = h && B58.test(h.owner || "") ? h.owner : r.owner;
+    const scope = proj.has(owner) || proj.has(r.owner) ? "project" : "users";
+    if (scope === "users") {
+      let v = null; try { v = verdictOf(key); } catch { v = null; }
+      if (!v?.ok) { unverified++; const why = (v && typeof v.reason === "string" && v.reason) || "notCheckedOnchain"; reasons[why] = (reasons[why] || 0) + 1; continue; }
+    }
     try {
-      const owner = h && B58.test(h.owner || "") ? h.owner : r.owner;
       const t = r.armor?.truth && typeof r.armor.truth === "object" ? r.armor.truth : null;
       const value = num(t?.valueSol), hold = num(t?.holdSol);
       const truth = t && value != null && value >= 0 && hold != null && hold > 0 ? {
@@ -102,7 +119,7 @@ export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets
       const mint = (reg && B58.test(reg.mint || "") ? reg.mint : null) || mintOfPool.get(r.pool) || null;
       rows.push({
         // project if the owning wallet or the keeper wallet itself is one of ours (the owner's hosted keeper wallet is listed)
-        key, pool: r.pool, mint, owner, hosted: !!h, scope: proj.has(owner) || proj.has(r.owner) ? "project" : "users",
+        key, pool: r.pool, mint, owner, hosted: !!h, scope,
         at: Number(r.at), age: now - Number(r.at), truth,
         range: { pct24h: num(range.pct24h), pct7d: num(range.pct7d), pct30d: num(range.pct30d), trackedHours: num(range.trackedHours) || 0, rescues: num(range.rescues) || 0 },
         remorph: rm ? { last24h: num(rm.last24h) || 0, cost24h: num(rm.costSol24h) || 0, fees24h: num(rm.feesSol24h) || 0, blocked: !!rm.blocked } : null,
@@ -116,7 +133,46 @@ export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets
       });
     } catch { bad++; } // one malformed report never takes the endpoint down
   }
-  return { rows, unverified, bad, covered, stored: latest.size };
+  return { rows, unverified, unverifiedReasons: reasons, bad, covered, stored: latest.size };
+}
+
+/**
+ * The users' keepers that would count if the chain agrees: what the function checks on-chain before computing the stats.
+ * [{ key, owner: <keeper wallet>, pools: [pool, 2% pool it covers?], at, fp, valueSol, dustSol, flowSol }]. Project keepers
+ * aren't in it. fp: a hash of the whole stored report (a sticky pass is only for this exact report). flowSol: the largest
+ * flow the Truth Card claims (hold, out, fees, put in, creator fees, compounded, network fees), bounded by chain value.
+ * A wallet's 2% pool backs one report only: a second report by the same keeper wallet naming the same 2% pool (or
+ * naming another of its reports' main pool) is checked against its own main pool alone, so one deposit can't back many.
+ */
+export function verificationCandidates({ reports = [], coins = [], hosted = [], projectWallets = PROJECT.wallets, now = Date.now() } = {}) {
+  const byKey = new Map();
+  for (const r of reports || []) if (r && B58.test(r.pool || "") && B58.test(r.owner || "")) {
+    const k = `${r.pool}:${r.owner}`, p = byKey.get(k);
+    if (!p || Number(r.at) > Number(p.at)) byKey.set(k, r);
+  }
+  const { rows } = rowsFrom({ reports, coins, hosted, projectWallets, now, onchain: () => ({ ok: true }) });
+  const users = rows.filter((x) => x.scope === "users").sort((a, b) => b.at - a.at || (a.key < b.key ? -1 : 1));
+  const keeperOf = (k) => k.slice(k.indexOf(":") + 1);
+  const mains = new Set(users.map((x) => x.key)), claimed = new Set();
+  return users.map((x) => {
+    const r = byKey.get(x.key), keeper = keeperOf(x.key), bp = r?.backstopPool, bk = `${bp}:${keeper}`;
+    const useBp = B58.test(bp || "") && bp !== x.pool && !mains.has(bk) && !claimed.has(bk);
+    if (useBp) claimed.add(bk);
+    const t = x.truth, raw = r?.armor?.truth;
+    const flows = t ? [t.hold, t.out, t.fees, t.putIn, t.creatorFees, t.compounded, t.networkFees].map((v) => Math.abs(Number(v) || 0)) : [];
+    return { key: x.key, owner: keeper, pools: [x.pool, ...(useBp ? [bp] : [])], at: x.at, fp: createHash("sha256").update(JSON.stringify(r ?? null)).digest("base64url").slice(0, 22),
+      valueSol: t ? t.value : null, dustSol: Math.max(0, num(raw?.dustSol) || 0), flowSol: flows.length ? Math.max(...flows) : null };
+  });
+}
+
+/** One users' keeper making up more than `limit` of a users' sum (by size, so gains and losses both count). */
+export function concentration(values, limit = 0.5) {
+  const xs = values.filter((v) => Number.isFinite(v.x));
+  const tot = sum(xs.map((v) => Math.abs(v.x)));
+  if (!xs.length || !(tot > 0)) return null;
+  const top = xs.reduce((a, b) => (Math.abs(b.x) > Math.abs(a.x) ? b : a));
+  const share = Math.abs(top.x) / tot;
+  return share > limit ? { share: Math.round(share * 1000) / 1000, pool: top.pool, n: xs.length } : null;
 }
 
 // ---------- the stats ----------
@@ -124,10 +180,10 @@ export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets
 const DEFAULTS = { windowDays: 7, freshHours: 2, runningMinutes: 30 };
 
 export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], hosted = [], referrals = [], guardianEvents = [], backtests = {}, symbols = {},
-  projectWallets = PROJECT.wallets, now = Date.now(), opts = {} } = {}) {
+  projectWallets = PROJECT.wallets, now = Date.now(), opts = {}, onchain = null } = {}) {
   const o = { ...DEFAULTS, ...opts };
   const W = o.windowDays * DAY;
-  const { rows, unverified, bad, covered, stored } = rowsFrom({ reports, coins, hosted, projectWallets, now });
+  const { rows, unverified, unverifiedReasons, bad, covered, stored } = rowsFrom({ reports, coins, hosted, projectWallets, now, onchain });
   const proj = new Set(projectWallets);
   const inWin = rows.filter((r) => r.age <= W && r.age >= -10 * 60_000);
   const fresh = rows.filter((r) => r.age <= o.freshHours * HOUR && r.age >= -10 * 60_000);
@@ -163,8 +219,8 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
 
   // ---- performance ----
   add("vsHoldMedianPct", "performance", "Vs holding, median keeper", "%", "all",
-    scoped(inWin, (xs) => { const t = T(xs); return { value: r2(median(t.map((r) => r.truth.vsHoldPct))), n: t.length, beating: t.filter((r) => r.truth.vsHold > 0).length }; }),
-    "The middle keeper's vs-holding %, each keeper weighted the same (a small position counts as much as a big one). beating = keepers ahead of holding.", winLabel);
+    scoped(inWin, (xs) => { const t = T(xs).filter((r) => r.truth.hold >= MIN_PCT_HOLD_SOL); return { value: t.length ? r2(median(t.map((r) => r.truth.vsHoldPct))) : null, n: t.length, beating: t.filter((r) => r.truth.vsHold > 0).length }; }),
+    "The middle keeper's vs-holding %, each keeper weighted the same (a small position counts as much as a big one). Only positions with at least 0.1 SOL held count, so tiny positions can't swing the % stats. beating = keepers ahead of holding.", winLabel);
   add("priceMoveSol", "performance", "Price moves (impermanent loss)", "SOL", "all",
     scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.priceMove))) : null, n: t.length }; }),
     "Derived per keeper: vsHoldSol − feesSol + networkFeesSol, i.e. what's left of the result vs holding once LP fees and network fees are taken out. Mostly impermanent loss; it also holds anything else that isn't a fee (bin-array rent, rounding, and any SOL or coin withdrawn from a position, since withdrawals aren't recorded on the card). Negative = lost to price moves.", winLabel);
@@ -309,7 +365,7 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
   const lbWeek = inWin.filter((r) => r.range.pct7d != null && r.range.trackedHours >= 168);
   const leaderboards = {
     topByFees: top(pos, "feesSol"),
-    topByVsHoldPct: top(pos.filter((p) => (p.days ?? 0) >= 1), "vsHoldPct"),
+    topByVsHoldPct: top(pos.filter((p) => (p.days ?? 0) >= 1 && (p.holdSol ?? 0) >= MIN_PCT_HOLD_SOL), "vsHoldPct"),
     biggestWin: { users: top(pos.filter((p) => p.scope === "users"), "vsHoldSol", 1)[0] || null, all: top(pos, "vsHoldSol", 1)[0] || null },
     biggestLoss: { users: pos.filter((p) => p.scope === "users").sort((a, b) => a.vsHoldSol - b.vsHoldSol)[0] || null, all: pos.slice().sort((a, b) => a.vsHoldSol - b.vsHoldSol)[0] || null },
     inRange90Week: lbWeek.filter((r) => r.range.pct7d > 90).map(posOf),
@@ -394,14 +450,30 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
       "Coin burned by Last Stand during slow bleeds, valued in SOL at the time of each burn (lastStand.totalSol).", "all stored reports, any age");
   }
 
+  // ---- concentration: one users' keeper carrying more than half of a users' sum gets flagged ----
+  const flags = [];
+  for (const [id, list, x] of [
+    ["putInSol", inWin, (r) => r.truth?.hold], ["feesSol", inWin, (r) => r.truth?.fees], ["vsHoldSol", inWin, (r) => r.truth?.vsHold],
+    ["priceMoveSol", inWin, (r) => r.truth?.priceMove], ["networkFeesSol", inWin, (r) => r.truth?.networkFees],
+    ["feesMinusIlSol", inWin, (r) => (r.truth ? r.truth.fees + r.truth.priceMove : null)], ["vs5050Sol", inWin, (r) => r.truth?.vs5050],
+    ["compoundedSol", inWin, (r) => r.truth?.compounded], ["tvlSol", day1, (r) => r.truth?.value], ["addedSol", inWin, (r) => r.truth?.putIn],
+    ["creatorFeesSol", inWin, (r) => r.truth?.creatorFees],
+  ]) {
+    const st = stats[id]; if (!st) continue;
+    const c = concentration(list.filter((r) => r.scope === "users").map((r) => ({ x: num(x(r)), pool: r.pool })));
+    if (!c) continue;
+    if (st.byScope?.users) st.byScope.users.concentration = c;
+    flags.push({ stat: id, scope: "users", ...c, note: `one users' keeper (pool ${c.pool}) is ${Math.round(c.share * 100)}% of this users' total (by size, n = ${c.n})` });
+  }
+
   const positions = pos.sort((a, b) => b.valueSol - a.valueSol);
   return {
     v: 1, at: now,
     window: { days: o.windowDays, freshHours: o.freshHours, runningMinutes: o.runningMinutes },
     scope: { project: "keepers owned by the project's own wallets (the dev wallet, which runs the main pool and the 2% pool, and the owner's hosted keeper wallet)", users: "every other verified keeper", projectPools: [PROJECT.mainPool, PROJECT.backstopPool] },
-    sample: { stored, verified: rows.length, unverified, malformed: bad, coveredByMainReport: covered, inWindow: { all: inWin.length, users: inWin.filter((r) => r.scope === "users").length, project: inWin.filter((r) => r.scope === "project").length }, withTruthCard: T(inWin).length },
+    sample: { stored, verified: rows.length, unverified, unverifiedReasons, malformed: bad, coveredByMainReport: covered, inWindow: { all: inWin.length, users: inWin.filter((r) => r.scope === "users").length, project: inWin.filter((r) => r.scope === "project").length }, withTruthCard: T(inWin).length },
     tripod: ["putInSol", "feesSol", "vsHoldSol"],
-    stats, leaderboards, positions,
+    stats, leaderboards, positions, flags,
     notComputable: NOT_COMPUTABLE,
   };
 }
