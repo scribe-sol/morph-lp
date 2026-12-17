@@ -178,7 +178,7 @@ test("entry: the step is applied after every width step (the floor last) and bef
 
 test("entry: the Backstop pool's re-centre waits too and moves part way; a reshape never waits", () => {
   assert.match(src, /const bpPg = pumpHold\(state\.pumpGuardBp,/);
-  assert.match(src, /const bpWant = \(state\.bpReshape \|\| \(off > Math\.max\(4, Math\.round\(bw \* 0\.3\)\) && !bpPg\.hold\)\) && done\.filter/);
+  assert.match(src, /const bpWant = !bpSbHeld && \(state\.bpReshape \|\| \(off > Math\.max\(4, Math\.round\(bw \* 0\.3\)\) && !bpPg\.hold\)\) && done\.filter/);
   assert.match(src, /centerBinId: bpCentre, noScale: true/);
   assert.match(src, /state = \{ \.\.\.state, bpCenter: bpCentre, bpReshape: false \};/);
   assert.match(src, /pumpGuard: pumpReport\(state\.pumpGuard, pgOpt\) \|\| undefined/);
