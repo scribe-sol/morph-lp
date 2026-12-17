@@ -10,6 +10,8 @@
 //   guardianEvents  arrays of Morph Guardian events, one array per wallet (the "guardian" store, ev:<wallet>, last 50 each)
 //   backtests  { lp, coin }: results/evolution2/*.json
 //   symbols    { <mint>: "TICKER" } (best effort)
+//   deposits   the deposit backfill's ledgers, { "<pool>:<keeper wallet>": entry } (the "deposits" store, summary:v1;
+//              netlify/lib/backfill.mjs): SOL and coin deposited and returned, read from the chain
 //
 // Rules:
 //   - Only verified keepers count: a registered Morph coin (the "coins" registry key <pool>:<owner>) or a hosted keeper.
@@ -101,6 +103,8 @@ export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets
         vsHoldReported: num(t.vsHoldSol), putIn: num(t.putInSol) || 0, creatorFees: num(t.creatorFeesSol) || 0, days: num(t.days), since: num(t.since),
         compounds: num(t.compounds) || 0, compounded: num(t.compoundedSol) || 0,
         hold5050: num(t.hold5050Sol), priceChangePct: num(t.priceChangePct),
+        // the starting point at its own price and what was put in later at its own price (newer keepers only; null = not reported)
+        startValue: num(t.startValueSol), putInAtTime: num(t.putInAtTimeSol), deposited: num(t.depositedSol), baseSol: num(t.baseSol),
       } : null;
       if (truth) {
         // the value-weighted ledger: what the position is worth now plus what it sent out, minus the network fees it paid,
@@ -117,6 +121,11 @@ export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets
       const fs = r.feeSplit && typeof r.feeSplit === "object" ? r.feeSplit : null;
       const regimes = [r.regime?.name, ...((Array.isArray(r.regime?.changes) ? r.regime.changes : []).flatMap((c) => [c?.from, c?.to]))].filter((x) => typeof x === "string");
       const mint = (reg && B58.test(reg.mint || "") ? reg.mint : null) || mintOfPool.get(r.pool) || null;
+      // lifetime counters (newer keepers only: an older report simply doesn't have them, and its row says null)
+      const life = rm && num(rm.total) != null ? { total: Math.max(0, num(rm.total)), main: num(rm.main), failed: Math.max(0, num(rm.failedTotal) || 0),
+        blocked: num(rm.blockedTotal), blockedChecks: num(rm.blockedChecks), cost: Math.max(0, num(rm.costSolTotal) || 0), fees: Math.max(0, num(rm.feesSolTotal) || 0), since: num(rm.countingSince) } : null;
+      const created = (Array.isArray(r.poolsCreated) ? r.poolsCreated : []).filter((c) => c && B58.test(c.pool || "") && (c.role === "main" || c.role === "backstop"))
+        .map((c) => ({ pool: c.pool, role: c.role, hadNone: c.role === "main" && c.hadNone === true, at: num(c.at) }));
       rows.push({
         // project if the owning wallet or the keeper wallet itself is one of ours (the owner's hosted keeper wallet is listed)
         key, pool: r.pool, mint, owner, hosted: !!h, scope,
@@ -126,8 +135,10 @@ export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets
         instinct: r.instinct ? { fees: num(r.instinct.feesTotal), loss: num(r.instinct.lossTotal), since: num(r.instinct.since) } : null,
         split: fs ? { toTreasury: num(fs.toTreasury) || 0, toReferrer: num(fs.toReferrer) || 0, toOwner: num(fs.toOwner) || 0, toPool: num(fs.toPool) || 0, referrer: B58.test(fs.referrer || "") } : null,
         lastStand: r.lastStand ? { sol: num(r.lastStand.totalSol) || 0, burns: Array.isArray(r.lastStand.burns) ? r.lastStand.burns.length : 0 } : null,
-        launchOn: !!r.launch?.on,
+        launchOn: !!r.launch?.on, launchActivations: num(r.launch?.activations),
         ladder: !!r.ladder, ladderMoves: Array.isArray(r.ladder?.moves) ? r.ladder.moves.map((m) => num(m?.at)).filter((x) => x > 0) : [],
+        ladderSwitches: r.ladder && num(r.ladder.switches) != null ? { n: Math.max(0, num(r.ladder.switches)), lowerBound: !!r.ladder.switchesLowerBound } : null,
+        remorphLife: life, poolsCreated: created,
         pump: regimes.includes("pump"), dump: regimes.includes("dump"),
         history: Array.isArray(r.history) ? r.history : [],
       });
@@ -180,7 +191,7 @@ export function concentration(values, limit = 0.5) {
 const DEFAULTS = { windowDays: 7, freshHours: 2, runningMinutes: 30 };
 
 export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], hosted = [], referrals = [], guardianEvents = [], backtests = {}, symbols = {},
-  projectWallets = PROJECT.wallets, now = Date.now(), opts = {}, onchain = null } = {}) {
+  projectWallets = PROJECT.wallets, now = Date.now(), opts = {}, onchain = null, deposits = null } = {}) {
   const o = { ...DEFAULTS, ...opts };
   const W = o.windowDays * DAY;
   const { rows, unverified, unverifiedReasons, bad, covered, stored } = rowsFrom({ reports, coins, hosted, projectWallets, now, onchain });
@@ -201,6 +212,9 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
     return { ...all, byScope: { users, project } };
   };
   const T = (list) => list.filter((r) => r.truth);
+  let rowDeposit = () => null; // set with the deposit stats below: a row's deposit at the time, for the concentration flags
+  // what newer keepers report only: a note on every such stat says how many of the keepers in its sample report it
+  const older = (have, of) => (of > have ? `not tracked yet for older keepers: ${have} of ${of} keepers report it, so this is a floor` : null);
 
   // ---- the honest tripod: put in, fees captured, vs holding (net of price moves and network fees) ----
   add("putInSol", "tripod", "Put in (valued at today's price)", "SOL", "all",
@@ -261,6 +275,24 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
   add("costGateHeldNow", "performance", "Keepers held back by the cost gate right now", "count", "all",
     scoped(fresh, (xs) => { const t = xs.filter((r) => r.remorph); return { value: t.length ? t.filter((r) => r.remorph.blocked).length : null, n: t.length }; }),
     "Keepers whose latest report says a due re-morph was held back in the last 30 minutes (remorph.blocked set): it hadn't earned enough fees to pay for itself yet. A snapshot, not a running total.", freshLabel);
+  {
+    const lifeLabel = "all stored reports, any age (counted since each keeper's remorph.countingSince)";
+    const L = (xs) => xs.filter((r) => r.remorphLife);
+    add("remorphsTotal", "performance", "Re-morphs executed (all time)", "count", "all",
+      scoped(rows, (xs) => {
+        const t = L(xs); if (!t.length) return { value: null, n: 0, note: older(0, xs.length) };
+        const tot = sum(t.map((r) => r.remorphLife.total)), cost = sum(t.map((r) => r.remorphLife.cost));
+        return { value: tot, n: t.length, mainPool: sum(t.map((r) => r.remorphLife.main || 0)), failed: sum(t.map((r) => r.remorphLife.failed)), costSol: r6(cost),
+          avgCostSol: tot > 0 ? r6(cost / tot) : null, feesClaimedSol: r6(sum(t.map((r) => r.remorphLife.fees))), since: (() => { const v = t.map((r) => r.remorphLife.since).filter((x) => x > 0); return v.length ? Math.min(...v) : null; })(), note: older(t.length, xs.length) };
+      }),
+      "Re-morph batches that went through (remorph.total: the main pool's and the 2% pool's; mainPool = main pool only), since each keeper started counting. failed = attempts that stopped after sending something. costSol = network fees and bin-array rent of all of them (failed included), avgCostSol = costSol ÷ re-morphs, feesClaimedSol = LP fees they claimed.", lifeLabel);
+    add("remorphsBlockedTotal", "performance", "Re-morphs held back by the cost gate (all time)", "count", "all",
+      scoped(rows, (xs) => {
+        const t = L(xs).filter((r) => r.remorphLife.blocked != null); if (!t.length) return { value: null, n: 0, note: older(0, xs.length) };
+        return { value: sum(t.map((r) => r.remorphLife.blocked)), n: t.length, checks: sum(t.map((r) => r.remorphLife.blockedChecks || 0)), note: older(t.length, xs.length) };
+      }),
+      "Due re-morphs the cost gate held back (remorph.blockedTotal): counted once per hold, until the next re-morph goes through, so a re-morph waited out over many checks counts once. checks = every check at which one was held (remorph.blockedChecks, which older keepers counted before this total existed). The proof that 'only re-morph when it pays' is working: compare with remorphsTotal.", lifeLabel);
+  }
   add("rangeRescues", "performance", "Range Rescues", "count", "all",
     scoped(inWin, (xs) => ({ value: xs.length ? sum(xs.map((r) => r.range.rescues)) : null, n: xs.length })),
     "Re-morphs Range Rescue made past the daily cap to get price back inside the shape, since each keeper started counting. Σ armor.range.rescues.", winLabel);
@@ -275,10 +307,58 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
     "value = median position (armor.truth.valueSol), average = mean. A big gap means a few large positions carry the total.", winLabel);
   add("addedSol", "capital", "SOL added after tracking began", "SOL", "all",
     scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.putIn))) : null, n: t.length }; }),
-    "SOL the keepers added from their wallets after each Truth Card started (armor.truth.putInSol). The starting deposit isn't in it (see notComputable: solDeposited).", winLabel);
+    "SOL the keepers added from their wallets after each Truth Card started (armor.truth.putInSol). The starting deposit isn't in it (see solDeposited).", winLabel);
   add("creatorFeesSol", "capital", "Creator fees put into pools", "SOL", "all",
     scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.creatorFees))) : null, n: t.length }; }),
     "Creator fees the keepers claimed and put into the pool as liquidity (armor.truth.creatorFeesSol). They count as 'put in' on the holding side too, so they don't flatter vs holding.", winLabel);
+  // ---- deposits at the time: the chain backfill first (netlify/lib/backfill.mjs), else the keeper's own Truth Card ----
+  {
+    const inWinKeys = new Set(T(inWin).map((r) => r.key));
+    const entryOf = (r) => { const e = deposits && typeof deposits === "object" ? deposits[r.key] : null; return e && typeof e === "object" ? e : null; };
+    const chainOf = (r) => {
+      const e = entryOf(r); if (!e || e.complete !== true || e.error || !e.deposited) return null;
+      const d = num(e.deposited.valueSol), ds = num(e.deposited.sol), rt = num(e.returned?.valueSol), rs = num(e.returned?.sol);
+      return d == null || d < 0 ? null : { value: d, sol: Math.max(0, ds || 0), returned: Math.max(0, rt || 0), returnedSol: Math.max(0, rs || 0), method: e.method === "hosted" ? "hosted" : "selfRun", priceMissing: num(e.priceMissing) || 0, skipped: Math.max(0, num(e.skipped) || 0) };
+    };
+    // a Truth Card's deposit at its own price, without creator fees (they're not the user's money): the pool when the card
+    // started plus what was added after. Not the first deposit if the card started later.
+    const cardOf = (r) => (r.truth?.deposited != null && r.truth.deposited >= 0 ? { value: Math.max(0, r.truth.deposited - (r.truth.creatorFees || 0)), sol: r.truth.baseSol != null ? Math.max(0, r.truth.baseSol + (r.truth.putIn || 0)) : null } : null);
+    const depOf = (r) => { const c = chainOf(r); if (c) return { src: "chain", ...c }; const k = cardOf(r); return k ? { src: "card", ...k } : null; };
+    const depAgg = (xs) => {
+      const d = xs.map((r) => ({ r, d: depOf(r) })).filter((x) => x.d);
+      const chain = d.filter((x) => x.d.src === "chain"), card = d.length - chain.length;
+      const pending = xs.filter((r) => { const e = entryOf(r); return e && e.complete !== true; }).length;
+      const notes = [xs.length > d.length ? `not known yet for ${xs.length - d.length} of ${xs.length} keepers${pending ? ` (${pending} still being read from the chain)` : ""}, so this is a floor` : null,
+        card ? `${card} from the keeper's Truth Card (the pool when the card started plus what was added after; earlier deposits not in it)` : null,
+        chain.some((x) => x.d.priceMissing > 0) ? "some coin deposits had no price to value them at and count as 0 SOL" : null,
+        chain.some((x) => x.d.skipped > 0) ? `${sum(chain.map((x) => x.d.skipped))} transaction(s) the RPC never returned were skipped` : null].filter(Boolean);
+      const w = d.filter((x) => inWinKeys.has(x.r.key)), wOf = xs.filter((r) => inWinKeys.has(r.key)).length, wc = w.filter((x) => x.d.src === "chain");
+      const sols = d.map((x) => x.d.sol);
+      return { value: d.length ? r6(sum(d.map((x) => x.d.value))) : null, n: d.length, of: xs.length,
+        solOnly: d.length && sols.every((x) => x != null) ? r6(sum(sols)) : null, fromChain: chain.length, fromCard: card,
+        // the same keepers as the tripod (Truth Card, reported in the window): complete when n === of
+        // fromChain / solOnly: the post only says "deposited" when every one of them was read from the chain (a Truth Card
+        // misses deposits made before it started)
+        inWindow: { value: w.length ? r6(sum(w.map((x) => x.d.value))) : null, n: w.length, of: wOf, fromChain: wc.length, solOnly: wc.length ? r6(sum(wc.map((x) => x.d.sol))) : null,
+          clean: wc.length > 0 && wc.every((x) => !(x.d.priceMissing > 0) && !(x.d.skipped > 0)) },
+        note: notes.length ? notes.join("; ") : null };
+    };
+    const allTime = "all time: every verified keeper's latest report, any age";
+    add("solDeposited", "capital", "Deposited, in SOL at the price it went in", "SOL", "all", scoped(rows, depAgg),
+      "What users put into their positions, valued in SOL when it went in (SOL as SOL, coin at the pool's price at that moment), not at today's price. Read from the chain by the deposit backfill: a hosted keeper's deposits are the owner's transfers into its keeper wallet; a self-run keeper's are the liquidity it added beyond what it had taken out of the same pools (re-morphs, compounding, Fee Ladder moves and creator fees don't count; coin the keeper adds from the wallet's own holdings, such as a market-maker top-up of the dev's coin, does count, as money put in). Money taken out and put back in later counts once, so gross deposits and returns are floors; netDeposited is the steadier figure. A keeper not backfilled yet uses its Truth Card (armor.truth.depositedSol minus creator fees). solOnly = the SOL part alone. fromChain / fromCard = keepers each way. inWindow = the tripod's keepers only. putInSol is the same money valued at today's price.", allTime);
+    const retAgg = (xs) => {
+      const c = xs.map((r) => ({ r, c: chainOf(r) })).filter((x) => x.c);
+      return { value: c.length ? r6(sum(c.map((x) => x.c.returned))) : null, n: c.length, of: xs.length, solOnly: c.length ? r6(sum(c.map((x) => x.c.returnedSol))) : null,
+        hosted: c.filter((x) => x.c.method === "hosted").length, selfRun: c.filter((x) => x.c.method === "selfRun").length,
+        note: xs.length > c.length ? `read from the chain for ${c.length} of ${xs.length} keepers so far, so this is a floor` : null };
+    };
+    add("solReturned", "capital", "Returned to users (withdrawals and claims)", "SOL", "all", scoped(rows, retAgg),
+      "What went back to users, valued in SOL when it left: for a hosted keeper, everything its keeper wallet sent to the owner's wallet (withdrawals and the fee split's owner share); for a self-run keeper, what it took out of its positions (liquidity and LP fees) and didn't put back, with its coin valued at the latest pool price the backfill saw (not when it came out). Chain backfill only. solOnly = the SOL part alone.", allTime);
+    add("netDeposited", "capital", "Net deposited (deposited − returned)", "SOL", "all",
+      scoped(rows, (xs) => { const c = xs.map(chainOf).filter(Boolean); return { value: c.length ? r6(sum(c.map((x) => x.value - x.returned))) : null, n: c.length, of: xs.length }; }),
+      "solDeposited − solReturned for the keepers read from the chain (same keepers on both sides). Money taken out and put back in nets out here even where the gross figures can't tell it apart.", allTime);
+    rowDeposit = depOf;
+  }
 
   // ---- traction ----
   const walletSets = (xs) => ({ users: new Set(xs.filter((r) => r.scope === "users").map((r) => r.owner)), project: new Set(xs.filter((r) => r.scope === "project").map((r) => r.owner)) });
@@ -299,6 +379,16 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
     const built = new Set((coins || []).filter((c) => B58.test(c?.mint || "")).map((c) => c.mint));
     add("coinsBuilt", "traction", "Coins Morph has built liquidity for", "coins", "all", { value: built.size, n: (coins || []).length },
       "Distinct coins in the deploy registry (a Morph deploy or re-morph was built for them). A build isn't proof it landed on-chain; coinsWithLiquidity is the stricter number.", "all time");
+    // pools Morph created, from the keepers' reports (poolsCreated): any age, one count per pool
+    const cr = rows.flatMap((r) => r.poolsCreated.map((c) => ({ ...c, scope: r.scope })));
+    const uniq = (xs) => new Set(xs.map((c) => c.pool)).size;
+    const reporting = rows.filter((r) => r.remorphLife || r.poolsCreated.length).length; // keepers on a version that can report it
+    add("poolsCreated", "traction", "Pools created by Morph for coins that had none", "pools", "all",
+      { value: cr.some((c) => c.hadNone) ? uniq(cr.filter((c) => c.hadNone)) : null, n: cr.filter((c) => c.hadNone).length,
+        mainCreated: uniq(cr.filter((c) => c.role === "main")), twoPctCreated: uniq(cr.filter((c) => c.role === "backstop")),
+        byScope: { users: { value: uniq(cr.filter((c) => c.hadNone && c.scope === "users")) }, project: { value: uniq(cr.filter((c) => c.hadNone && c.scope === "project")) } },
+        note: older(reporting, rows.length) },
+      "Main pools a verified keeper reports Morph's site created for a coin that had no pool (poolsCreated[] role main, hadNone; written into the keeper's settings at setup). twoPctCreated = 2% pools keepers created themselves (role backstop: the coin already had its main pool). Pools made before keepers reported this aren't counted.", "all stored reports, any age");
   }
   // first seen / retention from the daily snapshot keys (day:<YYYY-MM-DD>:<pool>:<keeper wallet>)
   {
@@ -416,7 +506,22 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
   // ---- other ----
   add("launchArmorOnNow", "other", "Keepers in Launch Armor right now", "keepers", "all",
     scoped(rows.filter((r) => r.age <= DAY), (xs) => ({ value: xs.filter((r) => r.launchOn).length, n: xs.length })),
-    "Keepers whose latest report says the launch phase is on (launch.on). A snapshot; lifetime activations aren't tracked (see notComputable).", "reported in the last 24 hours");
+    "Keepers whose latest report says the launch phase is on (launch.on). A snapshot; launchArmorActivations is the running total.", "reported in the last 24 hours");
+  {
+    add("launchArmorActivations", "other", "Launch Armor activations (all time)", "count", "all",
+      scoped(rows, (xs) => { const y = xs.filter((r) => r.launchActivations != null); return { value: y.length ? sum(y.map((r) => r.launchActivations)) : null, n: y.length, keepersActivated: y.filter((r) => r.launchActivations > 0).length, note: older(y.length, xs.length) }; }),
+      "Times a keeper switched Launch Armor on for a pool's first hours (launch.activations), since each keeper started counting. keepersActivated = keepers with at least one.", "all stored reports, any age");
+  }
+  {
+    const y = rows.filter((r) => r.ladderSwitches), lad = rows.filter((r) => r.ladder);
+    const perCoin = new Map();
+    for (const r of y) { const k = r.mint || r.pool; perCoin.set(k, (perCoin.get(k) || 0) + r.ladderSwitches.n); }
+    add("feeLadderSwitchesTotal", "other", "Fee Ladder switches, 1% ↔ 2% pool (all time)", "moves", "all",
+      { value: y.length ? sum(y.map((r) => r.ladderSwitches.n)) : null, n: y.length, lowerBound: y.some((r) => r.ladderSwitches.lowerBound),
+        perCoin: [...perCoin].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => ({ mint: B58.test(k) ? k : null, symbol: symbols?.[k] ? String(symbols[k]).slice(0, 12) : null, switches: v })),
+        note: older(y.length, lad.length) },
+      "Moves between the main pool and the 2% pool (ladder.switches), lifetime. A keeper that ran the ladder before the counter existed starts from the moves it remembered (its last 20): lowerBound = at least one keeper had 20, so there may have been more. perCoin = the top 10 coins.", "all stored reports, any age");
+  }
   {
     const evs = (guardianEvents || []).flatMap((x) => (Array.isArray(x) ? x : [])).filter((e) => e && e.kind === "pull");
     const capped = (guardianEvents || []).some((x) => Array.isArray(x) && x.length >= 50);
@@ -457,7 +562,7 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
     ["priceMoveSol", inWin, (r) => r.truth?.priceMove], ["networkFeesSol", inWin, (r) => r.truth?.networkFees],
     ["feesMinusIlSol", inWin, (r) => (r.truth ? r.truth.fees + r.truth.priceMove : null)], ["vs5050Sol", inWin, (r) => r.truth?.vs5050],
     ["compoundedSol", inWin, (r) => r.truth?.compounded], ["tvlSol", day1, (r) => r.truth?.value], ["addedSol", inWin, (r) => r.truth?.putIn],
-    ["creatorFeesSol", inWin, (r) => r.truth?.creatorFees],
+    ["creatorFeesSol", inWin, (r) => r.truth?.creatorFees], ["solDeposited", rows, (r) => rowDeposit(r)?.value],
   ]) {
     const st = stats[id]; if (!st) continue;
     const c = concentration(list.filter((r) => r.scope === "users").map((r) => ({ x: num(x(r)), pool: r.pool })));
@@ -474,21 +579,23 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
     sample: { stored, verified: rows.length, unverified, unverifiedReasons, malformed: bad, coveredByMainReport: covered, inWindow: { all: inWin.length, users: inWin.filter((r) => r.scope === "users").length, project: inWin.filter((r) => r.scope === "project").length }, withTruthCard: T(inWin).length },
     tripod: ["putInSol", "feesSol", "vsHoldSol"],
     stats, leaderboards, positions, flags,
-    notComputable: NOT_COMPUTABLE,
+    // a stat that has data from at least one keeper leaves this list (its own note says when older keepers don't report it)
+    notComputable: NOT_COMPUTABLE.filter((x) => !(stats[x.id] && stats[x.id].n > 0)),
   };
 }
 
 export const NOT_COMPUTABLE = [
-  { id: "solDeposited", label: "Total SOL deposited by users (at the time)", reason: "The Truth Card publishes what went in valued at today's price (holdSol) and SOL added later (putInSol), but not the starting deposit at its own price.", needs: "Add baseSol, baseCoin and startPrice (or the deposit) to armor.truth in the keeper report." },
-  { id: "poolsCreated", label: "Pools created by Morph for coins that had none", reason: "/api/create-pool builds the transaction but records nothing, and nothing confirms it landed.", needs: "Record each landed pool creation (pool, mint, at) in a store, checked on-chain." },
-  { id: "remorphsTotal", label: "Total re-morphs executed (all time)", reason: "Reports carry re-morphs in the last 24 hours only (remorph.last24h); the daily snapshot doesn't keep it.", needs: "A lifetime counter in remorph (e.g. remorph.total), or last24h saved in each daily snapshot." },
-  { id: "remorphsBlockedTotal", label: "Re-morphs blocked by the cost gate (total)", reason: "The keeper counts them (state.remorph.blockedCount) but doesn't publish the count; the report only says whether one was held back in the last 30 minutes.", needs: "Add blockedCount to remorphReport (keeper-src/remorph.mjs)." },
-  { id: "launchArmorActivations", label: "Launch Armor activations (total)", reason: "The report shows only whether the launch phase is on now.", needs: "A lifetime count in launchReport, or the server recording each new launch.since it sees." },
-  { id: "feeLadderSwitchesTotal", label: "Fee Ladder switches per coin (total)", reason: "Reports keep the last 6 moves only.", needs: "A lifetime move counter in ladderReport." },
+  // these six are computed once a keeper on the newer version reports them (they drop off this list when they have data)
+  { id: "solDeposited", label: "Total SOL deposited by users (at the time)", reason: "The deposit backfill (read from the chain) hasn't finished any keeper in the sample yet, and no keeper's Truth Card carries the deposit at its own price (armor.truth.depositedSol).", needs: "The scheduled backfill-deposits function to finish its first pass (or keepers on the current keeper version)." },
+  { id: "poolsCreated", label: "Pools created by Morph for coins that had none", reason: "The keeper can't tell who created its main pool; it reports it only when its settings say Morph's site created it (poolCreated), and no keeper in the sample does yet. /api/create-pool itself records nothing.", needs: "The setup writing poolCreated: { at, hadNone: true } into settings.json when the site created the pool (or a landed-pool record in a store)." },
+  { id: "remorphsTotal", label: "Total re-morphs executed (all time)", reason: "Only newer keepers publish lifetime counters (remorph.total); none in the sample does yet.", needs: "Keepers running the current keeper version (download it again)." },
+  { id: "remorphsBlockedTotal", label: "Re-morphs blocked by the cost gate (total)", reason: "Only newer keepers publish it (remorph.blockedTotal); none in the sample does yet.", needs: "Keepers running the current keeper version (download it again)." },
+  { id: "launchArmorActivations", label: "Launch Armor activations (total)", reason: "Only newer keepers publish it (launch.activations); none in the sample does yet.", needs: "Keepers running the current keeper version (download it again)." },
+  { id: "feeLadderSwitchesTotal", label: "Fee Ladder switches per coin (total)", reason: "Only newer keepers publish a lifetime count (ladder.switches); none in the sample does yet.", needs: "Keepers running the current keeper version (download it again)." },
   { id: "fees2pctVs1pct", label: "2% pool vs 1% pool fee revenue", reason: "LP fees are reported per agent and in total, not per pool.", needs: "Split feesTotal by pool (main vs backstopPool) in the report." },
   { id: "holderCount", label: "Holder count of managed coins", reason: "No store holds holder counts; it needs an on-chain or indexer lookup per coin.", needs: "A cached per-mint holder count (e.g. daily, from the coin reader /api/coin)." },
   { id: "volumeThroughMorph", label: "Volume through Morph-managed pools", reason: "Pool volume is everyone's volume, not Morph's; how much of it filled against Morph positions isn't measured.", needs: "Per-position swap fill accounting (fees earned ÷ fee rate gives an estimate, which these stats won't publish as volume)." },
   { id: "creatorFeesToDev", label: "Creator fees to the community vs the dev", reason: "Keepers put every creator fee they claim into the pool (creatorFeesSol is that side). Creator fees a dev claims outside the keeper aren't seen.", needs: "Read each coin's creator-fee claims on-chain and compare with what keepers put in." },
-  { id: "solReturned", label: "SOL returned to users (claims + refunds)", reason: "Withdrawals (hosted or local) don't record amounts. Only the fee-split owner share is reported (see ownerShareSol).", needs: "Record withdrawal amounts (the Guardian's withdraw update, and the keeper's withdraw)." },
+  { id: "solReturned", label: "SOL returned to users (claims + refunds)", reason: "Withdrawals aren't in the keeper reports; they're read from the chain by the deposit backfill, which hasn't finished any keeper in the sample yet. Until then only the fee-split owner share is reported (see ownerShareSol).", needs: "The scheduled backfill-deposits function to finish its first pass." },
   { id: "evolvedVsPreset", label: "Evolved shape vs best Meteora preset (Spot / Curve / Bid-Ask) across N coins", reason: "`morph evolve` compares against the presets per run, but no batch over many coins has been published.", needs: "Run it over the coin set and publish the results JSON (like results/evolution2), then read it here." },
 ];
