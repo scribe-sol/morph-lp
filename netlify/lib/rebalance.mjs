@@ -259,6 +259,16 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
     plan.push({ lo, hi, amountX, amountY });
     if (withMix) heldLegs.push({ fromOffset: l.fromOffset, toOffset: l.toOffset, xValueShare: l.xValueShare, yValueShare: l.yValueShare, ...(l.mirrored ? { mirrored: true } : {}) });
   }
+  // leftover: what this batch withdraws (or is given) but doesn't put back, in raw base units. `keep` (a hair under 100%)
+  // stays because the opens are planned from the positions' reported amounts before the withdraw lands: per-bin
+  // rounding can free slightly less, and the SOL side is wrapped from the same wallet SOL that pays this batch's fees and
+  // rent, so asking for every last unit could fail an open halfway. A side with no leg to take it stays too. The share
+  // held back (holdBack, moved to another pool on purpose) and the fees kept (feeKeep) are not leftover.
+  const rawOf = (v, d) => BigInt(toUnits(v, d).toString());
+  let inX = 0n, inY = 0n;
+  for (const p of plan) { inX += rawOf(p.amountX, decX); inY += rawOf(p.amountY, decY); }
+  const lx = rawOf(X * (1 - hb), decX) - inX, ly = rawOf(Y * (1 - hb), decY) - inY;
+  const leftover = { x: (lx > 0n ? lx : 0n).toString(), y: (ly > 0n ? ly : 0n).toString(), decX, decY, xIsSol: dlmm.tokenX.publicKey.toBase58() === SOL_MINT };
   // pdaPositions: a free program address per segment, picked up front (one account lookup). An old position this
   // batch closes still exists now, so a reopen on exactly the same bins is nudged instead of reusing its address.
   const picks = pdaPositions
@@ -304,7 +314,7 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
   // withdrawal earlier in the batch frees up) keeps its cap. Done before anything signs: signatures cover the limit.
   await Promise.all(txs.map((t, i) => fitCompute(conn, t, kinds[i] === "withdraw" || kinds[i] === "open" ? FIT_CAP : null)));
   txs.forEach((t, i) => { snapCompute(t); if (signers[i]) t.partialSign(signers[i]); });
-  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: noScale ? null : vol, heldBack: hb, compounded: { feeX: before.feeX - keptFees.x, feeY: before.feeY - keptFees.y }, keptFees, added: { x: addX, y: addY }, ...(withMix ? { mix, heldLegs } : {}) };
+  return { txs, kinds, activeBinId: activeBin.binId, price, before, swap, opened, volatility: noScale ? null : vol, heldBack: hb, compounded: { feeX: before.feeX - keptFees.x, feeY: before.feeY - keptFees.y }, keptFees, added: { x: addX, y: addY }, leftover, ...(withMix ? { mix, heldLegs } : {}) };
 }
 
 export const asPubkey = (s) => new PublicKey(s);
