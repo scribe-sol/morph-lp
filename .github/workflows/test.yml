@@ -1,0 +1,29 @@
+name: Tests
+# Every push and pull request to main: the full test suite, then a site build to prove the pages, keeper,
+# guardian and functions still bundle. No secrets, no network writes, nothing deployed.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # no lockfile in the repo yet (Netlify installs from package.json), so install the same way
+      - run: npm install --no-audit --no-fund
+      - name: Tests
+        run: npm test
+      - name: Site build
+        run: npm run site
