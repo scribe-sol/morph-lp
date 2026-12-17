@@ -323,3 +323,68 @@ test("% stats (median keeper, top by %) ignore positions under 0.1 SOL held", ()
   assert.ok(out.leaderboards.topByVsHoldPct.every((p) => p.holdSol >= 0.1));
   assert.ok(!out.leaderboards.topByVsHoldPct.some((p) => p.vsHoldPct > 1000));
 });
+
+// ---------- stats newer keepers publish (lifetime counters, the deposit at its own price, pools created) ----------
+
+test("older reports: the six newer stats are null and stay in notComputable", () => {
+  const s = run();
+  for (const id of ["solDeposited", "poolsCreated", "remorphsTotal", "remorphsBlockedTotal", "launchArmorActivations", "feeLadderSwitchesTotal"]) {
+    assert.equal(s.stats[id].value, null, id); assert.equal(s.stats[id].n, 0, id);
+    assert.ok(s.notComputable.some((x) => x.id === id), `${id} still not computable`);
+  }
+  assert.ok(s.notComputable.some((x) => x.id === "holderCount"));
+});
+
+test("newer reports: lifetime counters, deposit at its own price and pools created are computed, with a note for older keepers", () => {
+  const newer = (r, o) => ({ ...r, ...o, remorph: { ...r.remorph, ...(o.remorph || {}) }, armor: { ...r.armor, truth: { ...r.armor.truth, ...(o.truth || {}) } } });
+  const dev = newer(devR, {
+    remorph: { total: 40, main: 30, failedTotal: 2, blockedTotal: 25, blockedChecks: 900, costSolTotal: 0.2, feesSolTotal: 1.1, countingSince: NOW - 9 * DAY },
+    truth: { baseSol: 12, baseCoin: 1000, startPrice: 0.004, startValueSol: 16, putInAtTimeSol: 2, depositedSol: 18 },
+    launch: { on: true, activations: 1 }, ladder: { moves: [{ at: NOW - DAY }], switches: 31, switchesLowerBound: true },
+    poolsCreated: [{ pool: MAIN, role: "main", at: NOW - 30 * DAY, hadNone: true, source: "settings" }, { pool: addr("Q"), role: "backstop", at: NOW - 20 * DAY, hadNone: false, source: "keeper" }],
+  });
+  const u1 = newer(u1R, { remorph: { total: 10, main: 10, failedTotal: 0, blockedTotal: 5, blockedChecks: 60, costSolTotal: 0.05, feesSolTotal: 0.1, countingSince: NOW - 2 * DAY },
+    truth: { depositedSol: 3.9, startValueSol: 3.9, putInAtTimeSol: 0 }, launch: { on: false, activations: 0 } });
+  const s = computeProjectStats({ reports: [dev, u1, u2R, u3R], dailyKeys, coins, hosted, referrals, guardianEvents, backtests, symbols: { [PROJECT.mint]: "MORPH" }, now: NOW, onchain: OK });
+  const st = s.stats;
+  // re-morphs: u2 (older keeper) and u3 (older, any age) report no counters → the note says so
+  assert.equal(st.remorphsTotal.value, 50); assert.equal(st.remorphsTotal.n, 2); assert.equal(st.remorphsTotal.mainPool, 40); assert.equal(st.remorphsTotal.failed, 2);
+  assert.equal(st.remorphsTotal.costSol, 0.25); assert.equal(st.remorphsTotal.avgCostSol, 0.005); assert.equal(st.remorphsTotal.since, NOW - 9 * DAY);
+  assert.match(st.remorphsTotal.note, /older keepers: 2 of 4 keepers/);
+  assert.equal(st.remorphsTotal.byScope.users.value, 10); assert.equal(st.remorphsTotal.byScope.project.value, 40);
+  assert.equal(st.remorphsBlockedTotal.value, 30); assert.equal(st.remorphsBlockedTotal.checks, 960);
+  // deposit at its own price, from the Truth Cards (no chain backfill here): all time; u2 and u3 without it → note
+  assert.equal(st.solDeposited.value, 21.9); assert.equal(st.solDeposited.n, 2); assert.equal(st.solDeposited.of, 4); assert.equal(st.solDeposited.fromCard, 2);
+  assert.equal(st.solDeposited.solOnly, null); // u1's card has no baseSol
+  assert.match(st.solDeposited.note, /not known yet for 2 of 4 keepers/); assert.match(st.solDeposited.note, /2 from the keeper's Truth Card/);
+  assert.deepEqual(st.solDeposited.inWindow, { value: 21.9, n: 2, of: 3, fromChain: 0, solOnly: null, clean: false }); // u3 is out of the 7-day window
+  assert.equal(st.solReturned.value, null); assert.ok(s.notComputable.some((x) => x.id === "solReturned"), "returned needs the chain");
+  assert.equal(st.launchArmorActivations.value, 1); assert.equal(st.launchArmorActivations.keepersActivated, 1); assert.equal(st.launchArmorActivations.n, 2);
+  assert.equal(st.feeLadderSwitchesTotal.value, 31); assert.equal(st.feeLadderSwitchesTotal.lowerBound, true);
+  assert.deepEqual(st.feeLadderSwitchesTotal.perCoin, [{ mint: PROJECT.mint, symbol: "MORPH", switches: 31 }]);
+  assert.equal(st.poolsCreated.value, 1); assert.equal(st.poolsCreated.mainCreated, 1); assert.equal(st.poolsCreated.twoPctCreated, 1);
+  assert.equal(st.poolsCreated.byScope.project.value, 1); assert.equal(st.poolsCreated.byScope.users.value, 0);
+  // computed now: gone from notComputable; the others stay
+  for (const id of ["solDeposited", "poolsCreated", "remorphsTotal", "remorphsBlockedTotal", "launchArmorActivations", "feeLadderSwitchesTotal"]) assert.ok(!s.notComputable.some((x) => x.id === id), id);
+  assert.ok(s.notComputable.some((x) => x.id === "holderCount"));
+  // still no wallet addresses in the output
+  const txt = JSON.stringify(s);
+  for (const w of [DEV, U1, U2, U3, KEEPER]) assert.ok(!txt.includes(w), "no wallet");
+  // the engine draft carries the all-time re-morph line
+  const eng = drafts(JSON.parse(txt)).find((d) => d.set === "engine");
+  assert.match(eng.text, /all time \(keepers that count it\): 50, and the cost gate held a due one back 30 times until fees paid for it/);
+  // the tripod: deposits known for 2 of the 3 keepers in it → value at today's price, labelled, plus the partial line
+  const tri = drafts(JSON.parse(txt))[0];
+  assert.match(tri.text, /Value put in: [\d.,]+ SOL \(at today's price\)/); assert.ok(!/Deposited/i.test(tri.text)); // Truth Card deposits only (they can miss what went in before the card started): never posted as "deposited"
+  assert.ok(tri.text.length <= 600);
+  assert.deepEqual(tri.stats, ["putInSol", "feesSol", "vsHoldSol"]);
+  assert.ok(eng.text.length <= 600);
+});
+
+test("a malformed poolsCreated / counters never throws or counts", () => {
+  const bad = { ...u1R, poolsCreated: [null, { pool: "nope", role: "main", hadNone: true }, { pool: addr("Z"), role: "other" }], remorph: { ...u1R.remorph, total: "x" }, launch: { activations: "lots" }, ladder: { switches: null } };
+  const s = computeProjectStats({ reports: [bad], coins, now: NOW, onchain: OK });
+  assert.equal(s.stats.poolsCreated.value, null); assert.equal(s.stats.remorphsTotal.value, null);
+  assert.equal(s.stats.launchArmorActivations.value, null); assert.equal(s.stats.feeLadderSwitchesTotal.value, null);
+  assert.equal(s.sample.malformed, 0);
+});
