@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // X post drafts from /api/project-stats: 3 stats per post, one post every ~2 days, in rotation.
-//   post 1: the honest tripod (put in, LP fees captured, vs simply holding net), every cycle
+//   post 1: the honest tripod (SOL deposited at the price it went in, or else the value put in at today's price; LP fees
+//           captured; vs simply holding net), every cycle
 //   post 2: traction · post 3: leaderboard · post 4: engine · post 5: the tripod again …
 // Plain numbers only, "Morph" (never a cashtag for it), no wallet addresses, the CA alone on the last line.
 // Drafts only: nothing is posted. If vs holding is negative it says so, with a [WHAT WE'RE FIXING] line for the owner.
@@ -63,20 +64,27 @@ function tripod(s) {
     return { set: "tripod", stats: [], text: fit([`Morph stats: no keeper with a Truth Card has reported in the last ${days} days, so there are no put-in, LP fee or vs-holding numbers to show yet.`, "", CA]) };
   }
   const behind = v.value < 0, usersBehind = u && u.value != null && u.value < 0 && u.n > 0;
+  // SOL deposited at the price it went in (read from the chain, or the keeper's card) when it covers every keeper in the
+  // tripod; otherwise the value put in at today's price, labelled as such, and the deposits known so far as an extra line
+  // "deposited" only when every tripod keeper was read from the chain (a Truth Card misses deposits from before it started),
+  // with no unpriced coin and no skipped transaction; "SOL deposited" only when all of it went in as SOL
+  const dw = st.solDeposited?.inWindow, depAll = !!dw && dw.value != null && dw.n > 0 && dw.n === n && dw.fromChain === n && dw.clean === true;
+  const allSol = depAll && dw.solOnly != null && Math.abs(dw.solOnly - dw.value) < 1e-6;
   const lines = [
     `Morph stats, the honest three: every keeper's latest signed report from the last ${days} days (${n} keeper${n === 1 ? "" : "s"}).`,
     "",
-    `Put in: ${sol(st.putInSol?.value)} (valued at today's price)`,
+    depAll ? (allSol ? `SOL deposited: ${sol(dw.value)}` : `Deposited: ${sol(dw.value)} (coin valued at the price it went in)`) : `Value put in: ${sol(st.putInSol?.value)} (at today's price)`,
     `LP fees captured: ${sol(st.feesSol?.value)}`,
     `Vs simply holding: ${signed(v.value)} SOL (${pct(v.pct)})${parts.length ? `, after ${parts.join(" and ")}` : ""}`,
   ];
   // the users' line is never dropped when users are behind (the post says so below); otherwise it goes after the link
+  if (!depAll && dw && dw.value != null && dw.n > 0 && dw.fromChain === dw.n && dw.clean === true) lines.push({ t: `Deposited, valued when it went in: ${sol(dw.value)} (${dw.n} of ${n} keepers read from the chain so far)`, drop: 3 });
   if (u && u.n > 0 && v.byScope?.project?.n > 0) { const t = `Users only (our own pool left out): ${signed(u.value)} SOL (${pct(u.pct)}), ${u.n} keeper${u.n === 1 ? "" : "s"}.`; lines.push(usersBehind ? t : { t, drop: 1 }); }
   if (behind || usersBehind) {
     lines.push("", behind ? `Net, Morph positions are behind holding right now. Saying it plainly.` : `Users' positions are behind holding right now. Saying it plainly.`, `What we're fixing: ${FIX}`);
   }
   lines.push("", { t: "Check every number: morphliquidity.fun/stats", drop: 2 }, CA);
-  return { set: "tripod", stats: ["putInSol", "feesSol", "vsHoldSol"], text: fit(lines) };
+  return { set: "tripod", stats: [depAll ? "solDeposited" : "putInSol", "feesSol", "vsHoldSol"], text: fit(lines) };
 }
 
 // the first three stats in a set that have data
@@ -91,6 +99,11 @@ function traction(s) {
     { id: "newWallets7d", ok: ok(st.newWallets7d), t: () => `New wallets this week: ${plain(st.newWallets7d.value, 0)}${st.newWallets7d.previous7d != null ? ` (week before: ${plain(st.newWallets7d.previous7d, 0)})` : ""}` },
     { id: "retention7d", ok: ok(st.retention7d), t: () => `Keepers still running 7 days after they started: ${plain(st.retention7d.value, 1)}% (${st.retention7d.retained} of ${st.retention7d.n})` },
     { id: "inRange7d", ok: ok(st.inRange7d), t: () => `Time in range, 7 days: ${plain(st.inRange7d.value, 1)}% (median keeper, ${st.inRange7d.n} keepers)` },
+    { id: "poolsCreated", ok: ok(st.poolsCreated) && st.poolsCreated.value > 0, t: () => `Pools Morph created for coins that had none: ${plain(st.poolsCreated.value, 0)}` },
+    // only once every keeper is read from the chain (no note): a partial in / back pair would mislead
+    // users only (never the project's own keepers under a users' label)
+    { id: "netDeposited", ok: ok(st.solDeposited) && ok(st.solReturned) && !st.solDeposited.note && !st.solReturned.note && st.solDeposited.byScope?.users?.value > 0 && st.solReturned.byScope?.users?.value != null,
+      t: () => `Deposited by users, all time (valued when it went in): ${sol(st.solDeposited.byScope.users.value)}; returned to them: ${sol(st.solReturned.byScope.users.value)}` },
   ]);
   return { set: "traction", stats: c.map((x) => x.id), text: fit(["Morph traction, from signed keeper reports:", "", ...c.map((x) => x.t()), "", { t: "Every number: morphliquidity.fun/stats", drop: 1 }, CA]) };
 }
@@ -110,13 +123,18 @@ function leaderboard(s) {
 
 function engine(s) {
   const st = s.stats || {}, e = st.evolution2MedianPct, wr = st.swarmWinRates, rc = st.remorphCost24h, rm = st.remorphs24h, cg = st.costGateHeldNow;
+  // lifetime counters (newer keepers only): all-time re-morphs and how often the cost gate held one back
+  const rt = st.remorphsTotal, rb = st.remorphsBlockedTotal;
+  const life = () => ok(rt) ? `; all time${rt.note ? " (keepers that count it)" : ""}: ${plain(rt.value, 0)}${ok(rb) ? `, and the cost gate held a due one back ${plain(rb.value, 0)} time${rb.value === 1 ? "" : "s"} until fees paid for it` : ""}` : "";
   const c = pick([
     { id: "evolution2MedianPct", ok: ok(e), t: () => `Evolution 2 backtest on ${plain(e.n, 0)} coins it never trained on: median ${pct(e.value)} vs holding 50/50${e.lp?.breakEvenPct != null ? `, at or above holding in ${plain(e.lp.breakEvenPct, 0)}% of weeks` : ""}` },
     { id: "swarmWinRates", ok: ok(wr), t: () => `Swarm agent win rates over ${plain(wr.n, 0)} generations: Scalper ${plain(wr.value.scalper, 0)}%, Flank ${plain(wr.value.flank, 0)}%, Backstop ${plain(wr.value.backstop, 0)}%` },
-    { id: "remorphCost24h", ok: ok(rm) && ok(rc), t: () => `Re-morphs in the last 24h: ${plain(rm.value, 0)}${rc.avgSol != null ? `, ${plain(rc.avgSol)} SOL each on average` : ""}${ok(cg) && cg.value > 0 ? `; ${plain(cg.value, 0)} keeper${cg.value === 1 ? "" : "s"} held back by the cost gate (fees hadn't paid for it yet)` : ""}` },
+    { id: "remorphCost24h", ok: ok(rm) && ok(rc), t: () => `Re-morphs in the last 24h: ${plain(rm.value, 0)}${rc.avgSol != null ? `, ${plain(rc.avgSol)} SOL each on average` : ""}${life() || (ok(cg) && cg.value > 0 ? `; ${plain(cg.value, 0)} keeper${cg.value === 1 ? "" : "s"} held back by the cost gate (fees hadn't paid for it yet)` : "")}` },
     { id: "fittestSpreadSol", ok: ok(st.fittestSpreadSol), t: () => `Gap between the best and worst agent per generation: ${sol(st.fittestSpreadSol.value)} (median)` },
     { id: "vs5050Sol", ok: ok(st.vs5050Sol), t: () => `Live pools vs holding 50/50: ${signed(st.vs5050Sol.value)} SOL (${pct(st.vs5050Sol.pct)}), ${plain(st.vs5050Sol.n, 0)} keepers` },
     { id: "rangeRescues", ok: ok(st.rangeRescues) && st.rangeRescues.value > 0, t: () => `Range Rescues (re-morphs just to get back on price): ${plain(st.rangeRescues.value, 0)}` },
+    { id: "launchArmorActivations", ok: ok(st.launchArmorActivations) && st.launchArmorActivations.value > 0, t: () => `Launch Armor switched on for a launch: ${plain(st.launchArmorActivations.value, 0)} time${st.launchArmorActivations.value === 1 ? "" : "s"}${st.launchArmorActivations.note ? " (keepers that count it)" : ""}` },
+    { id: "feeLadderSwitchesTotal", ok: ok(st.feeLadderSwitchesTotal) && st.feeLadderSwitchesTotal.value > 0, t: () => `Fee Ladder moves between the 1% and 2% pool: ${st.feeLadderSwitchesTotal.lowerBound ? "at least " : ""}${plain(st.feeLadderSwitchesTotal.value, 0)}` },
   ]);
   return { set: "engine", stats: c.map((x) => x.id), text: fit(["Morph engine check:", "", ...c.map((x) => x.t()), "", { t: "Backtest and live pools: morphliquidity.fun/metrics", drop: 1 }, CA]) };
 }
