@@ -2,10 +2,12 @@
 // size (n), the project's own keepers split from users', and a notComputable list saying what isn't tracked yet and why.
 // Built from the stored signed keeper reports and the other stores (netlify/lib/projectstats.mjs does the math).
 // Cached ~10 minutes at the CDN. Writes nothing but its own on-chain check cache (the "verified-positions" store).
+// Deposits / withdrawals at the time come from the "deposits" store, which the scheduled backfill-deposits function fills.
 import { getStore } from "@netlify/blobs";
 import { handleCached, loadPool } from "../lib/dlmm.mjs";
 import { computeProjectStats, verificationCandidates, PROJECT } from "../lib/projectstats.mjs";
 import { verifyKeepers, VERIFY_STORE, VERIFY_KEY } from "../lib/verifypositions.mjs";
+import { DEPOSITS_STORE, SUMMARY_KEY } from "../lib/backfill.mjs";
 import lp from "../../results/evolution2/lp.json" with { type: "json" };
 import coin from "../../results/evolution2/coin.json" with { type: "json" };
 
@@ -62,8 +64,16 @@ export default handleCached(600, async () => {
       now, opts: { startedAt: now },
     }));
   } catch { /* counted as not checked */ }
+  // deposits and withdrawals read from the chain by the scheduled backfill-deposits function (one blob; none yet = the
+  // stats fall back to the Truth Cards, and say so). Bounded: a slow read just means no backfill data this run.
+  let timer;
+  const dep = await Promise.race([getStore({ name: DEPOSITS_STORE }).get(SUMMARY_KEY, { type: "json" }).catch(() => null), new Promise((r) => { timer = setTimeout(() => r(null), 1_500); })]);
+  clearTimeout(timer);
   const out = computeProjectStats({ ...base, dailyKeys, referrals: referrals.filter(Boolean),
-    guardianEvents: guardianEvents.filter(Array.isArray), backtests: { lp, coin }, symbols, onchain: verdicts });
+    guardianEvents: guardianEvents.filter(Array.isArray), backtests: { lp, coin }, symbols, onchain: verdicts,
+    deposits: dep && typeof dep.entries === "object" ? dep.entries : null });
+  out.sample.depositBackfill = dep && typeof dep.entries === "object"
+    ? { at: dep.at || null, keepers: Object.keys(dep.entries).length, complete: Object.values(dep.entries).filter((e) => e?.complete).length } : null;
   out.sample.onchain = summary;
   out.sample.stored = reportKeys.length;
   const neverVouched = reportKeys.filter((k) => !vouched.has(k)).length;
