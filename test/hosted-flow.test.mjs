@@ -14,6 +14,7 @@ import {
   keeperButtonAction, hostedPlan, hostedDeposit, hostedAvailable, startOptions, signHosted, waitForKeeper, checkDepositTx, sendDeposit,
   statusView, keeperFor, profitInputs, profitSummary, profitCheck, PROFIT_ASSUMPTIONS, HOSTED_MIN_SOL, HOSTED_TOKENS_SOL, STATUS_TEXT, isRejection,
 } from "../site/hosted-flow.mjs";
+import { parseAmount, depositReview, setupStep, toUnits, depositAmounts, checkDepositAmounts, DEPOSIT_SANITY_SOL, SETUP_POLL_MS, SETUP_TIMEOUT_MS, SETUP_WAIT_TEXT } from "../site/hosted-flow.mjs";
 import { appLink, linkedPoolFor } from "../site/app-link.mjs";
 import { hostedMessage, cleanHostedOptions } from "../netlify/lib/hosted.mjs";
 import { estimateProfit } from "../netlify/lib/profit.mjs";
@@ -301,4 +302,165 @@ test("links: /app?ca=<mint>&pool=<pool> fills the coin and picks that pool; ?poo
   assert.equal(linkedPoolFor(L, SOL), null, "once the user pastes another coin, the link's pool is dropped");
   const app = src("site/app.ts");
   assert.match(app, /const q = LINK\.ca \? null : new URLSearchParams\(location\.search\)\.get\("pool"\) \|\| new URLSearchParams\(location\.search\)\.get\("token"\);/);
+});
+
+// ---------------- /run: amounts start empty, a confirm line before every deposit, and waiting for a new keeper ----------------
+// A live session: the card's SOL box was prefilled with the "1" signed at Start, the user clicked it and typed 1, and Send SOL
+// asked the wallet for 11 SOL. The boxes now start empty and every deposit shows "Send exactly … to keeper …?" first.
+const G6 = "G6km" + "x".repeat(36) + "3JmL";
+
+test("/run amounts: only plain decimals are read; SOL stops at 9 decimal places", () => {
+  assert.deepEqual(parseAmount("1"), { value: 1, error: null });
+  assert.deepEqual(parseAmount(" 0.6 "), { value: 0.6, error: null });
+  assert.deepEqual(parseAmount(".5"), { value: 0.5, error: null });
+  assert.deepEqual(parseAmount("1."), { value: 1, error: null });
+  assert.deepEqual(parseAmount(""), { value: 0, error: null }, "an empty box is 0, not an error");
+  assert.deepEqual(parseAmount(undefined), { value: 0, error: null });
+  for (const bad of ["-1", "1e3", "1,5", "abc", "1 1", "+2", "0x10", "Infinity", "1..2"]) assert.match(parseAmount(bad).error, /plain number, like 1 or 0\.6/, bad);
+  assert.equal(parseAmount("0.000000001", { maxDecimals: 9 }).value, 0.000000001, "a lamport");
+  assert.match(parseAmount("0.0000000001", { maxDecimals: 9 }).error, /9 decimal places/);
+  assert.equal(parseAmount("0.000000000123", { what: "token" }).error, null, "coins: any decimals");
+  assert.match(parseAmount("abc", { what: "token" }).error, /token amount/);
+});
+
+test("/run confirm: the exact amount and the keeper wallet, in plain numbers", () => {
+  const r = depositReview({ sol: 1, keeper: G6, mix: "sol", status: "running", balance: { sol: 5 } });
+  assert.deepEqual(r, { ok: true, error: null, text: "Send exactly 1 SOL to keeper G6km…3JmL?", warns: [] });
+  assert.equal(depositReview({ sol: 1, coin: 5000, keeper: G6, mix: "both", status: "running", balance: { sol: 5, token: 9000 } }).text, "Send exactly 1 SOL and 5000 tokens to keeper G6km…3JmL?");
+  assert.equal(depositReview({ sol: 0.5, coin: 0.00000012, keeper: G6, mix: "token", status: "running", balance: { sol: 5, token: 1 } }).text, "Send exactly 0.5 SOL and 0.00000012 tokens to keeper G6km…3JmL?", "never 1.2e-7");
+  assert.equal(depositReview({ sol: 0.0000005, keeper: G6, balance: { sol: 1 } }).text, "Send exactly 0.0000005 SOL to keeper G6km…3JmL?");
+  assert.match(depositReview({ sol: 0, keeper: G6, mix: "sol", balance: { sol: 1 } }).error, /how much SOL/);
+  assert.match(depositReview({ sol: 0, coin: 0, keeper: G6, mix: "both" }).error, /how much to send/);
+  assert.match(depositReview({ sol: 1, keeper: null }).error, /no wallet yet/);
+});
+
+test("/run confirm: refuses more than the wallet holds (with the fee), in plain words", () => {
+  const r = depositReview({ sol: 11, keeper: G6, mix: "sol", status: "ready", balance: { sol: 1.53219 } });
+  assert.equal(r.ok, false); assert.equal(r.text, null);
+  assert.equal(r.error, "Your wallet has 1.5321 SOL. That's not enough to send 11 SOL plus the network fee. Lower the amount.", "shown rounded down, never higher than it is");
+  assert.equal(depositReview({ sol: 1, keeper: G6, balance: { sol: 1.001 } }).ok, true, "the amount plus the 0.001 SOL fee fits exactly");
+  assert.equal(depositReview({ sol: 1, keeper: G6, balance: { sol: 1.0009 } }).ok, false);
+  assert.equal(depositReview({ sol: 1, coin: 5, keeper: G6, mix: "both", balance: { sol: 1.001, token: 5 } }).ok, false, "coins also need the keeper's coin account");
+  assert.match(depositReview({ sol: 0, coin: 5, keeper: G6, mix: "token", balance: { sol: 0.0001, token: 5 } }).error, /not enough for the network fee/);
+  assert.equal(depositReview({ sol: 1, coin: 50, keeper: G6, mix: "both", balance: { sol: 5, token: 49.5 } }).error, "Your wallet has 49.5 tokens, fewer than the 50 typed. Lower the amount.");
+  assert.equal(depositReview({ sol: 1, coin: 50, keeper: G6, mix: "both", balance: { sol: 5 } }).ok, true, "no coin balance read: the wallet checks it");
+  for (const r2 of [depositReview({ sol: 11, keeper: G6, balance: { sol: 1 } }), depositReview({ sol: 1, coin: 9, keeper: G6, balance: { sol: 5, token: 1 } })])
+    assert.ok(!/e[-+]\d/.test(r2.error), "plain numbers");
+});
+
+test("/run confirm: friendly warnings (a big amount, too little to start, an unread balance) never block", () => {
+  const big = depositReview({ sol: 12, keeper: G6, mix: "sol", status: "running", balance: { sol: 100 } });
+  assert.equal(big.ok, true); assert.deepEqual(big.warns, [`That's more than ${DEPOSIT_SANITY_SOL} SOL. Make sure the amount is right.`]);
+  assert.equal(depositReview({ sol: 10, keeper: G6, balance: { sol: 100 } }).warns.length, 0, "10 SOL itself is fine");
+  assert.match(depositReview({ sol: 0.3, keeper: G6, mix: "sol", status: "ready", balance: { sol: 5 } }).warns[0], /Under 0\.6 SOL may be too little to start/);
+  assert.equal(depositReview({ sol: 0.3, keeper: G6, mix: "sol", status: "running", balance: { sol: 5 } }).warns.length, 0, "a top-up to a running keeper can be small");
+  assert.equal(depositReview({ sol: 0.5, coin: 1, keeper: G6, mix: "token", status: "ready", balance: { sol: 5, token: 5 } }).warns.length, 0);
+  const unread = depositReview({ sol: 1, keeper: G6, balance: null });
+  assert.equal(unread.ok, true); assert.match(unread.warns[0], /Couldn't check your wallet balance/);
+  assert.match(depositReview({ sol: 1, keeper: G6, balance: { sol: "oops" } }).warns[0], /Couldn't check/);
+});
+
+test("/run after Start: keeps reading every 5 s, shows the card once it's ready, stops after 3 minutes", () => {
+  assert.equal(SETUP_POLL_MS, 5000); assert.equal(SETUP_TIMEOUT_MS, 180_000);
+  assert.equal(SETUP_WAIT_TEXT, "Setting up your keeper wallet… (about a minute)");
+  const t0 = 1_000_000, step = (list, dt = 0) => setupStep({ list, pool: POOL, startedAt: t0, now: t0 + dt });
+  assert.deepEqual(step([]), { done: false, state: "waiting", rec: null, text: SETUP_WAIT_TEXT }, "the list can lag the request: still waiting");
+  assert.equal(step(null).state, "waiting", "a missed read: still waiting");
+  assert.equal(step([{ pool: "other", status: "running", keeper: KEEPER }]).state, "waiting", "another pool's keeper doesn't count");
+  const creating = step([{ pool: POOL, status: "creating", keeper: null }], 40_000);
+  assert.equal(creating.done, false); assert.equal(creating.state, "creating"); assert.equal(creating.rec.status, "creating");
+  const ready = step([{ pool: POOL, status: "ready", keeper: KEEPER }], 60_000);
+  assert.equal(ready.done, true); assert.equal(ready.state, "ready"); assert.match(ready.text, /ready\. Send SOL/);
+  assert.deepEqual(step([{ pool: POOL, status: "running", keeper: KEEPER }]).text, "Your keeper is running.");
+  const failed = step([{ pool: POOL, status: "failed", keeper: null, note: "Turnkey said no." }]);
+  assert.equal(failed.done, true); assert.equal(failed.state, "failed"); assert.equal(failed.text, "Turnkey said no.");
+  assert.match(step([{ pool: POOL, status: "failed", keeper: null }]).text, /Sign again/);
+  assert.equal(step([{ pool: POOL, status: "withdrawn", keeper: KEEPER }]).done, true, "Start never replaces a keeper wallet that exists");
+  assert.equal(step([], SETUP_TIMEOUT_MS - 1).done, false);
+  const late = step([{ pool: POOL, status: "creating" }], SETUP_TIMEOUT_MS);
+  assert.equal(late.done, true); assert.equal(late.state, "timeout"); assert.match(late.text, /taking longer than usual\. Nothing was sent/);
+  assert.equal(step([{ pool: POOL, status: "running", keeper: KEEPER }], SETUP_TIMEOUT_MS + 1).state, "ready", "ready wins over the clock");
+});
+
+test("/run page: amount boxes start empty and unremembered; deposits go through the confirm; Start waits for the card", () => {
+  const run = src("site/run.ts"), html = src("site/run.html");
+  const row = run.slice(run.indexOf("function sendRow("), run.indexOf("function settingsLine("));
+  assert.ok(!/settings\.deposit|s\.deposit|d\.sol|plain\(/.test(row), "the card's boxes are never prefilled from the amounts signed at Start");
+  assert.equal((row.match(/<input /g) || []).length, 2);
+  assert.equal((row.match(/autocomplete="off" value=""/g) || []).length, 2, "both boxes: empty, no browser autofill");
+  assert.match(run, /id="h-sol" type="number" min="0" step="0\.01" placeholder="0\.6" autocomplete="off"/);
+  assert.match(run, /id="h-coin" type="number" min="0" step="any" placeholder="0" autocomplete="off"/);
+  assert.match(run, /addEventListener\("pageshow"/, "back/forward empties the boxes too");
+  // a deposit: strict parse → balance → depositReview → Confirm → sendDeposit with the amounts as confirmed
+  const dep = run.slice(run.indexOf("async function deposit("), run.indexOf("function cancelDeposit("));
+  assert.ok(!dep.includes("sendDeposit("), "pressing Send only opens the confirm");
+  assert.match(dep, /parseAmount\(solEl\?\.value, \{ maxDecimals: 9, what: "SOL" \}\)/);
+  assert.match(dep, /\/api\/balance\?owner=/);
+  assert.match(dep, /depositReview\(/);
+  const conf = run.slice(run.indexOf("async function confirmDeposit("), run.indexOf("async function act("));
+  assert.match(conf, /const c = confirmFor\.get\(pool\); if \(!c \|\| !wallet \|\| sending\.has\(pool\)\) return;\n  confirmFor\.delete\(pool\); sending\.add\(pool\);/, "Confirm runs once: a second click finds nothing to send");
+  assert.match(conf, /expect: \{ keeper: c\.keeper, exact: true \}/, "the keeper and amounts shown are the ones the transaction must have");
+  assert.match(dep, /validity\?\.badInput/, "a box the browser can't read (\"1,5\") is an error, not an empty amount");
+  assert.match(dep, /if \(cardEl\(pool\) !== card0 \|\| sending\.has\(pool\)\) return;/, "a card rebuilt during the balance read gets no stale confirm");
+  assert.match(conf, /sendDeposit\(\{ provider: wallet\.provider, owner: wallet\.address, pool, sol: c\.sol, coin: c\.coin,/);
+  assert.match(run, /data-confirm="\$\{p\}">Confirm<\/button><button class="btn" type="button" data-cancel="\$\{p\}">Cancel<\/button>/);
+  assert.match(html, /\.confirm\{[^}]*overflow-wrap:anywhere/);
+  // Start: the status line in place, then the list every SETUP_POLL_MS until setupStep says done
+  assert.match(run, /const j = await sign\("enroll", pool\); watchSetup\(pool, j\?\.keeper\);/);
+  assert.match(run, /sign\("enroll", pool\)\.then\(\(j: any\) => watchSetup\(pool, j\?\.keeper\)\)/, "Sign again waits the same way");
+  assert.match(run, /const waiting = setupTick\(list\);/);
+  assert.match(run, /if \(busy\) timer = window\.setTimeout\(refresh, SETUP_POLL_MS\);/);
+  assert.match(run, /scrollIntoView\(/);
+});
+
+test("/run deposit request: plain decimals for the SOL amount too", async () => {
+  const urls = [];
+  await assert.rejects(sendDeposit({ provider: {}, owner: OWNER, pool: POOL, sol: 0.0000005, Transaction,
+    fetchFn: async (url) => { urls.push(url); return res(400, { error: "stop here" }); }, canWalletSend: () => false, walletSendOne: async () => {} }), /stop here/);
+  assert.equal(urls[0], `/api/hosted?deposit=1&owner=${OWNER}&pool=${POOL}&sol=0.0000005&coin=0`);
+});
+
+// ---------------- /run review fixes: what's confirmed is exactly what the transaction moves ----------------
+test("/run amounts: the confirm always reads back exactly what was typed", () => {
+  assert.deepEqual(parseAmount("007"), { value: 7, error: null });
+  assert.deepEqual(parseAmount("1.50"), { value: 1.5, error: null });
+  assert.deepEqual(parseAmount("1.0000000000", { maxDecimals: 9 }), { value: 1, error: null }, "trailing zeros aren't decimals");
+  for (const big of ["1000000000000000000000", "12345678901234567890", "0.1234567890123456789"]) assert.match(parseAmount(big, { what: "token" }).error, /too many digits/, big);
+  assert.match(parseAmount("12345678.123456789", { maxDecimals: 9 }).error, /too many digits/);
+  assert.equal(parseAmount("123456789.123456", { what: "token" }).error, null, "a pump coin's whole supply at 6 decimals still reads exactly");
+  for (const ok of ["1", "0.6", "11", "0.000000001", "8.123456789"]) { const v = parseAmount(ok, { maxDecimals: 9 }).value; assert.equal(depositReview({ sol: v, keeper: G6, balance: { sol: 1e6 } }).text, `Send exactly ${ok} SOL to keeper G6km…3JmL?`); }
+});
+
+test("/run deposit check: lamports and coin units must equal the confirmed amounts, to the base unit", () => {
+  assert.equal(toUnits("1", 9), 1_000_000_000n); assert.equal(toUnits("0.000000001", 9), 1n); assert.equal(toUnits("1.5", 6), 1_500_000n);
+  assert.equal(toUnits("0.0000001", 6), null); assert.equal(toUnits("1e3", 9), null); assert.equal(toUnits("2.50", 1), 25n);
+  const sol = (lamports) => SystemProgram.transfer({ fromPubkey: o, toPubkey: k, lamports });
+  const coin = (units, dec = 6) => [createAssociatedTokenAccountIdempotentInstruction(o, ataFor(k), k, mint, TOKEN), createTransferCheckedInstruction(ataFor(o), mint, ataFor(k), o, units, dec, [], TOKEN)];
+  assert.deepEqual(depositAmounts(tx([sol(600_000_000n), ...coin(1000n)])), { lamports: 600_000_000n, units: 1000n, decimals: 6, other: false });
+  assert.equal(checkDepositAmounts(tx([sol(1_000_000_000n)]), { sol: 1 }), true);
+  assert.equal(checkDepositAmounts(tx([sol(1n)]), { sol: 0.000000001 }), true);
+  assert.equal(checkDepositAmounts(tx([sol(600_000_000n), ...coin(5_000_000_000n)]), { sol: 0.6, coin: 5000 }), true);
+  assert.equal(checkDepositAmounts(tx(coin(1n)), { coin: 0.000001 }), true);
+  const no = /doesn't match the amount you confirmed\. Nothing was sent/;
+  assert.throws(() => checkDepositAmounts(tx([sol(11_000_000_000n)]), { sol: 1 }), no, "the live 11-for-1");
+  assert.throws(() => checkDepositAmounts(tx([sol(999_999_999n)]), { sol: 1 }), no);
+  assert.throws(() => checkDepositAmounts(tx([sol(1_000_000_000n), sol(1_000_000_000n)]), { sol: 1 }), no, "two transfers");
+  assert.throws(() => checkDepositAmounts(tx([sol(1_000_000_000n), ...coin(1n)]), { sol: 1 }), no, "coins nobody confirmed");
+  assert.throws(() => checkDepositAmounts(tx([sol(1_000_000_000n)]), { sol: 1, coin: 5 }), no, "coins missing");
+  assert.throws(() => checkDepositAmounts(tx(coin(1n)), { coin: 0.0000004 }), /goes down to 6 decimal places/, "never rounded to 0 or up");
+  assert.throws(() => checkDepositAmounts(tx([sol(1_000_000_000n), SystemProgram.assign({ accountPubkey: o, programId: k })]), { sol: 1 }), no, "other System instructions");
+});
+
+test("/run deposit: a keeper wallet other than the one confirmed, or other amounts, never reach the wallet", async () => {
+  const b64 = (t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
+  const other = Keypair.generate().publicKey;
+  const built = { tx: b64(tx([SystemProgram.transfer({ fromPubkey: o, toPubkey: k, lamports: 11_000_000_000n })])), keeper: KEEPER };
+  const run = async (body, expect, sol = 1) => { let touched = 0; const p = sendDeposit({ provider: { signTransaction: async () => { touched++; } }, owner: OWNER, pool: POOL, sol, Transaction,
+    fetchFn: async () => res(200, body), canWalletSend: () => true, walletSendOne: async () => { touched++; return "sig"; }, expect }); return { p, touched: () => touched }; };
+  let r = await run(built, { keeper: KEEPER, exact: true }); await assert.rejects(r.p, /doesn't match the amount you confirmed/); assert.equal(r.touched(), 0);
+  r = await run({ ...built, keeper: other.toBase58() }, { keeper: KEEPER, exact: true }, 11); await assert.rejects(r.p, /isn't the one you confirmed/); assert.equal(r.touched(), 0);
+  r = await run({ tx: b64(tx([SystemProgram.transfer({ fromPubkey: o, toPubkey: other, lamports: 11_000_000_000n })])), keeper: other.toBase58() }, { keeper: KEEPER, exact: true }, 11);
+  await assert.rejects(r.p, /isn't the one you confirmed/); assert.equal(r.touched(), 0);
+  r = await run(built, { keeper: KEEPER, exact: true }, 11); assert.equal(await r.p, "sig"); assert.equal(r.touched(), 1, "matching: the wallet gets it once");
+  r = await run(built, null, 1); assert.equal(await r.p, "sig", "/app unchanged without expect");
 });
