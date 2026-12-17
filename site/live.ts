@@ -30,7 +30,9 @@ async function setup() {
   $("title").textContent = `${sym} · Morph liquidity`;
   document.title = `${sym} live · Morph liquidity`;
   const coin: any = await coinP;
-  dev = owner || (isB58(coin?.creator || "") ? coin.creator : "") || (isB58(find?.owner || "") ? find.owner : "");
+  // a hosted keeper runs from its own keeper wallet: with the owner's wallet in the link, show that keeper wallet's positions
+  const hostedKeeper = !isB58(poolAddr) && find?.source === "hosted" && isB58(find?.keeper || "") ? find.keeper : "";
+  dev = hostedKeeper || owner || (isB58(coin?.creator || "") ? coin.creator : "") || (isB58(find?.owner || "") ? find.owner : "");
   // Which pool: &pool= always. The dev's view (no owner): Morph's standard 1% coin/SOL pool as before, else one on Morph's
   // coins list, else the coin's deepest Meteora coin/SOL pool. With an owner: the pool the owner's keeper runs, else the
   // deepest Meteora coin/SOL pool, else the standard pool.
