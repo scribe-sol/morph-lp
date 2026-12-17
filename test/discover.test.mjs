@@ -320,6 +320,8 @@ test("full board: trending coins with a pool, the right checks, GOOD first, the 
   assert.equal(by.GOOD.allPassed, true, JSON.stringify(by.GOOD.checks.filter((k) => k.status !== "pass")));
   assert.equal(by.GOOD.total, 14);
   assert.equal(by.GOOD.score, 100);              // the best coin this round
+  assert.equal(Math.max(...coins.filter((c) => c.failed === 0).map((c) => c.score)), 100); // 100 = best coin with no failed check
+  assert.ok(coins.every((c) => c.score <= 100));
   assert.equal(by.GOOD.realBuying1hUsd, 100_000);
   assert.equal(by.GOOD.netBuyers1h, 200);
   assert.equal(by.GOOD.organicScore, 80);
@@ -569,4 +571,23 @@ test("page logic: best picks are the top 3 that pass every check, never padded; 
     assert.equal(m.sol(0.01234), "0.0123");
     assert.equal(m.usd(2_500_000), "$2.50M");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("score: a coin hidden for a failed check never sets the 100 mark", async () => {
+  const { rank } = await import("../netlify/lib/discover.mjs");
+  const mk = (mint, trendScore) => ({ mint, symbol: mint, pool: "P" + mint, fees24hUsd: 100, volume24hUsd: 1000, tvlUsd: 10000, binStep: 100, baseFeePct: 1,
+    jup: { trendScore, organic1h: 5000, netBuyers1h: 10, organicScore: 80, holders: 1000, liquidity: 50000, mcap: 500000, createdMs: Date.now() - 5 * 86400e3 } });
+  const raw = { mode: "trending", solUsd: 100, candidates: [mk("BAD", 50), mk("OK", 10)], dex: new Map(),
+    chain: new Map([["BAD", { mint: { mintAuthority: true, freezeAuthority: false, risky: [] } }], ["OK", { mint: { mintAuthority: false, freezeAuthority: false, risky: [] } }]]) };
+  const coins = rank(raw);
+  const ok = coins.find((c) => c.symbol === "OK"), bad = coins.find((c) => c.symbol === "BAD");
+  assert.ok(bad.failed > 0 && ok.failed === 0);
+  assert.equal(ok.score, 100);
+  assert.equal(bad.score, 100); // a hidden coin with a higher raw score is capped at 100
+  // capped coins keep their real order (raw trend score), so the board cut keeps the stronger one
+  const ch = (bad) => ({ mint: { mintAuthority: bad, freezeAuthority: false, risky: [] } });
+  const raw2 = { ...raw, candidates: [mk("OK", 10), mk("B20", 20), mk("B30", 30), mk("B50", 50)],
+    chain: new Map([["OK", ch(false)], ["B20", ch(true)], ["B30", ch(true)], ["B50", ch(true)]]) };
+  assert.deepEqual(rank(raw2).map((c) => c.symbol), ["OK", "B50", "B30", "B20"]);
+  assert.deepEqual(rank(raw2, undefined, { board: 2 }).map((c) => c.symbol), ["OK", "B50"]);
 });
