@@ -367,3 +367,19 @@ test("defaults: at most one look per pool per 10 minutes", () => {
 });
 
 function r2(x) { return Math.round(x * 100) / 100; }
+
+test("the share rule applies to the project's own keepers outside the MORPH pools (a 1 SOL showcase in a busy pool doesn't add its volume)", () => {
+  const SHOW = addr("S");
+  const showR = report(SHOW, DEV, { truth: { valueSol: 1, holdSol: 1 } });
+  const volumes = {
+    [MAIN]: { ok: true, vol24Usd: 100, fees24Usd: 1, tvlUsd: 50, solUsd: 50, at: NOW, candles: [] },
+    [SHOW]: { ok: true, vol24Usd: 900000, fees24Usd: 9000, tvlUsd: 2e6, solUsd: 50, at: NOW, candles: [] },
+  };
+  const s = computeProjectStats({ reports: [devR, showR], coins: [...coins, { pool: SHOW, owner: DEV, mint: M2 }], hosted: [], dailyKeys: [`day:${day(3)}:${MAIN}:${DEV}`, `day:${day(3)}:${SHOW}:${DEV}`], now: NOW, onchain: OK, poolVolume: volumes });
+  const v = s.stats.volume24hUsd;
+  assert.equal(v.leftOut.morphShareBelowMin, 1);
+  assert.ok(v.value < 900000, "the showcase pool's volume must not be counted");
+  // the same keeper holding 10% of a small pool counts
+  const s2 = computeProjectStats({ reports: [devR, report(SHOW, DEV, { truth: { valueSol: 1, holdSol: 1 } })], coins: [...coins, { pool: SHOW, owner: DEV, mint: M2 }], hosted: [], dailyKeys: [`day:${day(3)}:${MAIN}:${DEV}`, `day:${day(3)}:${SHOW}:${DEV}`], now: NOW, onchain: OK, poolVolume: { ...volumes, [SHOW]: { ...volumes[SHOW], vol24Usd: 300, tvlUsd: 500 } } });
+  assert.ok(s2.stats.volume24hUsd.value >= 300);
+});
