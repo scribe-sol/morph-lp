@@ -99,6 +99,11 @@
   status = 200
 
 [[redirects]]
+  from = "/arena"
+  to = "/arena.html"
+  status = 200
+
+[[redirects]]
   from = "/docs"
   to = "/docs.html"
   status = 200
