@@ -17,6 +17,12 @@
 //   - whether a pump.fun / PumpSwap / LaunchLab creator-fee claim ran in it
 // Records are stored per key in the "deposits" store (with the scan cursor), so the ledger can be recomputed from them
 // at any time; one "summary:v1" blob holds every key's ledger for /api/project-stats (one read).
+// Each summary entry also carries what came out of the positions, read from the same events: feesClaimedSol (LP fees
+// claimed, valued at each claim's price; SOL part exact; per UTC day in feesClaimedDays), removedSol (liquidity
+// removed, at each removal's price) and outflowSol (what left for outside wallets: the "returned" side below; for a
+// self-run keeper its coin at the price it came out at when that is more than the latest price, as outSol counts it). The
+// Arena and the stats check a self-run keeper's self-reported feesSol / outSol against them (netlify/lib/projectstats.mjs
+// flowReview).
 //
 // The ledger (what counts as a user deposit), honestly:
 //   HOSTED keeper (the keeper wallet is a dedicated Turnkey wallet; the owner is the user's wallet):
@@ -62,6 +68,7 @@ const SOL_MINT = "So11111111111111111111111111111111111111112";
 const PUMP = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P", PUMP_AMM = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", LAUNCHLAB = "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj";
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const MIN = 60_000, DAY = 1440 * MIN;
+const FEE_DAYS = 400; // claimed fees per UTC day: at most this many days kept per keeper in the summary
 // deadlineMs + one requestTimeoutMs + the saves stay well inside a scheduled function's 30 seconds. refreshMs: a finished
 // key is looked at for new transactions at most this often (one getSignaturesForAddress when nothing happened).
 export const BACKFILL_DEFAULTS = { deadlineMs: 18_000, maxTx: 800, sigPage: 200, batch: 25, requestTimeoutMs: 6_000, floorMarginMs: 2 * DAY, minSol: 0.001, lockMs: 2 * MIN, maxMisses: 3, refreshMs: 30 * MIN };
@@ -211,7 +218,8 @@ export function binPriceSol(meta, bin) {
  *   pools  the pool addresses this keeper's pair covers (report pool + 2% pool)
  *   meta   { [pool]: { x, y, decX, decY, binStep } }
  *   hosted true: transfers owner ↔ keeper wallet; false: the buffer rule (see the header)
- * Returns { method, deposited, returned, otherInflow, net, buffer, counts, priceMissing, firstAt, lastAt } or { error }.
+ * Returns { method, deposited, returned, otherInflow, net, buffer, counts, priceMissing, firstAt, lastAt, feesClaimed,
+ * feesClaimedDays, feesClaimedUndatedSol, removed, flowPriceMissing, outflowSol } or { error }.
  */
 export function ledger(records, { pools = [], meta = {}, hosted = false, minSol = BACKFILL_DEFAULTS.minSol } = {}) {
   const P = new Set(pools.filter((p) => meta[p]));
@@ -236,6 +244,25 @@ export function ledger(records, { pools = [], meta = {}, hosted = false, minSol 
     return best;
   };
   const dep = { sol: 0, coin: 0, valueSol: 0 }, ret = { sol: 0, coin: 0, valueSol: 0 }, other = { sol: 0, coin: 0, valueSol: 0 };
+  // what came out of the positions, gross (both methods): LP fees claimed (ClaimFee / ClaimFee2, and a rebalance's fee
+  // part) and liquidity removed, each valued at its own transaction's price (the event's bin; a ClaimFee without a bin:
+  // the nearest event of this keeper). The SOL part is exact. Claims are also kept per UTC day (block time), so the
+  // Arena can count only the claims since a Truth Card started; a claim without a block time counts for every day.
+  const fees = { sol: 0, coin: 0, valueSol: 0 }, rem = { sol: 0, coin: 0, valueSol: 0 }, feeDays = {};
+  let feesUndated = 0, flowPriceMissing = 0, outAtTime = 0;
+  for (const r of recs) for (const e of evOf(r)) {
+    if (e[0] !== "c" && e[0] !== "r") continue;
+    const g = legs(e), p = g.price > 0 ? g.price : g.coin > 0 ? priceNear(r.s) : null;
+    if (g.coin > 0 && !(p > 0)) flowPriceMissing++;
+    const v = g.sol + (p > 0 ? g.coin * p : 0);
+    const into = e[0] === "c" ? fees : rem;
+    into.sol += g.sol; into.coin += g.coin; into.valueSol += v;
+    if (e[0] === "c" && v > 0) { if (r.t > 0) { const d = new Date(r.t * 1000).toISOString().slice(0, 10); feeDays[d] = (feeDays[d] || 0) + v; } else feesUndated += v; }
+  }
+  // bounded: the newest FEE_DAYS days are kept; older ones are folded into "undated" (counted for every card: the lenient side)
+  const dayKeys = Object.keys(feeDays).sort();
+  for (const d of dayKeys.slice(0, Math.max(0, dayKeys.length - FEE_DAYS))) { feesUndated += feeDays[d]; delete feeDays[d]; }
+  for (const d of Object.keys(feeDays)) feeDays[d] = r9(feeDays[d]);
   const counts = { txs: recs.length, adds: 0, removes: 0, claims: 0, deposits: 0, withdrawals: 0, creatorFeeTxs: 0, internalAdds: 0 };
   let priceMissing = 0, firstAt = null, lastAt = null, lastPrice = null;
   const val = (sol, coin, price) => { if (coin > 0 && !(price > 0)) { priceMissing++; return sol; } return sol + coin * (price || 0); };
@@ -259,6 +286,11 @@ export function ledger(records, { pools = [], meta = {}, hosted = false, minSol 
     // wallet claimed: they may pay for an add (that's not the user's deposit), but they never came out of a position,
     // so whatever is left of them isn't "returned" either.
     const buf = { sol: 0, coin: 0 };
+    // bufCoinV: the buffer's coin valued at the price of the transaction each part came out in (taking coin out of the
+    // buffer takes its share of this). The outflow is checked against the keeper's outSol, which it values when the money
+    // comes out: a coin that fell since must not make an honest keeper's outSol look made up.
+    let bufCoinV = 0;
+    const takeCoin = (k) => { if (buf.coin > 0) bufCoinV *= Math.max(0, buf.coin - k) / buf.coin; buf.coin -= k; };
     let cfBuf = 0;
     for (const r of recs) {
       const ev = evOf(r).map((e) => ({ t: e[0], ...legs(e) }));
@@ -271,14 +303,18 @@ export function ledger(records, { pools = [], meta = {}, hosted = false, minSol 
       }
       for (const e of ev) {
         if (e.price > 0) lastPrice = e.price;
-        if (e.t !== "a") { counts[e.t === "r" ? "removes" : "claims"]++; buf.sol += e.sol; buf.coin += e.coin; continue; }
+        if (e.t !== "a") {
+          counts[e.t === "r" ? "removes" : "claims"]++; buf.sol += e.sol; buf.coin += e.coin;
+          const p = e.price > 0 ? e.price : e.coin > 0 ? priceNear(r.s) : null; if (p > 0) bufCoinV += e.coin * p;
+          continue;
+        }
         counts.adds++;
         let s = e.sol, c = e.coin;
         const us = Math.min(buf.sol, s); buf.sol -= us; s -= us;
-        const uc = Math.min(buf.coin, c); buf.coin -= uc; c -= uc;
+        const uc = Math.min(buf.coin, c); takeCoin(uc); c -= uc;
         if (e.price > 0) {
           // the re-morph's rebalancing swap: one side's leftover pays for the other side's shortfall, at this add's price
-          if (s > 0 && buf.coin > 0) { const k = Math.min(buf.coin, s / e.price); buf.coin -= k; s -= k * e.price; }
+          if (s > 0 && buf.coin > 0) { const k = Math.min(buf.coin, s / e.price); takeCoin(k); s -= k * e.price; }
           if (c > 0 && buf.sol > 0) { const k = Math.min(buf.sol, c * e.price); buf.sol -= k; c -= k / e.price; }
         }
         // creator fees pay for the rest (SOL, or coin bought with them)
@@ -293,9 +329,14 @@ export function ledger(records, { pools = [], meta = {}, hosted = false, minSol 
     // what came out of the positions and wasn't put back: in the user's own wallet (its coin valued at the latest pool price
     // the scan saw, not at the moment it came out)
     if (buf.sol + buf.coin * (lastPrice || 0) >= minSol || (buf.coin > 0 && !(lastPrice > 0))) book(ret, buf.sol, buf.coin, lastPrice, null);
+    outAtTime = buf.sol + bufCoinV >= minSol ? buf.sol + bufCoinV : 0;
   }
   const rd = (o) => ({ sol: r9(o.sol), coin: r9(o.coin), valueSol: r9(o.valueSol) });
-  return { method: hosted ? "hosted" : "selfRun", coinMint, deposited: rd(dep), returned: rd(ret), otherInflow: rd(other), net: r9(dep.valueSol - ret.valueSol), counts, priceMissing, firstAt, lastAt };
+  return { method: hosted ? "hosted" : "selfRun", coinMint, deposited: rd(dep), returned: rd(ret), otherInflow: rd(other), net: r9(dep.valueSol - ret.valueSol), counts, priceMissing, firstAt, lastAt,
+    feesClaimed: rd(fees), feesClaimedDays: feeDays, feesClaimedUndatedSol: r9(feesUndated), removed: rd(rem), flowPriceMissing,
+    // what left the keeper's system for outside wallets: the returned side (hosted: sent to the owner; self-run: taken
+    // out of the positions and not put back, its coin at the latest price or at the price it came out at, whichever is more)
+    outflowSol: r9(Math.max(ret.valueSol, outAtTime)) };
 }
 
 // ---------- who to scan ----------
@@ -420,6 +461,11 @@ function summaryEntry(st, l, now) {
   return { complete: !!st.complete, hosted: !!st.hosted, method: l.method || null, error: l.error || null,
     deposited: l.deposited || null, returned: l.returned || null, otherInflow: l.otherInflow || null, net: l.net ?? null,
     counts: l.counts || null, priceMissing: l.priceMissing || 0, firstAt: l.firstAt ?? null, lastAt: l.lastAt ?? null,
+    // what came out of the positions (see ledger): the Arena and the stats check a self-run keeper's reported LP fees
+    // and outSol against these. Summaries written before these fields existed simply don't have them.
+    feesClaimedSol: l.feesClaimed ? l.feesClaimed.valueSol : null, feesClaimed: l.feesClaimed || null, feesClaimedDays: l.feesClaimedDays || null,
+    feesClaimedUndatedSol: l.feesClaimedUndatedSol ?? null, removedSol: l.removed ? l.removed.valueSol : null, removed: l.removed || null,
+    outflowSol: l.outflowSol ?? null, flowPriceMissing: l.flowPriceMissing || 0,
     sigs: st.sigs, skipped: st.skipped, updatedAt: now };
 }
 
@@ -447,7 +493,8 @@ export async function runBackfill({ targets = [], store, rpc, loadPoolMeta, now 
   for (const t of order) {
     if (Date.now() >= deadline || budget.left <= 0) { run.pending++; continue; }
     const prev = summary.entries[t.key];
-    if (prev?.complete && now - (prev.updatedAt || 0) < o.refreshMs) continue; // finished and looked at recently
+    // finished and looked at recently (an entry from before the fees / outflow fields is redone on this run)
+    if (prev?.complete && now - (prev.updatedAt || 0) < o.refreshMs && prev.outflowSol !== undefined) continue;
     let st;
     try {
       st = (await store.get(t.key)) || freshState(t);

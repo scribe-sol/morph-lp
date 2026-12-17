@@ -25,6 +25,30 @@
 //   - "project" = keepers owned by the project's own wallets (the dev wallet); "users" = everyone else. Totals show both.
 //   - Each stat says what it is (definition), what time it covers (window) and how many keepers it rests on (n).
 //   - Anything the stored data can't support honestly is in notComputable, with what would have to be tracked.
+//   - Hold floor (users' keepers, when the deposit backfill is passed in): the "just hold it" basis of a Truth Card
+//     (armor.truth.holdSol) is self-reported, and a lower one makes every vs-holding number look better. So a users'
+//     keeper's hold is max(reported holdSol, what the chain says it deposited, at today's price): SOL deposited plus coin
+//     deposited × the pool's price at the on-chain check's latest look (verdict.priceSol; no price = the SOL part only).
+//     Only a finished backfill counts (deposits[key].complete, no error); until then the reported hold stands and the row
+//     says so (row.holdCheck.complete false). Every users' total that uses holdSol (putInSol, vsHoldSol, the % stats, the
+//     positions) uses the floored hold. The project's own keepers are trusted and never floored. Neither are hosted
+//     keepers: their reports are signed by Morph Guardian, which runs them (the owner can't change a number), and the
+//     owner's transfers into the keeper wallet also pay for what never enters holdSol (the gas the keeper keeps in the
+//     wallet, at least 0.13 SOL, and Meteora's refundable position rent, about 0.0575 SOL per position), so a floor
+//     from those transfers would push an honest hosted keeper's hold too high (row.holdCheck stays null for them).
+//   - Fees and outflow check (self-run users' keepers, when the deposit backfill is passed in; flowReview): the Truth
+//     Card's feesSol and outSol are self-reported too. The backfill reads from the chain what really came out of the
+//     positions: LP fees claimed (feesClaimedSol, per day) and what left for outside wallets (outflowSol). The fees the
+//     chain backs = fees claimed since the card started (all time when the days aren't known: an upper bound) plus the
+//     unclaimed fees inside the positions at the on-chain check's look (verdict.chainFeesSol; the whole position value
+//     when the look didn't measure them). Reported feesSol above that × 1.25 + 0.02 SOL ("feesAboveChain"), or reported
+//     outSol above the chain's outflow × 1.25 + 0.02 SOL ("outAboveChain"), and the keeper is left out of every total
+//     here (counted in sample.unverifiedReasons and sample.flowCheck); the Arena shows it "under review". Money taken
+//     out and put back in later counts once on the chain side (backfill limits), so the part of the reported hold above
+//     the chain's deposits is allowed on top of the outflow: raising the hold and outSol together doesn't change vs
+//     holding. A finished backfill entry without these fields (written before them) = not checked yet (row.flows.complete
+//     false: the Arena's "checking history"; counted here as before). Hosted and the project's keepers aren't checked:
+//     Morph Guardian signs hosted reports, and the project's own are trusted.
 import { createHash } from "node:crypto";
 
 export const PROJECT = {
@@ -57,7 +81,68 @@ const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
 // no users' keeper counts). Project keepers don't need one.
 const verdictFn = (onchain) => (typeof onchain === "function" ? onchain : onchain instanceof Map ? (k) => onchain.get(k) : () => null);
 
-export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets = PROJECT.wallets, now = Date.now(), onchain = null }) {
+export const FLOW_TOL = { mult: 1.25, sol: 0.02 }; // reported fees / outSol may be this far above what the chain backs
+
+/**
+ * What the deposit backfill read as coming out of a self-run keeper's positions (see "Fees and outflow check").
+ * Returns { complete: false } until the backfill has finished the key with these fields (an older summary entry has
+ * none), else { complete, feesClaimedSol, outflowSol, removedSol, days, undatedSol, priceMissing }.
+ */
+export function chainFlows(entry) {
+  if (!entry || typeof entry !== "object" || entry.complete !== true || entry.error) return { complete: false, missing: false };
+  const fc = num(entry.feesClaimedSol), out = num(entry.outflowSol);
+  if (fc == null || out == null) return { complete: false, missing: true };
+  const days = entry.feesClaimedDays && typeof entry.feesClaimedDays === "object" && !Array.isArray(entry.feesClaimedDays) ? entry.feesClaimedDays : null;
+  return { complete: true, feesClaimedSol: Math.max(0, fc), outflowSol: Math.max(0, out), removedSol: num(entry.removedSol), days,
+    undatedSol: Math.max(0, num(entry.feesClaimedUndatedSol) || 0), priceMissing: Math.max(0, num(entry.flowPriceMissing) || 0) };
+}
+
+/** LP fees the chain saw claimed since `sinceMs` (the card's start): by UTC day, the start's whole day counted (the lenient side). */
+export function claimedSince(flows, sinceMs) {
+  if (!flows?.complete) return null;
+  if (!flows.days || !(num(sinceMs) > 0)) return { sol: flows.feesClaimedSol, basis: "allTime" };
+  const d0 = dayOf(num(sinceMs));
+  let s = flows.undatedSol;
+  for (const [d, v] of Object.entries(flows.days)) if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d >= d0) s += Math.max(0, num(v) || 0);
+  return { sol: Math.min(s, flows.feesClaimedSol), basis: "sinceCard" };
+}
+
+/**
+ * The fees and outflow check for one row (see the header). null = not a self-run users' keeper or no backfill passed
+ * in; { checked: false } = the backfill hasn't finished it with these fields; else { checked: true, reasons, feesBackedSol,
+ * outBackedSol, basis } (reasons: "feesAboveChain", "outAboveChain"; feesBackedSol null = a claim had no price to value it).
+ */
+export function flowReview(row) {
+  const t = row?.truth, f = row?.flows;
+  if (!t || !f || row.scope !== "users" || row.hosted) return null;
+  if (!f.complete) return { checked: false, reasons: [], feesBackedSol: null, outBackedSol: null, basis: null };
+  const c = row.chain || {}, unclaimed = num(c.feesSol) ?? num(c.sol) ?? 0;
+  const cl = claimedSince(f, t.since);
+  const feesBacked = f.priceMissing > 0 ? null : cl.sol + Math.max(0, unclaimed);
+  const room = Math.max(0, (num(t.holdReported) ?? t.hold) - (num(row.holdCheck?.floorSol) ?? 0));
+  const reasons = [];
+  if (feesBacked != null && t.fees > feesBacked * FLOW_TOL.mult + FLOW_TOL.sol) reasons.push("feesAboveChain");
+  if (t.out > f.outflowSol * FLOW_TOL.mult + FLOW_TOL.sol + room) reasons.push("outAboveChain");
+  return { checked: true, reasons, feesBackedSol: feesBacked, outBackedSol: f.outflowSol + room, basis: cl.basis };
+}
+
+/**
+ * The chain's floor under a users' keeper's hold (see "Hold floor" in the header).
+ *   entry     the deposit backfill's summary entry for the key (netlify/lib/backfill.mjs), or nothing
+ *   priceSol  SOL per coin now (the on-chain check's latest look), or nothing
+ * Returns { complete, floorSol, firstAt }: complete false = the backfill hasn't finished this keeper (no floor yet);
+ * firstAt = the first deposit's time in ms (backfill block times are in seconds).
+ */
+export function holdFloor(entry, priceSol) {
+  const d = entry && typeof entry === "object" ? entry.deposited : null;
+  if (!entry || entry.complete !== true || entry.error || !d || typeof d !== "object") return { complete: false, floorSol: null, firstAt: null };
+  const sol = Math.max(0, num(d.sol) || 0), coin = Math.max(0, num(d.coin) || 0), p = num(priceSol);
+  const fa = num(entry.firstAt);
+  return { complete: true, floorSol: sol + (p > 0 ? coin * p : 0), firstAt: fa > 0 ? (fa < 1e12 ? fa * 1000 : fa) : null };
+}
+
+// deposits: the backfill's summary entries ({ "<pool>:<keeper wallet>": entry }) to floor users' holds with, or null (no floor)
+export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets = PROJECT.wallets, now = Date.now(), onchain = null, deposits = null }) {
   const verdictOf = verdictFn(onchain), reasons = {};
   const proj = new Set(projectWallets);
   const hostedBy = new Map(); // "<pool>:<keeper wallet>" -> hosted record
@@ -91,8 +176,9 @@ export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets
     if (coveredBy.has(key)) { covered++; continue; }
     const owner = h && B58.test(h.owner || "") ? h.owner : r.owner;
     const scope = proj.has(owner) || proj.has(r.owner) ? "project" : "users";
+    let v = null;
     if (scope === "users") {
-      let v = null; try { v = verdictOf(key); } catch { v = null; }
+      try { v = verdictOf(key); } catch { v = null; }
       if (!v?.ok) { unverified++; const why = (v && typeof v.reason === "string" && v.reason) || "notCheckedOnchain"; reasons[why] = (reasons[why] || 0) + 1; continue; }
     }
     try {
@@ -105,7 +191,13 @@ export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets
         hold5050: num(t.hold5050Sol), priceChangePct: num(t.priceChangePct),
         // the starting point at its own price and what was put in later at its own price (newer keepers only; null = not reported)
         startValue: num(t.startValueSol), putInAtTime: num(t.putInAtTimeSol), deposited: num(t.depositedSol), baseSol: num(t.baseSol),
+        dust: Math.max(0, num(t.dustSol) || 0), holdReported: hold, holdBasis: "card",
       } : null;
+      // the hold floor (users only, when the backfill is passed in; see the header)
+      const holdCheck = scope === "users" && !h && deposits && typeof deposits === "object" ? holdFloor(deposits[key], v?.priceSol) : null;
+      // what the chain saw come out of the positions (self-run users only; see "Fees and outflow check")
+      const flows = scope === "users" && !h && deposits && typeof deposits === "object" ? chainFlows(deposits[key]) : null;
+      if (truth && holdCheck?.complete && holdCheck.floorSol > truth.hold) { truth.hold = holdCheck.floorSol; truth.holdBasis = "chain"; }
       if (truth) {
         // the value-weighted ledger: what the position is worth now plus what it sent out, minus the network fees it paid,
         // against holding everything that went in (valued at today's price). This is exactly the keeper's own vsHoldSol.
@@ -129,7 +221,10 @@ export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets
       rows.push({
         // project if the owning wallet or the keeper wallet itself is one of ours (the owner's hosted keeper wallet is listed)
         key, pool: r.pool, mint, owner, hosted: !!h, scope,
-        at: Number(r.at), age: now - Number(r.at), truth,
+        at: Number(r.at), age: now - Number(r.at), truth, holdCheck, flows,
+        // what the on-chain check measured (users only; see netlify/lib/verifypositions.mjs)
+        chain: scope === "users" ? { sol: num(v?.chainSol), at: num(v?.chainAt), priceSol: num(v?.priceSol), feesSol: num(v?.chainFeesSol), afterSol: num(v?.afterSol), afterAt: num(v?.afterAt),
+          inRangeSeen: typeof v?.inRangeSeen === "boolean" ? v.inRangeSeen : null, inRangeAt: num(v?.inRangeAt) } : null,
         range: { pct24h: num(range.pct24h), pct7d: num(range.pct7d), pct30d: num(range.pct30d), trackedHours: num(range.trackedHours) || 0, rescues: num(range.rescues) || 0 },
         remorph: rm ? { last24h: num(rm.last24h) || 0, cost24h: num(rm.costSol24h) || 0, fees24h: num(rm.feesSol24h) || 0, blocked: !!rm.blocked } : null,
         instinct: r.instinct ? { fees: num(r.instinct.feesTotal), loss: num(r.instinct.lossTotal), since: num(r.instinct.since) } : null,
@@ -194,7 +289,22 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
   projectWallets = PROJECT.wallets, now = Date.now(), opts = {}, onchain = null, deposits = null } = {}) {
   const o = { ...DEFAULTS, ...opts };
   const W = o.windowDays * DAY;
-  const { rows, unverified, unverifiedReasons, bad, covered, stored } = rowsFrom({ reports, coins, hosted, projectWallets, now, onchain });
+  const all = rowsFrom({ reports, coins, hosted, projectWallets, now, onchain, deposits });
+  const { bad, covered, stored, unverifiedReasons } = all;
+  // self-run users' keepers whose reported LP fees or outSol the chain can't back are left out (see the header)
+  const flowCheck = deposits && typeof deposits === "object" ? { checked: 0, notChecked: 0, excluded: 0, reasons: {} } : null;
+  const rows = all.rows.filter((r) => {
+    const fr = flowReview(r);
+    if (!fr || !flowCheck) return true;
+    if (!fr.checked) { flowCheck.notChecked++; return true; }
+    flowCheck.checked++;
+    if (!fr.reasons.length) return true;
+    flowCheck.excluded++;
+    for (const why of fr.reasons) flowCheck.reasons[why] = (flowCheck.reasons[why] || 0) + 1;
+    unverifiedReasons[fr.reasons[0]] = (unverifiedReasons[fr.reasons[0]] || 0) + 1;
+    return false;
+  });
+  const unverified = all.unverified + (flowCheck?.excluded || 0);
   const proj = new Set(projectWallets);
   const inWin = rows.filter((r) => r.age <= W && r.age >= -10 * 60_000);
   const fresh = rows.filter((r) => r.age <= o.freshHours * HOUR && r.age >= -10 * 60_000);
@@ -219,7 +329,7 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
   // ---- the honest tripod: put in, fees captured, vs holding (net of price moves and network fees) ----
   add("putInSol", "tripod", "Put in (valued at today's price)", "SOL", "all",
     scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.hold))) : null, n: t.length }; }),
-    "Everything that went into the positions (the starting liquidity, SOL and coin added later, creator fees put in), valued at today's price: the 'just hold it' benchmark. Σ armor.truth.holdSol.", winLabel);
+    "Everything that went into the positions (the starting liquidity, SOL and coin added later, creator fees put in), valued at today's price: the 'just hold it' benchmark. Σ armor.truth.holdSol. A self-run users' keeper's holdSol is never below what the chain says it deposited (SOL plus coin at today's price, from the deposit backfill once it has finished that keeper; hosted keepers' reports are signed by Morph Guardian and used as reported).", winLabel);
   add("feesSol", "tripod", "LP fees captured", "SOL", "all",
     scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.fees))) : null, n: t.length }; }),
     "LP fees the positions earned since each keeper started its Truth Card. Σ armor.truth.feesSol.", winLabel);
@@ -229,7 +339,7 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
     return { value: r6(total - hold), pct: r2(((total - hold) / hold) * 100), n: t.length, totalSol: r6(total), holdSol: r6(hold) };
   };
   add("vsHoldSol", "tripod", "Vs simply holding (net)", "SOL", "all", scoped(inWin, vsAgg),
-    "Value-weighted: Σ(valueSol + outSol − networkFeesSol) − Σ holdSol. Value now (unclaimed fees included) plus everything sent out, after network fees, against holding everything that went in. Fees, price moves (impermanent loss) and costs are all inside it. pct = that ÷ Σ holdSol.", winLabel);
+    "Value-weighted: Σ(valueSol + outSol − networkFeesSol) − Σ holdSol. Value now (unclaimed fees included) plus everything sent out, after network fees, against holding everything that went in. Fees, price moves (impermanent loss) and costs are all inside it. pct = that ÷ Σ holdSol. A self-run users' keeper's holdSol is never below what the chain says it deposited (SOL plus coin at today's price, from the deposit backfill once it has finished that keeper; hosted keepers' reports are signed by Morph Guardian and used as reported).", winLabel);
 
   // ---- performance ----
   add("vsHoldMedianPct", "performance", "Vs holding, median keeper", "%", "all",
@@ -576,7 +686,14 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
     v: 1, at: now,
     window: { days: o.windowDays, freshHours: o.freshHours, runningMinutes: o.runningMinutes },
     scope: { project: "keepers owned by the project's own wallets (the dev wallet, which runs the main pool and the 2% pool, and the owner's hosted keeper wallet)", users: "every other verified keeper", projectPools: [PROJECT.mainPool, PROJECT.backstopPool] },
-    sample: { stored, verified: rows.length, unverified, unverifiedReasons, malformed: bad, coveredByMainReport: covered, inWindow: { all: inWin.length, users: inWin.filter((r) => r.scope === "users").length, project: inWin.filter((r) => r.scope === "project").length }, withTruthCard: T(inWin).length },
+    sample: { stored, verified: rows.length, unverified, unverifiedReasons, malformed: bad, coveredByMainReport: covered, inWindow: { all: inWin.length, users: inWin.filter((r) => r.scope === "users").length, project: inWin.filter((r) => r.scope === "project").length }, withTruthCard: T(inWin).length,
+      // users' self-run keepers whose reported hold was below what the chain says they deposited (raised to it), and
+      // those the deposit backfill hasn't finished (their reported hold stands for now). null = no backfill passed in.
+      holdFloor: deposits && typeof deposits === "object" ? { raised: rows.filter((r) => r.truth?.holdBasis === "chain").length, notFinished: rows.filter((r) => r.scope === "users" && !r.hosted && r.truth && !r.holdCheck?.complete).length } : null,
+      // self-run users' keepers checked against the LP fees and outflow the chain shows (left out: reported fees or
+      // outSol above it; reasons counts every failed check, unverifiedReasons the first per keeper); notChecked = the
+      // backfill hasn't finished them with these numbers yet (counted as before). null = no backfill passed in.
+      flowCheck },
     tripod: ["putInSol", "feesSol", "vsHoldSol"],
     stats, leaderboards, positions, flags,
     // a stat that has data from at least one keeper leaves this list (its own note says when older keepers don't report it)
