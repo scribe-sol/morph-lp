@@ -10,6 +10,7 @@ import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js"
 import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, createCloseAccountInstruction, getMint } from "@solana/spl-token";
 import { coinRefusal, TOKEN } from "../netlify/lib/token22.mjs";
 import { hostedMessage, guardianMessage, cleanHostedOptions, hostedGenome, SIGN_WINDOW_MS } from "../netlify/lib/hosted.mjs";
+import { solWallPolicy } from "../netlify/lib/solwall.mjs";
 // Evolution 2 risk genes for a dev's own coin (scripts/export-policy.mjs), bundled into the guardian program
 import coinPolicy from "../site/policy/coin.json" with { type: "json" };
 import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile } from "./turnkey.mjs";
@@ -28,6 +29,45 @@ const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig)
 export function hostedEnabled(dir, cfg) {
   if (!cfg.turnkeyOrgId || !existsSync(tkKeyFile(dir)) || !existsSync(join(dir, "keeper", "morph-keeper.mjs"))) return false;
   try { const t = JSON.parse(readFileSync(selftestFile(dir), "utf8")); return t.pass === true && t.policyVersion === policyVersion(); } catch { return false; }
+}
+
+/**
+ * settings.json for a hosted keeper (pure; tested in test/solwall-setting.test.mjs). rec: the guardian's record, whose
+ * settings hold only what the owner signed (genome, router, mix, solBelow). site / dir: the guardian's site and folder;
+ * coinPolicy: the Evolution 2 genes for a dev's own coin.
+ */
+export function hostedKeeperSettings(rec, { site, dir, coinPolicy = null }) {
+  // SOL-only wall (opt-in, signed by the owner): its settings are fixed in netlify/lib/solwall.mjs, never the owner's or
+  // the site's numbers. Off: nothing added, the same settings as before it existed.
+  const wall = solWallPolicy(rec.settings?.solBelow === true);
+  return {
+    site, pool: rec.pool, coin: rec.coin, devWallet: rec.keeper,
+    hosted: { keeper: rec.keeper, owner: rec.owner, subOrgId: rec.subOrgId, turnkeyKeyFile: tkKeyFile(dir), guardianKeyFile: join(dir, "guardian-key.json") },
+    checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 8, slippagePct: 1, // the downloadable keeper's defaults
+    swarm: { enabled: true, generationMinutes: 60, netFitness: true }, jarvis: { enabled: true },
+    creatorFeesToPool: false, topUpAtSol: 0, marketMaker: { enabled: false }, backstopPool: { enabled: false }, lastStand: { enabled: false },
+    armor: { enabled: true, rangeRescue: true, rescuePerDay: 6, autoCompound: true, compoundAtSol: 0.03, compoundEveryHours: 3 },
+    launchArmor: { enabled: true }, feeLadder: { enabled: false }, auto: { enabled: true, locked: [] },
+    // pool economics: re-read every 6h; sets the next re-morph's width and side, never withdraws (keeper-src/econ.mjs)
+    economics: { enabled: true }, economicsEveryHours: 6,
+    // new SOL sent to the keeper wallet goes into the pool on the next re-morph (keeps a little for fees)
+    walletSolReserve: 0.05, sweepMinSol: 0.02,
+    // Species (phase 4): newborn agents may take their width from a similar coin's genome (on by default); the owner's
+    // chosen genome seeds the Swarm; the Multi-pool Router moves liquidity between pools, so it is off unless they asked
+    inherit: { enabled: true },
+    ...(rec.settings?.genome ? { genome: rec.settings.genome } : {}),
+    router: { enabled: rec.settings?.router === true },
+    // Deposit choice: keepers made before it have no mix and keep behaving exactly as before (the keeper reads a
+    // missing mix as "both"). Newer ones deploy only what the owner chose; coin exposure stays opt-in (coinCap 0),
+    // and the Evolution 2 policy runs in "coin" mode (never exits, never sells coin; a hosted keeper can't swap anyway).
+    // the deposit typed at Start isn't passed on: the owner may send a different amount, so the Truth Card takes
+    // its basis from what the keeper actually opens with (tracking), in the mix the owner chose
+    ...(rec.settings?.mix ? { mix: rec.settings.mix, coinCap: 0 } : {}),
+    // (the SOL-only wall needs the policy block too, also on a keeper from before the deposit choice)
+    ...(rec.settings?.mix || wall.solBelow ? {
+      policy: { mode: "coin", ...(coinPolicy?.genes ? { genes: coinPolicy.genes } : {}), source: coinPolicy?.source || "default", allowExit: false, ...wall },
+    } : {}),
+  };
 }
 
 export function startHosted({ dir, cfg, me, conn, say }) {
@@ -81,6 +121,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     if (typeof options.router === "boolean") out.router = options.router;
     if (options.mix) out.mix = options.mix;
     if (options.deposit) out.deposit = options.deposit;
+    if (typeof options.solBelow === "boolean") out.solBelow = options.solBelow;
     return out;
   };
 
@@ -124,35 +165,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     }
   }
 
-  function settingsFor(rec) {
-    return {
-      site: cfg.site, pool: rec.pool, coin: rec.coin, devWallet: rec.keeper,
-      hosted: { keeper: rec.keeper, owner: rec.owner, subOrgId: rec.subOrgId, turnkeyKeyFile: tkKeyFile(dir), guardianKeyFile: join(dir, "guardian-key.json") },
-      checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 8, slippagePct: 1, // the downloadable keeper's defaults
-      swarm: { enabled: true, generationMinutes: 60, netFitness: true }, jarvis: { enabled: true },
-      creatorFeesToPool: false, topUpAtSol: 0, marketMaker: { enabled: false }, backstopPool: { enabled: false }, lastStand: { enabled: false },
-      armor: { enabled: true, rangeRescue: true, rescuePerDay: 6, autoCompound: true, compoundAtSol: 0.03, compoundEveryHours: 3 },
-      launchArmor: { enabled: true }, feeLadder: { enabled: false }, auto: { enabled: true, locked: [] },
-      // pool economics: re-read every 6h; sets the next re-morph's width and side, never withdraws (keeper-src/econ.mjs)
-      economics: { enabled: true }, economicsEveryHours: 6,
-      // new SOL sent to the keeper wallet goes into the pool on the next re-morph (keeps a little for fees)
-      walletSolReserve: 0.05, sweepMinSol: 0.02,
-      // Species (phase 4): newborn agents may take their width from a similar coin's genome (on by default); the owner's
-      // chosen genome seeds the Swarm; the Multi-pool Router moves liquidity between pools, so it is off unless they asked
-      inherit: { enabled: true },
-      ...(rec.settings?.genome ? { genome: rec.settings.genome } : {}),
-      router: { enabled: rec.settings?.router === true },
-      // Deposit choice: keepers made before it have no mix and keep behaving exactly as before (the keeper reads a
-      // missing mix as "both"). Newer ones deploy only what the owner chose; coin exposure stays opt-in (coinCap 0),
-      // and the Evolution 2 policy runs in "coin" mode (never exits, never sells coin; a hosted keeper can't swap anyway).
-      ...(rec.settings?.mix ? {
-        mix: rec.settings.mix, coinCap: 0,
-        // the deposit typed at Start isn't passed on: the owner may send a different amount, so the Truth Card takes
-        // its basis from what the keeper actually opens with (tracking), in the mix the owner chose
-        policy: { mode: "coin", ...(coinPolicy?.genes ? { genes: coinPolicy.genes } : {}), source: coinPolicy?.source || "default", allowExit: false },
-      } : {}),
-    };
-  }
+  const settingsFor = (rec) => hostedKeeperSettings(rec, { site: cfg.site, dir, coinPolicy });
 
   const writeSettings = (rec) => { const kdir = join(HDIR, rec.keeper); mkdirSync(kdir, { recursive: true, mode: 0o700 }); writeFileSync(join(kdir, "settings.json"), JSON.stringify(settingsFor(rec), null, 2), { mode: 0o600 }); };
   // The keeper writes idle.json ({ at, until, pid }) when it starts waiting between rounds (keeper-src/entry.mjs main
@@ -288,28 +301,35 @@ export function startHosted({ dir, cfg, me, conn, say }) {
         if (rAt && rAt > (rec.handled || 0)) {
           // options signed with the resume replace the old ones (kept for the next start). A running keeper is never
           // restarted for a genome: it only seeds a fresh Swarm, and a running Swarm keeps its own shape. It is
-          // restarted only when the router setting really changed, and then only between rounds (keeperIdle).
+          // restarted only when the router or SOL-only wall setting really changed, and then only between rounds
+          // (keeperIdle). The keeper reads settings.json when it starts: with the wall turned on it then makes its own
+          // one-time switch-over at its next round (keeper-src/entry.mjs sbSwitch, a "migrate" re-morph: the old shape's
+          // coin comes out and stays in the keeper wallet, the SOL reopens as the wall); turned off, it drops the wall's
+          // bought-coin count and runs the usual shape again.
           const opts = signedOptions(k), running = kids.has(rec.keeper);
           const routerChanged = typeof opts.router === "boolean" && opts.router !== (rec.settings?.router === true);
+          const wallChanged = typeof opts.solBelow === "boolean" && opts.solBelow !== (rec.settings?.solBelow === true);
           // a new deposit choice (mix / deposit) never restarts a running keeper: it goes into settings.json for the next start
           const mixChanged = !!opts.mix && opts.mix !== rec.settings?.mix;
           const settings = Object.keys(opts).length ? { ...(rec.settings || {}), ...opts } : rec.settings;
-          rec = { ...rec, stopped: false, handled: rAt, settings, restartFor: running && routerChanged ? rAt : 0 }; saveRec(rec);
+          rec = { ...rec, stopped: false, handled: rAt, settings, restartFor: running && (routerChanged || wallChanged) ? rAt : 0 }; saveRec(rec);
           // the settings file is brought up to date now, so any later start of this keeper uses what the owner chose
           if (running) writeSettings(rec);
           resumeNote = [
             routerChanged ? `Multi-pool Router ${opts.router ? "on" : "off"}${running ? ": the keeper restarts between rounds to apply it." : "."}` : null,
+            wallChanged ? `SOL-only wall ${opts.solBelow ? "on" : "off"}${running ? ": applied at the keeper's next round." : "."}` : null,
             // notes are cut at 160 characters: the shorter genome line when the router line is there too
-            opts.genome ? (routerChanged ? "Genome saved for the next fresh Swarm; a running Swarm keeps its own shape." : "Genome saved: it seeds the Swarm the next time this keeper starts fresh; a running Swarm keeps evolving its own shape.") : null,
-            mixChanged && !routerChanged && !opts.genome ? `Deposit choice saved: ${opts.mix === "sol" ? "SOL only" : opts.mix === "token" ? "tokens only" : "SOL + tokens"}.` : null,
+            opts.genome ? (routerChanged || wallChanged ? "Genome saved for the next fresh Swarm; a running Swarm keeps its own shape." : "Genome saved: it seeds the Swarm the next time this keeper starts fresh; a running Swarm keeps evolving its own shape.") : null,
+            mixChanged && !routerChanged && !wallChanged && !opts.genome ? `Deposit choice saved: ${opts.mix === "sol" ? "SOL only" : opts.mix === "token" ? "tokens only" : "SOL + tokens"}.` : null,
           ].filter(Boolean).join(" ") || null;
           if (running) { await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: resumeNote || "Running." }); noted = true; }
         }
-        // a router change waiting to be applied: restart only while the keeper waits between rounds, never mid re-morph
+        // a router or SOL-only wall change waiting to be applied: restart only while the keeper waits between rounds,
+        // never mid re-morph
         if (rec.restartFor && !rec.stopped) {
           if (!kids.has(rec.keeper)) { rec = { ...rec, restartFor: 0 }; saveRec(rec); }
           else if (keeperIdle(rec.keeper)) {
-            say(`hosted: keeper ${rec.keeper.slice(0, 4)}… restarting between rounds for a new router setting`);
+            say(`hosted: keeper ${rec.keeper.slice(0, 4)}… restarting between rounds for new settings`);
             await stopKid(rec.keeper);
             rec = { ...rec, restartFor: 0 }; saveRec(rec);
           }

@@ -25,7 +25,8 @@ import { hostedEnabled, startHosted } from "./hosted.mjs";
 import { initTurnkeyKey } from "./turnkey.mjs";
 import { selftest } from "./selftest.mjs";
 
-const VERSION = "1.2.2";
+// 1.3.0: hosted keepers take the SOL-only wall switch (netlify/lib/solwall.mjs SOL_WALL_GUARDIAN; the site waits for it)
+const VERSION = "1.3.0";
 const DLMM = dlmmPkg.default ?? dlmmPkg;
 const { createProgram, decodeAccount, wrapPosition, IDL } = dlmmPkg;
 const LB = new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
