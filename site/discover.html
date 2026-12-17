@@ -40,7 +40,7 @@
 @media(max-width:640px){.bar{gap:12px}.grp,.seg{width:100%}.seg .chip{flex:1;padding:0 8px}.toggle{width:100%}.bar .right{margin-left:0;width:100%;justify-content:space-between}}
 .notes{font-size:14px;color:var(--mute);margin:0 0 14px;line-height:1.5}
 /* cards */
-.dgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:16px;margin:6px 0 34px}
+.dgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));align-items:start;gap:16px;margin:6px 0 34px}
 .dcard,.pick{display:flex;flex-direction:column;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow)}
 .head{display:flex;align-items:center;gap:12px}
 .head .who{flex:1;min-width:0}
@@ -69,7 +69,7 @@
 .radar{font-size:14px;border-top:1px solid var(--line);padding-top:6px}
 .linkbtn{background:none;border:0;padding:0;color:var(--acc-deep);font:500 14.5px var(--font);cursor:pointer;text-decoration:underline;text-underline-offset:.18em;min-height:44px}
 .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 10px;margin:0}
-.stats dt{color:var(--mute);font-size:13px;line-height:1.3}.stats dd{margin:2px 0 0;font:600 16.5px var(--font);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.stats>div{display:flex;flex-direction:column}.stats dt{color:var(--mute);font-size:13px;line-height:1.3;margin-bottom:2px}.stats dd{margin:auto 0 0;font:600 16.5px var(--font);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .up{color:var(--good)}.dn{color:var(--bad)}
 .est{border-radius:var(--radius-s);padding:12px 14px;background:var(--card-2);border:1px solid var(--line)}
 .est .etop{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
@@ -107,11 +107,11 @@
 <main class="wrap">
   <div class="dhead">
     <h1>Discover</h1>
-    <p class="lead mute">Busy coins with a Meteora pool, run through simple checks. Pick one, add liquidity, and earn a share of the trading fees.</p>
+    <p class="lead mute">Coins people are really buying right now, that have a Meteora pool and pass simple checks. Pick one, add liquidity, and earn a share of the trading fees.</p>
   </div>
   <ol class="how">
-    <li><b>1</b><span>We find the busiest coin/SOL pools on Meteora.</span></li>
-    <li><b>2</b><span>We check each coin: can more be printed, can it be frozen, who holds it, is it crashing.</span></li>
+    <li><b>1</b><span>We take Jupiter's trending coins and keep the ones with real buyers, not bots, and enough holders and liquidity.</span></li>
+    <li><b>2</b><span>We keep coins with a Meteora pool and check each one: can more be printed, can it be frozen, who holds it, is it crashing.</span></li>
     <li><b>3</b><span>You tap <strong>Add liquidity</strong>, pick an amount and confirm in your wallet.</span></li>
   </ol>
   <p class="notice notice-warn" id="disclaimer"><b>Passing these checks doesn't make a coin safe.</b> Memecoins can go to zero and LP can lose money. Fee estimates use the last 24 hours and change all the time. This isn't financial advice.</p>
@@ -126,16 +126,9 @@
   <div class="bar" role="group" aria-label="Filters">
     <div class="grp"><span class="gl" id="l-mc">Market cap</span>
       <div class="seg" id="f-mc" role="group" aria-labelledby="l-mc">
-        <button class="chip" type="button" data-mc="250000" aria-pressed="true">$250K+</button>
+        <button class="chip" type="button" data-mc="20000" aria-pressed="true">$20K+</button>
+        <button class="chip" type="button" data-mc="100000" aria-pressed="false">$100K+</button>
         <button class="chip" type="button" data-mc="1000000" aria-pressed="false">$1M+</button>
-        <button class="chip" type="button" data-mc="10000000" aria-pressed="false">$10M+</button>
-      </div>
-    </div>
-    <div class="grp"><span class="gl" id="l-vol">Traded today</span>
-      <div class="seg" id="f-vol" role="group" aria-labelledby="l-vol">
-        <button class="chip" type="button" data-vol="100000" aria-pressed="true">$100K+</button>
-        <button class="chip" type="button" data-vol="500000" aria-pressed="false">$500K+</button>
-        <button class="chip" type="button" data-vol="2000000" aria-pressed="false">$2M+</button>
       </div>
     </div>
     <button class="toggle" type="button" id="f-hide" aria-pressed="true"><span class="sw" aria-hidden="true"></span>Hide coins that failed a check</button>
@@ -144,7 +137,7 @@
   <div class="notes" id="notes" hidden></div>
   <div class="dgrid" id="grid" aria-live="polite"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
   </section>
-  <p class="small mute">How it works: coins come from Meteora's busiest coin/SOL pools (the pool that earned the most fees for each coin), with market cap, price change and age from DexScreener, and the mint, freeze and holder checks read straight from Solana. The estimate assumes your 1 SOL earns the same share of fees as the rest of the pool's liquidity; a Morph shape can earn more or less, and price moves can cost more than the fees. Full details in the <a href="/docs#discover">docs</a>.</p>
+  <p class="small mute">How it works: every 10 minutes we read Jupiter's trending, most-traded and highest organic-score coins for the last hour. A coin isn't listed if it's not a memecoin (stablecoins, staked SOL and the like), is flagged suspicious, has a market cap under $20K or over 300 times its liquidity, costs over $5 a coin, has under $10K of liquidity, under 300 holders, an organic score under 40, or under $1K of real buying and selling in the last hour. The rest are ranked by real buying for their size, boosted by a rising price and new buyers. Only coins with a coin/SOL Meteora pool stay (the pool that earned the most fees). Market cap is re-checked on DexScreener every few minutes, and the mint, freeze and holder checks are read straight from Solana. The estimate assumes your 1 SOL earns the same share of fees as the rest of the pool's liquidity; a Morph shape can earn more or less, and price moves can cost more than the fees. Full details in the <a href="/docs#discover">docs</a>.</p>
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs#discover">Docs</a></span></div></footer>
 <script src="/discover.js"></script>

@@ -242,20 +242,29 @@ await addWebhook(signer, { owner: window.solana.publicKey.toBase58(), url: "http
     <p>Community keepers split the LP fees they claim. You choose the share that goes back into your shape (50% by default). The rest goes to your wallet, except a fixed 5% to Morph: the treasury, which adds liquidity to the main Morph pool, or 3% to the treasury and 2% to the wallet that referred you (<a href="#referrals">referrals</a>). Small treasury amounts wait until they add up to 0.002 SOL. The keeper checks every treasury transaction before signing it.</p>
 
     <h2 id="discover">Discover</h2>
-    <p><a href="/discover">Discover</a> lists busy Solana coins that have a coin/SOL Meteora DLMM pool, so you can find one to LP and add liquidity in one tap. <b>Best picks today</b> at the top are the 3 highest-scoring coins that pass every check. If fewer pass, you see fewer picks, never a coin that failed a check.</p>
-    <p><b>Where the numbers come from.</b> Pools, 24-hour volume, fees and pool size come from Meteora's data API (for each coin, the pool that earned the most fees). Market cap, price change, trading in the last hour and the coin's first trade come from DexScreener. Mint authority, freeze authority, Token-2022 settings and the biggest holders are read straight from Solana. The list refreshes every few minutes.</p>
+    <p><a href="/discover">Discover</a> shows coins people are really buying right now that have a coin/SOL Meteora DLMM pool, so you can find one to LP and add liquidity in one tap. The board has up to 15 coins. <b>Best picks today</b> at the top are the 3 highest-scoring coins that pass every check. If fewer pass, you see fewer picks, never a coin that failed a check.</p>
+    <p><b>How coins are picked.</b></p>
+    <ol>
+      <li>Every 10 minutes, Discover reads Jupiter's three lists for the last hour: trending, most traded and highest organic score (100 coins each, merged).</li>
+      <li>A coin isn't listed if Jupiter has no data on it, or if it's not a memecoin (stablecoins, staked SOL, majors, stocks and the like), is flagged as suspicious, has a market cap under $20K, costs over $5 a coin, has under $10K of liquidity, has a market cap over 300 times its liquidity (a sign the price is propped up), has under 300 holders, has an organic score under 40 (Jupiter's 0 to 100 measure of real trading versus bots and wash trading), or had under $1K of real buying and selling in the last hour.</li>
+      <li>The rest are ranked by real buying in the last hour for the coin's size: organic volume divided by the square root of the market cap, boosted by the last hour's price change (counted between −60% and +200%) and by net new buyers (counted between 0 and 500). Dividing by the square root keeps small coins from being buried by big ones. The score on each card is out of 100, against the best coin on the board.</li>
+      <li>Only coins with a coin/SOL Meteora DLMM pool stay, because that's where you add liquidity. For each, Discover uses the pool that earned LPs the most fees in the last 24 hours.</li>
+      <li>Market cap is re-checked on DexScreener every few minutes, and a coin that has fallen under $20K drops off. Mint authority, freeze authority, Token-2022 settings and the biggest holders are read straight from Solana.</li>
+    </ol>
+    <p>If Jupiter can't be read, Discover falls back to Meteora's busiest coin/SOL pools by 24-hour volume and says so at the top of the list.</p>
     <p><b>The checks</b> (tap the pill on a card to see each one and why):</p>
     <ul>
       <li>Nobody can print more (mint authority revoked) and nobody can freeze it (freeze authority revoked).</li>
       <li>No hidden token rules: no transfer tax, transfer hook, pause switch or permanent delegate.</li>
-      <li>Market cap of $250K or more, $100K or more traded in 24 hours, and $15K or more in the pool (the chips raise the first two).</li>
+      <li>Not flagged as suspicious, real buyers rather than bots (organic score 40 or more), real buying in the last hour, 300 or more holders, $10K or more of liquidity, and a market cap that looks real (no more than 300 times its liquidity). These come from Jupiter; every listed coin passed them, and they're shown so you can see the numbers.</li>
+      <li>Market cap of $20K or more (the chips raise this to $100K or $1M), and $5K or more in the Meteora pool.</li>
       <li>First traded more than 24 hours ago.</li>
-      <li>The 10 biggest wallets hold under 35% of the supply. Pools, bonding curves, lockers and burn addresses are left out, because they aren't people.</li>
+      <li>The 10 biggest wallets hold under 35% of the supply. Pools, bonding curves, lockers and burn addresses are left out, because they aren't people. If Solana can't be read, Jupiter's figure is used and the check says so.</li>
       <li>Not crashing: down less than 60% in 24 hours.</li>
     </ul>
     <p>A check that couldn't be read shows as unknown (yellow), not passed. For who holds the pool's liquidity, tap <b>Rug Radar</b> on a card.</p>
     <p><b>The fee estimate.</b> "Est. 1 SOL earns ~X SOL/day" takes the pool's last 24 hours of fees and gives you a share of them equal to your part of the pool's liquidity. That assumes your liquidity sits in range like the rest of the pool; a concentrated Morph shape can earn more or less. It then takes off the transaction cost of re-morphing (about 0.003 SOL each, 4 a day), the same numbers /app uses. Position rent (about 0.06 SOL) comes back when positions close, so it isn't counted as a cost. The verdict is <i>good</i> when fees are well above those costs, <i>thin</i> when they barely beat them and <i>poor</i> when they don't. The estimate leaves out price moves: if the price moves, LP can lose money (impermanent loss), and that can be more than the fees.</p>
-    <p><b>Passing these checks doesn't make a coin safe.</b> Memecoins can go to zero and LP can lose money. The data is also at <code>GET /api/discover</code> (optional <code>?minMc=</code>, <code>&amp;minVol=</code>, <code>&amp;minTvl=</code>, <code>&amp;minAgeH=</code>, <code>&amp;maxTop10=</code>).</p>
+    <p><b>Passing these checks doesn't make a coin safe.</b> Memecoins can go to zero and LP can lose money. Trending coins are often new and move fast. Discover never posts or alerts anything by itself. The data is also at <code>GET /api/discover</code> (optional <code>?minMc=</code>, <code>&amp;minTvl=</code>, <code>&amp;minAgeH=</code>, <code>&amp;maxTop10=</code>).</p>
 
     <h2 id="positions">My positions</h2>
     <p>After you add liquidity you can close the page. <a href="/me">My positions</a> (in the menu on every page) finds every Meteora DLMM position your wallet holds, Morph or not, straight from the chain. Connect your wallet, or paste any address to look read-only. Each pool shows its value, the fees waiting, whether price is inside your range, and whether a keeper is running it.</p>

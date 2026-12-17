@@ -1,4 +1,4 @@
-// Discover (/discover): busy coins with a coin/SOL Meteora pool, their checks, a 1 SOL fee estimate, and a one-tap
+// Discover (/discover): trending coins (Jupiter's 1h lists, quality-filtered) with a coin/SOL Meteora pool, their checks, a 1 SOL fee estimate, and a one-tap
 // "Add liquidity" into /app. Reads /api/discover (netlify/functions/discover.mjs). Everything from the API is data:
 // it is escaped before it touches the page, and links are built here from addresses that are checked first.
 const $ = (id: string) => document.getElementById(id)!;
@@ -33,7 +33,7 @@ const MARK: Record<string, string> = { pass: "✓", fail: "✕", unknown: "?" };
 const CHEV = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
 const EMPTY_IC = `<span class="eic" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></span>`;
 
-let minMc = 250_000, minVol = 100_000, hideFailed = true;
+let minMc = 20_000, hideFailed = true;
 let data: any = null, loading = false;
 
 // ---- pieces shared by the picks and the full list ----
@@ -62,15 +62,18 @@ function estimate(c: any) {
 }
 const addHref = (mint: string, pool: string) => `/app?pool=${pool}&ca=${mint}`;
 
+const count = (v: any) => { const n = Number(v); return v == null || !Number.isFinite(n) ? "?" : Math.round(n).toLocaleString("en-US"); };
 /** One plain line on why a coin is a pick, from its own numbers. */
 export function whyPicked(c: any) {
   const bits: string[] = [];
+  const real = Number(c.realBuying1hUsd), mc = Number(c.marketCapUsd), nb = Number(c.netBuyers1h);
+  if (real > 0 && mc > 0 && real / mc >= 0.05) bits.push("Lots of real buying for its size");
+  else if (real > 0) bits.push("Real buyers stepping in");
+  if (nb >= 10) bits.push(`${count(nb)} net new buyers this hour`);
   const dayYield = Number(c.feeAprPct) / 365; // % of the pool paid in fees per day
-  if (dayYield >= 1) bits.push("High fees for its pool size");
-  else if (dayYield >= 0.3) bits.push("Good fees for its pool size");
-  if (c.trending) bits.push("trading picking up");
-  else if (Number(c.volume24hUsd) >= 1e6) bits.push("lots of trading today");
-  if (!bits.length) bits.push("Steady fees");
+  if (bits.length < 2 && dayYield >= 1) bits.push("high fees for its pool size");
+  else if (bits.length < 2 && dayYield >= 0.3) bits.push("good fees for its pool size");
+  if (!bits.length) bits.push(c.trending ? "Trending" : "Steady fees");
   bits.push(`all ${Number(c.total) || 0} checks passed`);
   const s = bits.join(" · ");
   return s.charAt(0).toUpperCase() + s.slice(1);
@@ -97,7 +100,8 @@ function card(c: any, i: number) {
     const st = ["pass", "fail", "unknown"].includes(k.status) ? k.status : "unknown";
     return `<li class="${st}"><span class="m" aria-label="${st}">${MARK[st]}</span><div><b>${esc(k.label)}</b><span>${esc(k.reason)}</span></div></li>`;
   }).join("");
-  const tags = c.trending ? `<span class="pill pill-info" title="Trading in the last hour is faster than its 24h average">Trending</span>` : "";
+  const tags = c.trending ? `<span class="pill pill-info" title="${c.realBuying1hUsd != null ? "On Jupiter's trending lists this hour" : "Trading in the last hour is faster than its 24h average"}">Trending</span>` : "";
+  const nb = Number(c.netBuyers1h);
   const dex = typeof c.links?.dexscreener === "string" && c.links.dexscreener.startsWith("https://dexscreener.com/") ? c.links.dexscreener : `https://dexscreener.com/solana/${pool}`;
   return `<article class="dcard">
     <div class="head">${iconOf(c)}<div class="who"><div class="nm" title="${esc(symOf(c, mint))}">${esc(symOf(c, mint))}</div><div class="sub" title="${esc(c.name || "")}">${esc(c.name || "")}</div></div>${tags}</div>
@@ -108,15 +112,18 @@ function card(c: any, i: number) {
     </div>
     <dl class="stats">
       <div><dt>Market cap</dt><dd>${esc(usd(c.marketCapUsd))}</dd></div>
-      <div><dt>Traded today</dt><dd>${esc(usd(c.volume24hUsd))}</dd></div>
+      ${c.realBuying1hUsd != null
+        ? `<div><dt title="Buying and selling that Jupiter counts as real people, not bots, in the last hour">Real buying 1h</dt><dd>${esc(usd(c.realBuying1hUsd))}</dd></div>
+      <div><dt title="Wallets that bought minus wallets that sold, in the last hour">Net buyers 1h</dt><dd class="${nb > 0 ? "up" : nb < 0 ? "dn" : ""}">${c.netBuyers1h == null ? "?" : `${nb > 0 ? "+" : ""}${esc(count(nb))}`}</dd></div>`
+        : `<div><dt>Traded today</dt><dd>${esc(usd(c.volume24hUsd))}</dd></div>
+      <div><dt title="The pool's last 24h fees divided by its size, for a year">Pool fee APR</dt><dd>${esc(apr(c.feeAprPct))}</dd></div>`}
       <div><dt>Pool size</dt><dd>${esc(usd(c.tvlUsd))}</dd></div>
-      <div><dt title="The pool's last 24h fees divided by its size, for a year">Pool fee APR</dt><dd>${esc(apr(c.feeAprPct))}</dd></div>
       <div><dt>Price 1h</dt><dd class="${pctCls(c.priceChange1hPct)}">${esc(pctTxt(c.priceChange1hPct))}</dd></div>
       <div><dt>Price 24h</dt><dd class="${pctCls(c.priceChange24hPct)}">${esc(pctTxt(c.priceChange24hPct))}</dd></div>
     </dl>
     ${estimate(c)}
     <div class="acts"><a class="btn ${c.failed > 0 ? "soft" : "primary"} block" href="${addHref(mint, pool)}">Add liquidity</a></div>
-    <div class="minor"><a href="https://app.meteora.ag/dlmm/${pool}" target="_blank" rel="noopener noreferrer">Pool on Meteora</a><a href="${esc(dex)}" target="_blank" rel="noopener noreferrer">Chart</a><span class="sc" title="How Discover ranks coins: fees for the pool's size, trading, and checks passed">Score ${esc(c.score)}/100</span></div>
+    <div class="minor"><a href="https://app.meteora.ag/dlmm/${pool}" target="_blank" rel="noopener noreferrer">Pool on Meteora</a><a href="${esc(dex)}" target="_blank" rel="noopener noreferrer">Chart</a><span class="sc" title="${c.realBuying1hUsd != null ? "Real buying for the coin's size, boosted by a rising price and new buyers; 100 is the best coin on the board right now" : "Fees for the pool's size, trading, and checks passed"}">Score ${esc(c.score)}/100</span></div>
   </article>`;
 }
 
@@ -140,11 +147,15 @@ function render() {
   const hidden = all.length - shown.length;
   $("grid").innerHTML = shown.length ? shown.map(card).join("") : `<div class="empty">${EMPTY_IC}
       <p><b>No coins to show with these filters.</b></p>
-      <p class="mute">Try a lower market cap or volume${hidden ? ", or show the coins that failed a check (they're marked in red)" : ""}.</p>
+      <p class="mute">Try a lower market cap${hidden ? ", or show the coins that failed a check (they're marked in red)" : ""}.</p>
       ${hidden ? `<button class="btn" type="button" id="showall">Show ${hidden} coin${hidden === 1 ? "" : "s"} that failed a check</button>` : ""}</div>`;
   document.getElementById("showall")?.addEventListener("click", () => setHide(false));
   const notes: string[] = (Array.isArray(data.notes) ? data.notes : []).slice(0, 5);
-  const lines = [`Checked ${Number(data.checked) || 0} busy coins · showing ${shown.length}${hidden ? ` · ${hidden} hidden for a failed check` : ""}.`, ...notes];
+  const st = data.stats || {};
+  const head = data.mode === "trending"
+    ? `${Number(st.jupiterCoins) || 0} trending coins on Jupiter · ${Number(st.passedQuality) || 0} passed the quality filter · ${Number(st.withPool) || 0} have a Meteora pool · showing ${shown.length}${hidden ? ` (${hidden} hidden for a failed check)` : ""}.`
+    : `Checked ${Number(data.checked) || 0} busy coins · showing ${shown.length}${hidden ? ` · ${hidden} hidden for a failed check` : ""}.`;
+  const lines = [head, ...notes];
   $("notes").innerHTML = lines.map((s) => esc(s)).join("<br>");
   $("notes").hidden = false;
   // icons that fail to load are removed, leaving the coin's first letter underneath
@@ -161,7 +172,7 @@ async function load() {
   $("upd").textContent = "Loading…";
   if (data) { $("grid").setAttribute("aria-busy", "true"); $("picks").setAttribute("aria-busy", "true"); }
   try {
-    const r = await fetch(`/api/discover?minMc=${minMc}&minVol=${minVol}`);
+    const r = await fetch(`/api/discover?minMc=${minMc}`);
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
     data = d;
@@ -223,7 +234,6 @@ async function onGridClick(e: Event) {
 
 if (typeof document !== "undefined" && document.getElementById("grid")) {
   chips("f-mc", "data-mc", (v) => { minMc = v; });
-  chips("f-vol", "data-vol", (v) => { minVol = v; });
   $("f-hide").addEventListener("click", () => setHide(!hideFailed));
   $("refresh").addEventListener("click", load);
   $("grid").addEventListener("click", onGridClick);
