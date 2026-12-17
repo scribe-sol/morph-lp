@@ -22,7 +22,7 @@ structure Bond where
 
 inductive Op where
   | extend (now : Int) (days : Nat)
-  | seal
+  | sealBond
   | openPosition
   | add
   | claimFees
@@ -38,7 +38,7 @@ def step (b : Bond) : Op → Option Bond
       if 1 ≤ days ∧ days ≤ 3650 ∧ b.unlockAt < now + 86400 * (days : Int) then
         some { unlockAt := now + 86400 * (days : Int), sealed := b.sealed }
       else none
-  | .seal => if b.sealed = true then none else some { unlockAt := b.unlockAt, sealed := true }
+  | .sealBond => if b.sealed = true then none else some { unlockAt := b.unlockAt, sealed := true }
   | .openPosition => if b.sealed = true then none else some b
   | .add => if b.sealed = true then none else some b
   | .claimFees => some b
@@ -79,7 +79,7 @@ theorem nothing_leaves_before_unlock (b b' : Bond) (op : Op) (h : step b op = so
     (now : Int) (hat : opNow op = some now ∨ opNow op = none) (hlocked : now < b.unlockAt) : moved op = 0 := by
   cases op with
   | extend t days => rfl
-  | seal => rfl
+  | sealBond => rfl
   | openPosition => rfl
   | add => rfl
   | claimFees => rfl
@@ -127,7 +127,7 @@ theorem step_unlock_mono (b b' : Bond) (op : Op) (h : step b op = some b') : b.u
   | extend now days =>
     have := extend_only_later b b' now days h
     omega
-  | seal =>
+  | sealBond =>
     have hs : (if b.sealed = true then none else some ({ unlockAt := b.unlockAt, sealed := true } : Bond)) = some b' := h
     by_cases hc : b.sealed = true
     · rw [if_pos hc] at hs
