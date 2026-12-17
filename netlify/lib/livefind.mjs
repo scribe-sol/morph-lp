@@ -69,9 +69,9 @@ export function pickPool({ override = "", ownerPools = [], meteora = [] } = {}) 
     // coin's 2% Backstop pool): the deepest, then the freshest
     .sort((a, b) => rank[a.source] - rank[b.source] || (a.source === "keeper" ? 0 : (tvl.get(b.pool) ?? -1) - (tvl.get(a.pool) ?? -1))
       || (Number(b.at) || 0) - (Number(a.at) || 0) || (tvl.get(b.pool) ?? -1) - (tvl.get(a.pool) ?? -1));
-  for (const p of mine) add(p.pool, p.source, p.at ? { at: Number(p.at) } : {});
+  for (const p of mine) add(p.pool, p.source, { ...(p.at ? { at: Number(p.at) } : {}), ...(p.keeper ? { keeper: p.keeper } : {}) });
   for (const p of meteora) add(p.pool, "meteora");
-  return pools.length ? { pool: pools[0].pool, source: pools[0].source, pools } : { pool: null, source: null, pools };
+  return pools.length ? { pool: pools[0].pool, source: pools[0].source, ...(pools[0].keeper ? { keeper: pools[0].keeper } : {}), pools } : { pool: null, source: null, pools };
 }
 
 /**
@@ -98,7 +98,7 @@ export async function ownerPoolsFor(mint, owner, meteora, deps = {}) {
   for (const h of hosted) {
     if (!h || !isB58(h.pool) || (h.owner !== owner && h.keeper !== owner) || !isPair(h.mintX, h.mintY)) continue;
     if (h.status === "failed") continue; // never ran
-    out.push({ pool: h.pool, source: "hosted", at: Number(h.updatedAt) || 0 });
+    out.push({ pool: h.pool, source: "hosted", at: Number(h.updatedAt) || 0, ...(isB58(h.keeper) && h.keeper !== owner ? { keeper: h.keeper } : {}) });
   }
   // keeper reports: pool:owner (a few at most per owner)
   const suffix = `:${owner}`;
