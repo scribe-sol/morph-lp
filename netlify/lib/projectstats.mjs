@@ -1,0 +1,422 @@
+// Project stats: the whole of Morph added up from what is stored, honestly. Pure: no network, no Blobs. The function
+// (netlify/functions/project-stats.mjs) reads the stores and passes them in; tests pass fixtures.
+//
+// Inputs (all optional except reports):
+//   reports    the latest signed keeper report per "<pool>:<keeper wallet>" (the "swarm" store)
+//   dailyKeys  the "swarm-daily" keys, "day:YYYY-MM-DD:<pool>:<keeper wallet>" (one per keeper per day it reported)
+//   coins      the "coins" registry: { pool, owner, mint, first, last } per deploy / re-morph build
+//   hosted     the "hosted" records: { owner, pool, keeper, mintX, mintY, status }
+//   referrals  the "referrals" records: { kind: "coin" | "lp", ref, mint, owner, at }
+//   guardianEvents  arrays of Morph Guardian events, one array per wallet (the "guardian" store, ev:<wallet>, last 50 each)
+//   backtests  { lp, coin }: results/evolution2/*.json
+//   symbols    { <mint>: "TICKER" } (best effort)
+//
+// Rules:
+//   - Only verified keepers count: a registered Morph coin (the "coins" registry key <pool>:<owner>) or a hosted keeper.
+//     Anyone can sign a report with their own wallet; it isn't counted unless Morph built or hosts that position.
+//   - One row per "<pool>:<keeper wallet>" (the store key; the newest report wins if a key repeats).
+//   - A hosted keeper's report is signed by its Turnkey keeper wallet; it is counted for the wallet that owns it.
+//   - "project" = keepers owned by the project's own wallets (the dev wallet); "users" = everyone else. Totals show both.
+//   - Each stat says what it is (definition), what time it covers (window) and how many keepers it rests on (n).
+//   - Anything the stored data can't support honestly is in notComputable, with what would have to be tracked.
+
+export const PROJECT = {
+  mint: "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe",
+  mainPool: "9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG",
+  backstopPool: "DJD7PcRvHXgftTFwgWV2mihbAMLsPrgKPNSVnPxKJ8vR",
+  wallets: ["DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX", "5SA3yJ8eip584DdijcQmNFzXT99dSZ2uFXpRhc9TRYSi"],
+};
+const SOL_MINT = "So11111111111111111111111111111111111111112";
+const HOUR = 3_600_000, DAY = 24 * HOUR;
+const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+const num = (x) => (x == null || x === "" ? null : Number.isFinite(Number(x)) ? Number(x) : null);
+const r6 = (x) => (x == null ? null : Math.round(x * 1e6) / 1e6);
+const r2 = (x) => (x == null ? null : Math.round(x * 100) / 100);
+const sum = (xs) => xs.reduce((t, x) => t + x, 0);
+export function median(xs) {
+  const a = xs.filter((x) => Number.isFinite(x)).sort((p, q) => p - q);
+  if (!a.length) return null;
+  const m = Math.floor(a.length / 2);
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+}
+const mean = (xs) => (xs.length ? sum(xs) / xs.length : null);
+const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
+
+/** One row per verified keeper position, with everything the stats need (no wallet addresses leave this module). */
+export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets = PROJECT.wallets, now = Date.now() }) {
+  const proj = new Set(projectWallets);
+  const hostedBy = new Map(); // "<pool>:<keeper wallet>" -> hosted record
+  for (const h of hosted || []) if (h && B58.test(h.pool || "") && B58.test(h.keeper || "")) hostedBy.set(`${h.pool}:${h.keeper}`, h);
+  const registered = new Map(); // "<pool>:<owner>" -> registry entry
+  for (const c of coins || []) if (c && B58.test(c.pool || "") && B58.test(c.owner || "")) registered.set(`${c.pool}:${c.owner}`, c);
+  const mintOfPool = new Map([[PROJECT.mainPool, PROJECT.mint], [PROJECT.backstopPool, PROJECT.mint]]);
+  for (const c of coins || []) if (c?.pool && B58.test(c.mint || "") && !mintOfPool.has(c.pool)) mintOfPool.set(c.pool, c.mint);
+  for (const h of hosted || []) if (h?.pool && !mintOfPool.has(h.pool)) { const m = h.mintX === SOL_MINT ? h.mintY : h.mintX; if (B58.test(m || "")) mintOfPool.set(h.pool, m); }
+
+  const latest = new Map(); let unverified = 0, bad = 0;
+  for (const r of reports || []) {
+    if (!r || r.none || !B58.test(r.pool || "") || !B58.test(r.owner || "") || !(num(r.at) > 0)) { bad++; continue; }
+    const key = `${r.pool}:${r.owner}`;
+    const prev = latest.get(key);
+    if (!prev || Number(r.at) > Number(prev.at)) latest.set(key, r);
+  }
+  // a keeper that runs the main pool and the 2% pool sends one report (pool = main, backstopPool = the 2% pool) whose
+  // Truth Card already covers both; a second report by the same wallet for that 2% pool would count it twice
+  const coveredBy = new Set();
+  for (const [key, r] of latest) if ((hostedBy.has(key) || registered.has(key)) && B58.test(r.backstopPool || "") && r.backstopPool !== r.pool) coveredBy.add(`${r.backstopPool}:${r.owner}`);
+  // two reports that each name the other's pool as their 2% pool: keep the newer one, never drop both
+  for (const k of [...coveredBy]) {
+    const a = latest.get(k), bk = a && `${a.backstopPool}:${a.owner}`;
+    if (bk && coveredBy.has(bk) && Number(a.at) >= Number(latest.get(bk)?.at)) coveredBy.delete(k);
+  }
+  const rows = []; let covered = 0;
+  for (const [key, r] of latest) {
+    const h = hostedBy.get(key), reg = registered.get(key);
+    if (!h && !reg) { unverified++; continue; }
+    if (coveredBy.has(key)) { covered++; continue; }
+    try {
+      const owner = h && B58.test(h.owner || "") ? h.owner : r.owner;
+      const t = r.armor?.truth && typeof r.armor.truth === "object" ? r.armor.truth : null;
+      const value = num(t?.valueSol), hold = num(t?.holdSol);
+      const truth = t && value != null && value >= 0 && hold != null && hold > 0 ? {
+        value, hold, out: Math.max(0, num(t.outSol) || 0), networkFees: Math.max(0, num(t.networkFeesSol) || 0), fees: Math.max(0, num(t.feesSol) || 0),
+        vsHoldReported: num(t.vsHoldSol), putIn: num(t.putInSol) || 0, creatorFees: num(t.creatorFeesSol) || 0, days: num(t.days), since: num(t.since),
+        compounds: num(t.compounds) || 0, compounded: num(t.compoundedSol) || 0,
+        hold5050: num(t.hold5050Sol), priceChangePct: num(t.priceChangePct),
+      } : null;
+      if (truth) {
+        // the value-weighted ledger: what the position is worth now plus what it sent out, minus the network fees it paid,
+        // against holding everything that went in (valued at today's price). This is exactly the keeper's own vsHoldSol.
+        truth.total = truth.value + truth.out - truth.networkFees;
+        truth.vsHold = truth.total - truth.hold;
+        truth.vsHoldPct = (truth.vsHold / truth.hold) * 100;
+        // what price moves did to the position (impermanent loss, plus anything else that isn't an LP fee or a network fee)
+        truth.priceMove = truth.vsHold - truth.fees + truth.networkFees;
+        truth.vs5050 = truth.hold5050 != null && truth.hold5050 > 0 ? truth.total - truth.hold5050 : null;
+      }
+      const range = r.armor?.range || {};
+      const rm = r.remorph && typeof r.remorph === "object" ? r.remorph : null;
+      const fs = r.feeSplit && typeof r.feeSplit === "object" ? r.feeSplit : null;
+      const regimes = [r.regime?.name, ...((Array.isArray(r.regime?.changes) ? r.regime.changes : []).flatMap((c) => [c?.from, c?.to]))].filter((x) => typeof x === "string");
+      const mint = (reg && B58.test(reg.mint || "") ? reg.mint : null) || mintOfPool.get(r.pool) || null;
+      rows.push({
+        // project if the owning wallet or the keeper wallet itself is one of ours (the owner's hosted keeper wallet is listed)
+        key, pool: r.pool, mint, owner, hosted: !!h, scope: proj.has(owner) || proj.has(r.owner) ? "project" : "users",
+        at: Number(r.at), age: now - Number(r.at), truth,
+        range: { pct24h: num(range.pct24h), pct7d: num(range.pct7d), pct30d: num(range.pct30d), trackedHours: num(range.trackedHours) || 0, rescues: num(range.rescues) || 0 },
+        remorph: rm ? { last24h: num(rm.last24h) || 0, cost24h: num(rm.costSol24h) || 0, fees24h: num(rm.feesSol24h) || 0, blocked: !!rm.blocked } : null,
+        instinct: r.instinct ? { fees: num(r.instinct.feesTotal), loss: num(r.instinct.lossTotal), since: num(r.instinct.since) } : null,
+        split: fs ? { toTreasury: num(fs.toTreasury) || 0, toReferrer: num(fs.toReferrer) || 0, toOwner: num(fs.toOwner) || 0, toPool: num(fs.toPool) || 0, referrer: B58.test(fs.referrer || "") } : null,
+        lastStand: r.lastStand ? { sol: num(r.lastStand.totalSol) || 0, burns: Array.isArray(r.lastStand.burns) ? r.lastStand.burns.length : 0 } : null,
+        launchOn: !!r.launch?.on,
+        ladder: !!r.ladder, ladderMoves: Array.isArray(r.ladder?.moves) ? r.ladder.moves.map((m) => num(m?.at)).filter((x) => x > 0) : [],
+        pump: regimes.includes("pump"), dump: regimes.includes("dump"),
+        history: Array.isArray(r.history) ? r.history : [],
+      });
+    } catch { bad++; } // one malformed report never takes the endpoint down
+  }
+  return { rows, unverified, bad, covered, stored: latest.size };
+}
+
+// ---------- the stats ----------
+
+const DEFAULTS = { windowDays: 7, freshHours: 2, runningMinutes: 30 };
+
+export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], hosted = [], referrals = [], guardianEvents = [], backtests = {}, symbols = {},
+  projectWallets = PROJECT.wallets, now = Date.now(), opts = {} } = {}) {
+  const o = { ...DEFAULTS, ...opts };
+  const W = o.windowDays * DAY;
+  const { rows, unverified, bad, covered, stored } = rowsFrom({ reports, coins, hosted, projectWallets, now });
+  const proj = new Set(projectWallets);
+  const inWin = rows.filter((r) => r.age <= W && r.age >= -10 * 60_000);
+  const fresh = rows.filter((r) => r.age <= o.freshHours * HOUR && r.age >= -10 * 60_000);
+  const winLabel = `latest report of each keeper that reported in the last ${o.windowDays} days`;
+  const freshLabel = `the 24 hours before each keeper's latest report (keepers that reported in the last ${o.freshHours} hours)`;
+  const stats = {};
+  const add = (id, group, label, unit, scope, val, def, window, extra = {}) => {
+    const { value, n = null, byScope, ...more } = typeof val === "object" && val && "value" in val ? val : { value: val };
+    stats[id] = { id, group, label, unit, scope, value, n, ...more, definition: def, window, ...(byScope ? { byScope } : {}), ...extra };
+  };
+  // a stat over keeper rows, for all keepers (headline) and split users / project
+  const scoped = (list, fn) => {
+    const one = (xs) => fn(xs);
+    const all = one(list), users = one(list.filter((r) => r.scope === "users")), project = one(list.filter((r) => r.scope === "project"));
+    return { ...all, byScope: { users, project } };
+  };
+  const T = (list) => list.filter((r) => r.truth);
+
+  // ---- the honest tripod: put in, fees captured, vs holding (net of price moves and network fees) ----
+  add("putInSol", "tripod", "Put in (valued at today's price)", "SOL", "all",
+    scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.hold))) : null, n: t.length }; }),
+    "Everything that went into the positions (the starting liquidity, SOL and coin added later, creator fees put in), valued at today's price: the 'just hold it' benchmark. Σ armor.truth.holdSol.", winLabel);
+  add("feesSol", "tripod", "LP fees captured", "SOL", "all",
+    scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.fees))) : null, n: t.length }; }),
+    "LP fees the positions earned since each keeper started its Truth Card. Σ armor.truth.feesSol.", winLabel);
+  const vsAgg = (xs) => {
+    const t = T(xs); if (!t.length) return { value: null, n: 0 };
+    const total = sum(t.map((r) => r.truth.total)), hold = sum(t.map((r) => r.truth.hold));
+    return { value: r6(total - hold), pct: r2(((total - hold) / hold) * 100), n: t.length, totalSol: r6(total), holdSol: r6(hold) };
+  };
+  add("vsHoldSol", "tripod", "Vs simply holding (net)", "SOL", "all", scoped(inWin, vsAgg),
+    "Value-weighted: Σ(valueSol + outSol − networkFeesSol) − Σ holdSol. Value now (unclaimed fees included) plus everything sent out, after network fees, against holding everything that went in. Fees, price moves (impermanent loss) and costs are all inside it. pct = that ÷ Σ holdSol.", winLabel);
+
+  // ---- performance ----
+  add("vsHoldMedianPct", "performance", "Vs holding, median keeper", "%", "all",
+    scoped(inWin, (xs) => { const t = T(xs); return { value: r2(median(t.map((r) => r.truth.vsHoldPct))), n: t.length, beating: t.filter((r) => r.truth.vsHold > 0).length }; }),
+    "The middle keeper's vs-holding %, each keeper weighted the same (a small position counts as much as a big one). beating = keepers ahead of holding.", winLabel);
+  add("priceMoveSol", "performance", "Price moves (impermanent loss)", "SOL", "all",
+    scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.priceMove))) : null, n: t.length }; }),
+    "Derived per keeper: vsHoldSol − feesSol + networkFeesSol, i.e. what's left of the result vs holding once LP fees and network fees are taken out. Mostly impermanent loss; it also holds anything else that isn't a fee (bin-array rent, rounding, and any SOL or coin withdrawn from a position, since withdrawals aren't recorded on the card). Negative = lost to price moves.", winLabel);
+  add("networkFeesSol", "performance", "Network fees paid", "SOL", "all",
+    scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.networkFees))) : null, n: t.length }; }),
+    "Solana transaction fees the keepers paid from their wallets since each Truth Card started. Σ armor.truth.networkFeesSol.", winLabel);
+  add("feesMinusIlSol", "performance", "Fees vs impermanent loss, net", "SOL", "all",
+    scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.fees + r.truth.priceMove))) : null, n: t.length }; }),
+    "LP fees plus the (usually negative) price-move figure, before network fees. Adding −network fees gives the vs-holding net. Per position: see positions[].feesSol and priceMoveSol.", winLabel);
+  add("vs5050Sol", "performance", "Vs holding 50/50", "SOL", "all",
+    scoped(inWin, (xs) => {
+      const t = T(xs).filter((r) => r.truth.vs5050 != null); if (!t.length) return { value: null, n: 0 };
+      const v = sum(t.map((r) => r.truth.vs5050)), h = sum(t.map((r) => r.truth.hold5050));
+      return { value: r6(v), pct: r2((v / h) * 100), n: t.length };
+    }), "Same ledger against a 50/50 SOL/coin hold of every deposit (armor.truth.hold5050Sol); keepers without that benchmark yet are left out.", winLabel);
+  add("swarmMeasuredSol", "performance", "Swarm-measured fees and price-move loss", "SOL", "all",
+    scoped(inWin, (xs) => {
+      const t = xs.filter((r) => r.instinct && r.instinct.fees != null); if (!t.length) return { value: null, n: 0 };
+      const f = sum(t.map((r) => r.instinct.fees || 0)), l = sum(t.map((r) => r.instinct.loss || 0));
+      return { value: r6(f - l), feesSol: r6(f), lossSol: r6(l), n: t.length };
+    }), "A second, independent reading: the Swarm's own all-time LP fee counter minus what it measured price moves taking (instinct.feesTotal − instinct.lossTotal), counted from when each Swarm started measuring loss. It is not the Truth Card window, so it won't match the tripod.", winLabel);
+  add("compoundedSol", "performance", "LP fees put back in (auto-compound)", "SOL", "all",
+    scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.compounded))) : null, n: t.length, compounds: sum(t.map((r) => r.truth.compounds)) }; }),
+    "LP fees claimed and put back into the shape. Σ armor.truth.compoundedSol (compounds = how many times).", winLabel);
+  for (const [k, h, list, w] of [["24h", 24, fresh, freshLabel], ["7d", 168, inWin, winLabel], ["30d", 720, inWin, winLabel]]) {
+    add(`inRange${k}`, "performance", `Time in range, ${k}`, "%", "all",
+      scoped(list, (xs) => { const v = xs.map((r) => r.range[`pct${k}`]).filter((x) => x != null); return { value: r2(median(v)), mean: r2(mean(v)), n: v.length }; }),
+      `Share of checked minutes price sat inside the keeper's shape over the ${h} hours before its report (armor.range.pct${k}); value = median keeper, mean also given. Keepers with under 5 checked minutes report nothing and are left out.`, w);
+  }
+  add("remorphs24h", "performance", "Re-morphs, last 24h", "count", "all",
+    scoped(fresh, (xs) => { const t = xs.filter((r) => r.remorph); return { value: t.length ? sum(t.map((r) => r.remorph.last24h)) : null, n: t.length }; }),
+    "Re-morphs that went through (something was sent) in the 24 hours before each keeper's report. Σ remorph.last24h.", freshLabel);
+  add("remorphCost24h", "performance", "Re-morph network cost, last 24h", "SOL", "all",
+    scoped(fresh, (xs) => {
+      const t = xs.filter((r) => r.remorph); const c = sum(t.map((r) => r.remorph.cost24h)), k = sum(t.map((r) => r.remorph.last24h));
+      return { value: t.length ? r6(c) : null, avgSol: k > 0 ? r6(c / k) : null, count: k, feesClaimedSol: t.length ? r6(sum(t.map((r) => r.remorph.fees24h))) : null, n: t.length };
+    }), "Σ remorph.costSol24h (network fees and bin-array rent of re-morphs); avgSol = cost ÷ re-morphs; feesClaimedSol = Σ remorph.feesSol24h (LP fees claimed in those 24h plus unclaimed now).", freshLabel);
+  add("costGateHeldNow", "performance", "Keepers held back by the cost gate right now", "count", "all",
+    scoped(fresh, (xs) => { const t = xs.filter((r) => r.remorph); return { value: t.length ? t.filter((r) => r.remorph.blocked).length : null, n: t.length }; }),
+    "Keepers whose latest report says a due re-morph was held back in the last 30 minutes (remorph.blocked set): it hadn't earned enough fees to pay for itself yet. A snapshot, not a running total.", freshLabel);
+  add("rangeRescues", "performance", "Range Rescues", "count", "all",
+    scoped(inWin, (xs) => ({ value: xs.length ? sum(xs.map((r) => r.range.rescues)) : null, n: xs.length })),
+    "Re-morphs Range Rescue made past the daily cap to get price back inside the shape, since each keeper started counting. Σ armor.range.rescues.", winLabel);
+
+  // ---- capital ----
+  const day1 = rows.filter((r) => r.age <= DAY && r.age >= -10 * 60_000);
+  add("tvlSol", "capital", "Value in Morph positions (TVL)", "SOL", "all",
+    scoped(day1, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.value))) : null, n: t.length }; }),
+    "What the positions are worth (SOL plus coin at the pool price, unclaimed fees included) as of each keeper's latest report, keepers that reported in the last 24 hours only (a keeper that stopped isn't counted as still holding). Σ armor.truth.valueSol.", "latest report of each keeper that reported in the last 24 hours");
+  add("positionSize", "capital", "Position size, median vs average", "SOL", "all",
+    scoped(inWin, (xs) => { const v = T(xs).map((r) => r.truth.value); return { value: r6(median(v)), average: r6(mean(v)), n: v.length }; }),
+    "value = median position (armor.truth.valueSol), average = mean. A big gap means a few large positions carry the total.", winLabel);
+  add("addedSol", "capital", "SOL added after tracking began", "SOL", "all",
+    scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.putIn))) : null, n: t.length }; }),
+    "SOL the keepers added from their wallets after each Truth Card started (armor.truth.putInSol). The starting deposit isn't in it (see notComputable: solDeposited).", winLabel);
+  add("creatorFeesSol", "capital", "Creator fees put into pools", "SOL", "all",
+    scoped(inWin, (xs) => { const t = T(xs); return { value: t.length ? r6(sum(t.map((r) => r.truth.creatorFees))) : null, n: t.length }; }),
+    "Creator fees the keepers claimed and put into the pool as liquidity (armor.truth.creatorFeesSol). They count as 'put in' on the holding side too, so they don't flatter vs holding.", winLabel);
+
+  // ---- traction ----
+  const walletSets = (xs) => ({ users: new Set(xs.filter((r) => r.scope === "users").map((r) => r.owner)), project: new Set(xs.filter((r) => r.scope === "project").map((r) => r.owner)) });
+  const walletStat = (xs) => { const s = walletSets(xs); return { value: s.users.size, n: xs.filter((r) => r.scope === "users").length, byScope: { users: { value: s.users.size }, project: { value: s.project.size } } }; };
+  add("walletsEver", "traction", "Wallets that ran a Morph keeper", "wallets", "users", walletStat(rows),
+    "Unique wallets with a verified keeper that signed at least one report (a hosted keeper counts for the wallet that owns it). n = keeper positions. Project wallets are left out of value.", "all stored reports, any age");
+  for (const [id, label, ms, w] of [["keepersRunningNow", "Keepers running now", o.runningMinutes * 60_000, `reported in the last ${o.runningMinutes} minutes`],
+    ["keepers24h", "Keepers that reported, last 24h", DAY, "reported in the last 24 hours"], ["keepers7d", "Keepers that reported, last 7 days", 7 * DAY, "reported in the last 7 days"]]) {
+    const xs = rows.filter((r) => r.age <= ms && r.age >= -10 * 60_000), s = walletSets(xs);
+    add(id, "traction", label, "keepers", "all", { value: xs.length, n: xs.length, byScope: { users: { value: xs.filter((r) => r.scope === "users").length, wallets: s.users.size }, project: { value: xs.filter((r) => r.scope === "project").length, wallets: s.project.size } } },
+      "Keeper positions whose signed report arrived in the window (actually running, not just downloaded). byScope.wallets = unique wallets.", w);
+  }
+  {
+    const s = (xs) => new Set(xs.map((r) => r.mint || r.pool));
+    const all = s(inWin), users = s(inWin.filter((r) => r.scope === "users")), project = s(inWin.filter((r) => r.scope === "project"));
+    add("coinsWithLiquidity", "traction", "Coins carrying Morph liquidity", "coins", "all", { value: all.size, n: inWin.length, byScope: { users: { value: users.size }, project: { value: project.size } } },
+      "Distinct coins (by mint, or pool when the mint isn't known) with a verified keeper that reported in the window.", winLabel);
+    const built = new Set((coins || []).filter((c) => B58.test(c?.mint || "")).map((c) => c.mint));
+    add("coinsBuilt", "traction", "Coins Morph has built liquidity for", "coins", "all", { value: built.size, n: (coins || []).length },
+      "Distinct coins in the deploy registry (a Morph deploy or re-morph was built for them). A build isn't proof it landed on-chain; coinsWithLiquidity is the stricter number.", "all time");
+  }
+  // first seen / retention from the daily snapshot keys (day:<YYYY-MM-DD>:<pool>:<keeper wallet>)
+  {
+    const okKeys = new Set(rows.map((r) => r.key)), rowBy = new Map(rows.map((r) => [r.key, r]));
+    const days = new Map(); // key -> Set(day)
+    for (const k of dailyKeys || []) {
+      const m = /^day:(\d{4}-\d{2}-\d{2}):([^:]+:[^:]+)$/.exec(typeof k === "string" ? k : k?.key || "");
+      if (!m || !okKeys.has(m[2])) continue;
+      if (!days.has(m[2])) days.set(m[2], new Set());
+      days.get(m[2]).add(m[1]);
+    }
+    const allDays = [...days.values()].flatMap((s) => [...s]).sort();
+    const start = allDays[0] || null;
+    // a wallet's first day = its earliest keeper's first day; wallets already running on the first tracked day aren't "new"
+    const firstOfWallet = new Map();
+    for (const [k, s] of days) {
+      const r = rowBy.get(k); if (r.scope !== "users") continue;
+      const f = [...s].sort()[0];
+      if (!firstOfWallet.has(r.owner) || f < firstOfWallet.get(r.owner)) firstOfWallet.set(r.owner, f);
+    }
+    const today = dayOf(now), perDay = [];
+    for (let i = 13; i >= 0; i--) {
+      const d = dayOf(now - i * DAY);
+      perDay.push({ day: d, wallets: start && d > start ? [...firstOfWallet.values()].filter((f) => f === d).length : null });
+    }
+    const last7 = perDay.slice(-7), prev7 = perDay.slice(-14, -7);
+    const tot = (xs) => (xs.every((x) => x.wallets == null) ? null : sum(xs.map((x) => x.wallets || 0)));
+    add("newWallets7d", "traction", "New wallets, last 7 days", "wallets", "users",
+      { value: tot(last7), n: firstOfWallet.size, previous7d: tot(prev7), perDay },
+      `User wallets whose first keeper report (daily snapshots) fell in the last 7 days. Wallets already reporting on the first tracked day (${start || "none yet"}) are never counted as new. perDay: null = before tracking.`,
+      `daily snapshots since ${start || "—"}`, { trackedSince: start });
+    // retention: keepers first seen 7+ days ago that still reported 7 or more days after that
+    const cohort = [];
+    for (const [k, s] of days) {
+      const f = [...s].sort()[0];
+      if (Date.parse(`${f}T00:00:00Z`) + 7 * DAY > Date.parse(`${today}T00:00:00Z`)) continue;
+      const r = rowBy.get(k), late = [...s].some((d) => Date.parse(`${d}T00:00:00Z`) >= Date.parse(`${f}T00:00:00Z`) + 7 * DAY) || r.at >= Date.parse(`${f}T00:00:00Z`) + 7 * DAY;
+      cohort.push({ scope: r.scope, late, now: r.age <= DAY });
+    }
+    const ret = (xs) => ({ value: xs.length ? r2((xs.filter((x) => x.late).length / xs.length) * 100) : null, n: xs.length, retained: xs.filter((x) => x.late).length, stillRunning24h: xs.filter((x) => x.now).length });
+    add("retention7d", "traction", "Keepers still reporting 7 days after they started", "%", "users",
+      { ...ret(cohort.filter((x) => x.scope === "users")), byScope: { all: ret(cohort), project: ret(cohort.filter((x) => x.scope === "project")) } },
+      "Of keepers first seen in the daily snapshots at least 7 days ago (n), the share that still reported 7 or more days after their first day. stillRunning24h = of those, reported in the last 24 hours.",
+      `daily snapshots since ${start || "—"}`);
+  }
+  {
+    const st = {}; for (const h of hosted || []) if (h?.status) st[h.status] = (st[h.status] || 0) + 1;
+    const users = (hosted || []).filter((h) => h && !proj.has(h.owner) && !proj.has(h.keeper));
+    add("hostedKeepers", "traction", "Hosted keepers (Morph Guardian) running", "keepers", "users",
+      { value: users.filter((h) => h.status === "running").length, n: users.length, byStatus: st },
+      "Hosted keeper records with status running (users only; byStatus counts every record, project included).", "now");
+  }
+
+  // ---- leaderboards (positions; never wallet addresses) ----
+  const posOf = (r) => ({
+    pool: r.pool, mint: r.mint, symbol: r.mint && symbols?.[r.mint] ? String(symbols[r.mint]).slice(0, 12) : null, scope: r.scope, hosted: r.hosted,
+    valueSol: r.truth ? r6(r.truth.value) : null, holdSol: r.truth ? r6(r.truth.hold) : null, feesSol: r.truth ? r6(r.truth.fees) : null,
+    priceMoveSol: r.truth ? r6(r.truth.priceMove) : null, networkFeesSol: r.truth ? r6(r.truth.networkFees) : null,
+    vsHoldSol: r.truth ? r6(r.truth.vsHold) : null, vsHoldPct: r.truth ? r2(r.truth.vsHoldPct) : null, days: r.truth?.days ?? null,
+    inRange7d: r.range.pct7d, pumpAndDump: r.pump && r.dump,
+  });
+  const pos = T(inWin).map(posOf);
+  const top = (xs, k, n = 5) => xs.slice().sort((a, b) => b[k] - a[k]).slice(0, n);
+  const lbWeek = inWin.filter((r) => r.range.pct7d != null && r.range.trackedHours >= 168);
+  const leaderboards = {
+    topByFees: top(pos, "feesSol"),
+    topByVsHoldPct: top(pos.filter((p) => (p.days ?? 0) >= 1), "vsHoldPct"),
+    biggestWin: { users: top(pos.filter((p) => p.scope === "users"), "vsHoldSol", 1)[0] || null, all: top(pos, "vsHoldSol", 1)[0] || null },
+    biggestLoss: { users: pos.filter((p) => p.scope === "users").sort((a, b) => a.vsHoldSol - b.vsHoldSol)[0] || null, all: pos.slice().sort((a, b) => a.vsHoldSol - b.vsHoldSol)[0] || null },
+    inRange90Week: lbWeek.filter((r) => r.range.pct7d > 90).map(posOf),
+    pumpAndDump: inWin.filter((r) => r.pump && r.dump).map(posOf),
+  };
+  add("inRange90Week", "leaderboard", "Coins kept over 90% in range for a week", "keepers", "all",
+    { value: leaderboards.inRange90Week.length, n: lbWeek.length },
+    "Keepers whose 7-day time in range (armor.range.pct7d) is above 90%, out of keepers with at least 168 hourly range buckets (n) so the week is really covered.", winLabel);
+  add("pumpAndDump", "leaderboard", "Coins that went through a pump and a dump with the keeper on", "keepers", "all",
+    { value: leaderboards.pumpAndDump.length, n: inWin.length },
+    "Keepers whose own regime reader confirmed both a 'pump' and a 'dump' (15%+ moves) while running: the current regime plus its last 6 changes (regime.name, regime.changes). Older changes drop off, so this can undercount.", winLabel);
+
+  // ---- engine ----
+  const bt = (b) => b?.evolved?.test ? {
+    medianOfCoinsPct: num(b.evolved.test.medianOfCoinsPct), medianAllWindowsPct: num(b.evolved.test.medianAllWindowsPct), breakEvenPct: num(b.evolved.test.breakEvenPct),
+    windows: num(b.evolved.test.windows), coins: Array.isArray(b.testCoins) ? b.testCoins.length : (b.evolved.test.perCoin || []).length,
+    oldMorphMedianOfCoinsPct: num(b.oldMorph?.test?.medianOfCoinsPct), generatedAt: b.generatedAt || null,
+  } : null;
+  const lp = bt(backtests.lp), coinMode = bt(backtests.coin);
+  add("evolution2MedianPct", "engine", "Evolution 2 policy, median vs holding 50/50 (backtest)", "%", "all",
+    { value: lp?.medianOfCoinsPct ?? null, n: lp?.coins ?? 0, lp, coin: coinMode },
+    "Published backtest on coins the policy never trained on (results/evolution2/lp.json, evolved.test.medianOfCoinsPct): the median coin's median weekly result against holding 50/50. breakEvenPct = weeks at or above holding. coin = the stay-in-the-pool variant.",
+    lp?.generatedAt ? `backtest generated ${lp.generatedAt.slice(0, 10)}` : "backtest");
+  {
+    const ids = ["scalper", "flank", "backstop"];
+    const wins = { scalper: 0, flank: 0, backstop: 0 }, gaps = []; let judged = 0;
+    for (const r of inWin) {
+      const seen = new Set();
+      for (const g of r.history) {
+        if (!g || seen.has(g.generation)) continue; seen.add(g.generation);
+        const w = g.weightsBefore || {}, net = g.net || {};
+        const adj = ids.map((id) => ({ id, net: num(net[id]), w: num(w[id]) })).filter((x) => x.net != null && x.w > 0).map((x) => ({ ...x, per: x.net / x.w }));
+        if (adj.length < 2 || adj.every((x) => x.net === 0)) continue; // asleep / nothing happened: no winner
+        judged++;
+        const best = adj.reduce((a, b) => (b.per > a.per ? b : a));
+        wins[best.id]++;
+        gaps.push(Math.max(...adj.map((x) => x.net)) - Math.min(...adj.map((x) => x.net)));
+      }
+    }
+    add("swarmWinRates", "engine", "Swarm agent win rates", "%", "all",
+      { value: judged ? Object.fromEntries(ids.map((id) => [id, r2((wins[id] / judged) * 100)])) : null, n: judged, wins },
+      "Share of judged generations each agent won: highest net (LP fees minus price-move loss) per unit of the liquidity share it held (history[].net ÷ history[].weightsBefore). Each report keeps its last 12 generations; generations where nothing happened are skipped. n = generations.", winLabel);
+    add("fittestSpreadSol", "engine", "Fittest-agent spread", "SOL", "all",
+      { value: r6(median(gaps)), n: gaps.length, max: gaps.length ? r6(Math.max(...gaps)) : null },
+      "Median, over judged generations, of the best agent's net minus the worst agent's net, in SOL (history[].net). Raw SOL: agents hold different shares, so part of a gap is size, not skill.", winLabel);
+  }
+
+  // ---- other ----
+  add("launchArmorOnNow", "other", "Keepers in Launch Armor right now", "keepers", "all",
+    scoped(rows.filter((r) => r.age <= DAY), (xs) => ({ value: xs.filter((r) => r.launchOn).length, n: xs.length })),
+    "Keepers whose latest report says the launch phase is on (launch.on). A snapshot; lifetime activations aren't tracked (see notComputable).", "reported in the last 24 hours");
+  {
+    const evs = (guardianEvents || []).flatMap((x) => (Array.isArray(x) ? x : [])).filter((e) => e && e.kind === "pull");
+    const capped = (guardianEvents || []).some((x) => Array.isArray(x) && x.length >= 50);
+    add("guardianPulls", "other", "Morph Guardian pulls (dump protection)", "pulls", "all",
+      { value: evs.length, n: (guardianEvents || []).length, ok: evs.filter((e) => e.ok).length, last7d: evs.filter((e) => now - num(e.at) <= 7 * DAY).length, capped },
+      "Times Morph Guardian pulled a position on a fast drop (guardian events of kind 'pull'; ok = the pull's transactions went through). n = wallets with events. The store keeps the last 50 events per wallet; capped = some wallet hit that, so the total can undercount.", "stored Guardian events");
+  }
+  {
+    const recent = inWin.flatMap((r) => r.ladderMoves.filter((t) => now - t <= 7 * DAY));
+    const maybeMore = inWin.some((r) => r.ladderMoves.length >= 6 && r.ladderMoves.every((t) => now - t <= 7 * DAY));
+    add("ladderMoves7d", "other", "Fee Ladder moves (1% ↔ 2% pool), last 7 days", "moves", "all",
+      { value: recent.length, n: inWin.filter((r) => r.ladder).length, lowerBound: maybeMore },
+      "Fee Ladder moves between the main pool and the 2% pool in the last 7 days (ladder.moves[].at). Reports keep the last 6 moves; lowerBound = a keeper's last 6 all fall inside the week, so there may be more.", winLabel);
+  }
+  {
+    const all = rows; // fee-split counters are lifetime totals: every verified keeper's latest report, any age
+    const fsRows = all.filter((r) => r.split);
+    const refs = (referrals || []).filter(Boolean);
+    add("treasuryPaidSol", "other", "Treasury share paid (LP fee split)", "SOL", "all",
+      { value: fsRows.length ? r6(sum(fsRows.map((r) => r.split.toTreasury))) : null, n: fsRows.length, referrerPaidSol: fsRows.length ? r6(sum(fsRows.map((r) => r.split.toReferrer))) : null },
+      "SOL the keepers have sent to the Morph treasury (feeSplit.toTreasury) and to referrers (feeSplit.toReferrer). Coin paid in the coin itself isn't added in (different coins can't be summed).", "all stored reports, any age");
+    add("referrals", "other", "Referred keepers", "keepers", "all",
+      { value: refs.filter((x) => x.kind === "lp").length, n: refs.length, coinsReferred: refs.filter((x) => x.kind === "coin").length, keepersPayingReferrer: fsRows.filter((r) => r.split.referrer).length },
+      "LP keepers saved with a referrer (referrals store, kind lp); coinsReferred = coins whose dev deployed through a link; keepersPayingReferrer = reports naming a referrer.", "all time");
+    add("ownerShareSol", "other", "LP fees kept by keeper owners (fee split)", "SOL", "all",
+      scoped(fsRows, (xs) => ({ value: xs.length ? r6(sum(xs.map((r) => r.split.toOwner))) : null, n: xs.length })),
+      "The owner's share of LP fees under a fee split, left in the owner's wallet instead of going back into the pool (feeSplit.toOwner, valued at the time). Only keepers with a fee split report it.", "all stored reports, any age");
+    const ls = all.filter((r) => r.lastStand);
+    add("lastStandBurnSol", "other", "Last Stand burns", "SOL", "all",
+      scoped(ls, (xs) => ({ value: xs.length ? r6(sum(xs.map((r) => r.lastStand.sol))) : null, n: xs.length })),
+      "Coin burned by Last Stand during slow bleeds, valued in SOL at the time of each burn (lastStand.totalSol).", "all stored reports, any age");
+  }
+
+  const positions = pos.sort((a, b) => b.valueSol - a.valueSol);
+  return {
+    v: 1, at: now,
+    window: { days: o.windowDays, freshHours: o.freshHours, runningMinutes: o.runningMinutes },
+    scope: { project: "keepers owned by the project's own wallets (the dev wallet, which runs the main pool and the 2% pool, and the owner's hosted keeper wallet)", users: "every other verified keeper", projectPools: [PROJECT.mainPool, PROJECT.backstopPool] },
+    sample: { stored, verified: rows.length, unverified, malformed: bad, coveredByMainReport: covered, inWindow: { all: inWin.length, users: inWin.filter((r) => r.scope === "users").length, project: inWin.filter((r) => r.scope === "project").length }, withTruthCard: T(inWin).length },
+    tripod: ["putInSol", "feesSol", "vsHoldSol"],
+    stats, leaderboards, positions,
+    notComputable: NOT_COMPUTABLE,
+  };
+}
+
+export const NOT_COMPUTABLE = [
+  { id: "solDeposited", label: "Total SOL deposited by users (at the time)", reason: "The Truth Card publishes what went in valued at today's price (holdSol) and SOL added later (putInSol), but not the starting deposit at its own price.", needs: "Add baseSol, baseCoin and startPrice (or the deposit) to armor.truth in the keeper report." },
+  { id: "poolsCreated", label: "Pools created by Morph for coins that had none", reason: "/api/create-pool builds the transaction but records nothing, and nothing confirms it landed.", needs: "Record each landed pool creation (pool, mint, at) in a store, checked on-chain." },
+  { id: "remorphsTotal", label: "Total re-morphs executed (all time)", reason: "Reports carry re-morphs in the last 24 hours only (remorph.last24h); the daily snapshot doesn't keep it.", needs: "A lifetime counter in remorph (e.g. remorph.total), or last24h saved in each daily snapshot." },
+  { id: "remorphsBlockedTotal", label: "Re-morphs blocked by the cost gate (total)", reason: "The keeper counts them (state.remorph.blockedCount) but doesn't publish the count; the report only says whether one was held back in the last 30 minutes.", needs: "Add blockedCount to remorphReport (keeper-src/remorph.mjs)." },
+  { id: "launchArmorActivations", label: "Launch Armor activations (total)", reason: "The report shows only whether the launch phase is on now.", needs: "A lifetime count in launchReport, or the server recording each new launch.since it sees." },
+  { id: "feeLadderSwitchesTotal", label: "Fee Ladder switches per coin (total)", reason: "Reports keep the last 6 moves only.", needs: "A lifetime move counter in ladderReport." },
+  { id: "fees2pctVs1pct", label: "2% pool vs 1% pool fee revenue", reason: "LP fees are reported per agent and in total, not per pool.", needs: "Split feesTotal by pool (main vs backstopPool) in the report." },
+  { id: "holderCount", label: "Holder count of managed coins", reason: "No store holds holder counts; it needs an on-chain or indexer lookup per coin.", needs: "A cached per-mint holder count (e.g. daily, from the coin reader /api/coin)." },
+  { id: "volumeThroughMorph", label: "Volume through Morph-managed pools", reason: "Pool volume is everyone's volume, not Morph's; how much of it filled against Morph positions isn't measured.", needs: "Per-position swap fill accounting (fees earned ÷ fee rate gives an estimate, which these stats won't publish as volume)." },
+  { id: "creatorFeesToDev", label: "Creator fees to the community vs the dev", reason: "Keepers put every creator fee they claim into the pool (creatorFeesSol is that side). Creator fees a dev claims outside the keeper aren't seen.", needs: "Read each coin's creator-fee claims on-chain and compare with what keepers put in." },
+  { id: "solReturned", label: "SOL returned to users (claims + refunds)", reason: "Withdrawals (hosted or local) don't record amounts. Only the fee-split owner share is reported (see ownerShareSol).", needs: "Record withdrawal amounts (the Guardian's withdraw update, and the keeper's withdraw)." },
+  { id: "evolvedVsPreset", label: "Evolved shape vs best Meteora preset (Spot / Curve / Bid-Ask) across N coins", reason: "`morph evolve` compares against the presets per run, but no batch over many coins has been published.", needs: "Run it over the coin set and publish the results JSON (like results/evolution2), then read it here." },
+];
