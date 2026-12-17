@@ -1,0 +1,57 @@
+name: Proofs
+# Every push: build the Lean 4 proofs in proofs/ (plain Lean core, no Mathlib). The build fails if any proof is
+# missing or wrong. It also fails on any `sorry`, `admit`, `axiom` or `native_decide` in the proof files, and if any
+# listed property rests on anything but Lean's three standard axioms (propext, Classical.choice, Quot.sound).
+# The proofs cover the rules as written (see proofs/README.md for the assumptions); they are not an audit.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: proofs-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: No sorry, no admit, no axiom, no native_decide
+        run: |
+          if grep -rnE '\bsorry\b|\badmit\b|\baxiom\b|native_decide' proofs/Proofs.lean proofs/Proofs; then
+            echo "::error::proofs/ must not contain sorry, admit, axiom or native_decide"
+            exit 1
+          fi
+          if grep -rn '^import Mathlib' proofs/Proofs.lean proofs/Proofs; then
+            echo "::error::the proofs use plain Lean 4 core only"
+            exit 1
+          fi
+      - name: Build the proofs (lake build)
+        uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: proofs
+          auto-config: false
+          build: true
+          test: false
+          lint: false
+          use-mathlib-cache: false
+      - name: Every listed property, and the axioms it rests on
+        working-directory: proofs
+        run: |
+          set -o pipefail
+          out=$(lake env lean Axioms.lean 2>&1) || { echo "$out"; echo "::error::Axioms.lean failed"; exit 1; }
+          echo "$out"
+          flat=$(echo "$out" | tr '\n' ' ')
+          bad=$(echo "$flat" | grep -oE 'depends on axioms: \[[^]]*\]' | sed -E 's/.*\[(.*)\]/\1/' | tr ',' '\n' | tr -d ' ' | grep -v '^$' | grep -vxE 'propext|Classical\.choice|Quot\.sound' || true)
+          if [ -n "$bad" ]; then echo "::error::unexpected axioms: $bad"; exit 1; fi
+          n=$(echo "$flat" | grep -oE "depends on axioms|does not depend on any axioms" | wc -l)
+          want=$(grep -c '^#print axioms' Axioms.lean)
+          if [ "$n" -ne "$want" ]; then echo "::error::expected $want axiom reports, got $n"; exit 1; fi
+          if [ "$want" -lt 10 ]; then echo "::error::fewer than 10 properties"; exit 1; fi
+          {
+            echo "### Morph proofs: $want properties proved"
+            echo
+            grep '^#print axioms' Axioms.lean | sed -E 's/^#print axioms Morph\./- /'
+          } >> "$GITHUB_STEP_SUMMARY"
