@@ -34,6 +34,7 @@ export function plain(x, d) {
 }
 const signed = (x, d) => { const p = plain(x, d); return (Number(x) > 0 && p !== "0" ? "+" : "") + p; };
 const sol = (x) => `${plain(x)} SOL`;
+const usd = (x) => `$${plain(x, Math.abs(Number(x)) >= 100 ? 0 : 2)}`;
 const pct = (x) => `${signed(x, 2)}%`;
 const short = (a) => (a ? `${a.slice(0, 4)}…${a.slice(-4)}` : "?");
 const coinName = (p) => (!p ? "?" : p.mint === CA ? "Morph" : p.symbol ? String(p.symbol).replace(/^\$/, "") : short(p.mint || p.pool));
@@ -94,6 +95,16 @@ function traction(s) {
   const st = s.stats || {};
   const c = pick([
     { id: "keepers24h", ok: ok(st.keepers24h) && st.keepers24h.value > 0, t: () => `Keepers actually running (reported in the last 24h): ${plain(st.keepers24h.value, 0)}${st.keepers24h.byScope?.users ? `, ${plain(st.keepers24h.byScope.users.wallets ?? 0, 0)} user wallet${st.keepers24h.byScope.users.wallets === 1 ? "" : "s"}` : ""}` },
+    // pool volume is everyone's trading in those pools (never "volume through Morph"); a floor says "at least"
+    ...(() => {
+      const w = st.volume7dUsd, d = st.volume24hUsd, atLeast = (x) => (x.note ? "at least " : "");
+      if (ok(w) && w.value > 0) return [{ id: "volume7dUsd", ok: true, t: () => `Traded in pools Morph manages, ${w.trackedSince ? `since ${w.trackedSince}` : "last 7 days"}: ${atLeast(w)}${usd(w.value)} (all traders, not only Morph; days a Morph keeper ran there)` }];
+      return [{ id: "volume24hUsd", ok: ok(d) && d.value > 0, t: () => `Traded in pools Morph manages, last 24h: ${atLeast(d)}${usd(d.value)} (all traders, not only Morph)` }];
+    })(),
+    { id: "newPositions7d", ok: ok(st.newPositions7d) && st.newPositions7d.value > 0, t: () => {
+      const p = st.newPositions7d, q = st.newPositions24h, part = (p.perDay || []).slice(-7).some((x) => x.positions == null) && p.trackedSince;
+      return `New Morph LP positions ${part ? `since ${p.trackedSince}` : "this week"}: ${plain(p.value, 0)}${ok(q) ? `, ${q.note ? "at least " : ""}${plain(q.value, 0)} in the last 24h` : ""}`;
+    } },
     { id: "walletsEver", ok: ok(st.walletsEver), t: () => `Wallets that have run a Morph keeper: ${plain(st.walletsEver.value, 0)} (our own left out)` },
     { id: "coinsWithLiquidity", ok: ok(st.coinsWithLiquidity) && st.coinsWithLiquidity.value > 0, t: () => `Coins carrying Morph liquidity: ${plain(st.coinsWithLiquidity.value, 0)}` },
     { id: "newWallets7d", ok: ok(st.newWallets7d), t: () => `New wallets this week: ${plain(st.newWallets7d.value, 0)}${st.newWallets7d.previous7d != null ? ` (week before: ${plain(st.newWallets7d.previous7d, 0)})` : ""}` },
