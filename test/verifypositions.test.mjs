@@ -48,8 +48,9 @@ test("positionValueSol: amounts plus unclaimed fees, coin valued at the active p
     const r = await positionValueSol(mockPool({ coinIsX, holdings }), U1);
     assert.equal(r.positions, 2);
     assert.ok(Math.abs(r.valueSol - 1.02) < 1e-9, `${coinIsX} ${r.valueSol}`);
+    assert.ok(Math.abs(r.feesSol - 0.02) < 1e-9, `${coinIsX} fees ${r.feesSol}`); // the unclaimed fees inside it
   }
-  assert.deepEqual(await positionValueSol(mockPool({ holdings }), U2), { valueSol: 0, positions: 0 });
+  assert.deepEqual(await positionValueSol(mockPool({ holdings }), U2), { valueSol: 0, feesSol: 0, positions: 0, priceSol: 0.001, inRange: null });
   const usdc = mockPool({ holdings });
   usdc.tokenY.publicKey = pk(addr("U"));
   await assert.rejects(positionValueSol(usdc, U1), (e) => e.reason === "notSolPair");
@@ -110,13 +111,18 @@ test("cache: a look is reused for an hour (no RPC), new reports are judged again
   assert.equal(calls.positions, 2); assert.equal(r.verdicts.get(k).via, "checked");
 });
 
-test("sticky: a report that passed keeps passing after the keeper stops and withdraws (no RPC for it)", async () => {
+test("sticky: a report that passed keeps passing after the keeper stops and withdraws (its chain value is refreshed, the pass stays)", async () => {
   const calls = {}, cache = memCache(), k = `${P1}:${U1}`, at = NOW - 5 * MIN;
   const pools = { [P1]: mockPool({ holdings: { [U1]: [{ sol: 1 }] }, calls }) };
   await verifyKeepers({ candidates: [cand(k, { at })], cache, loadPool: loader(pools, calls), now: NOW });
+  // within the hour: no RPC for a sticky pass
+  const r0 = await verifyKeepers({ candidates: [cand(k, { at })], cache, loadPool: loader(pools, calls), now: NOW + 30 * MIN });
+  assert.equal(r0.verdicts.get(k).via, "sticky"); assert.equal(calls.positions, 1); assert.equal(r0.verdicts.get(k).chainSol, 1);
   const empty = { [P1]: mockPool({ holdings: {}, calls }) };
   const r = await verifyKeepers({ candidates: [cand(k, { at })], cache, loadPool: loader(empty, calls), now: NOW + 3 * DAY });
-  assert.equal(r.verdicts.get(k).ok, true); assert.equal(r.verdicts.get(k).via, "sticky"); assert.equal(calls.positions, 1);
+  assert.equal(r.verdicts.get(k).ok, true); assert.equal(r.verdicts.get(k).via, "sticky"); assert.equal(calls.positions, 2);
+  // the look found nothing: the pass keeps the value its report was backed by (and when that was measured)
+  assert.deepEqual([r.verdicts.get(k).chainSol, r.verdicts.get(k).chainAt], [1, NOW]);
   // a NEW report after the withdrawal isn't sticky: it is looked at and fails
   const r2 = await verifyKeepers({ candidates: [cand(k, { at: NOW + 3 * DAY })], cache, loadPool: loader(empty, calls), now: NOW + 3 * DAY + MIN });
   assert.equal(r2.verdicts.get(k).reason, "noPositions");
