@@ -32,7 +32,7 @@
 </nav></header>
 <main class="wrap doc">
   <nav aria-label="Docs sections">
-    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#hosted">Run it here</a><a href="#settings">Keeper settings</a><a href="#sol-wall">SOL-only wall (beta)</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#genome">Shape Genome</a><a href="#inherit">Inherited newborns</a><a href="#copy-swarm">Copy-Swarm</a><a href="#router">Multi-pool Router</a><a href="#api">API and webhooks</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#discover">Discover</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#hook">Morph Hook (beta)</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#cli">CLI</a>
+    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#hosted">Run it here</a><a href="#settings">Keeper settings</a><a href="#sol-wall">SOL-only wall (beta)</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#genome">Shape Genome</a><a href="#inherit">Inherited newborns</a><a href="#copy-swarm">Copy-Swarm</a><a href="#router">Multi-pool Router</a><a href="#api">API and webhooks</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#discover">Discover</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#hook">Morph Hook (beta)</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#proofs">Proofs</a><a href="#cli">CLI</a>
   </nav>
   <article>
     <h2 id="start">Quick start</h2>
@@ -453,6 +453,58 @@ await addWebhook(signer, { owner: window.solana.publicKey.toBase58(), url: "http
       <li>Positions are standard Meteora positions owned by your wallet. You can close them on Meteora any time.</li>
       <li>The simulator is a model of DLMM, not a replay of Meteora's on-chain math, and past trading doesn't predict future trading.</li>
       <li>Liquidity can lose money compared with just holding, especially when the price moves a lot. Start small. Nothing here is financial advice.</li>
+    </ul>
+
+    <h2 id="proofs">Proofs</h2>
+    <p>The money rules are written as small models in <a href="https://lean-lang.org">Lean 4</a>, a proof checker, and proved. Status: <b>checked by CI on every push</b>. The proofs, what each one models and its assumptions are in <a href="https://github.com/scribe-sol/morph-lp/tree/main/proofs">proofs/</a>; a test runs the real JavaScript on thousands of generated cases to check it matches each model, and checks that the Bond program and the Turnkey policy still say what their models say.</p>
+    <p>What this means: the rules as written have these properties, under the stated assumptions. Many are direct readings of one rule; writing them down exactly and testing the code against them is the point. It doesn't cover the rest of the code, the libraries, the chain or Turnkey, and it is not an audit.</p>
+    <h3>Keeper brakes</h3>
+    <ul>
+      <li>After the daily limit of re-morphs, only safety moves (putting funds back, withdrawals) and a Range Rescue while price is outside the shape go ahead.</li>
+      <li>Any other re-morph stays within the daily limit.</li>
+      <li>After a failed attempt, only safety moves go ahead until the back-off ends.</li>
+      <li>An optional re-morph waits the minimum time and until the LP fees since the last one are at least payback × its cost.</li>
+      <li>With payback at least 1 (default 1.5), an optional re-morph only happens when the fees earned cover its cost.</li>
+    </ul>
+    <h3>Transaction guards</h3>
+    <ul>
+      <li>The keeper's check on the transactions the website builds only lets payouts (transfers, withdrawals, fee claims, refunds) go to the keeper's own wallet and its own token accounts.</li>
+      <li>The keeper never signs a token transfer, approval or authority change.</li>
+      <li>A hosted keeper (Run it here) can only pay out to its own accounts or the owner's.</li>
+      <li>SOL from a hosted keeper goes only to its own wrapped-SOL account or the owner's wallet.</li>
+      <li>Coin from a hosted keeper goes only to the owner's own coin account.</li>
+      <li>A fee split never pays more in total than the caps the keeper sets from what is owed (treasury and referrer together).</li>
+      <li>Each SOL transfer in a fee split is within the SOL cap.</li>
+      <li>Each coin transfer in a fee split is within the coin cap.</li>
+      <li>A fee split pays only the treasury, or the referrer when there is one.</li>
+      <li>A fee split never pays the paying wallet itself.</li>
+    </ul>
+    <h3>Shape math</h3>
+    <ul>
+      <li>A shape puts no coin in bins wholly below the price.</li>
+      <li>A shape puts no SOL in bins wholly above the price.</li>
+      <li>Spread across a shape's legs and rounded down, the coin put in never adds up to more than the coin there is to place.</li>
+      <li>The same for SOL.</li>
+      <li>The Liquidity Bond places SOL strictly below the price and coin strictly above it.</li>
+      <li>The Bond program accepts one side per add: coin only above the price, SOL only below it.</li>
+      <li>A Bond add never touches the active bin.</li>
+    </ul>
+    <h3>Liquidity Bond</h3>
+    <ul>
+      <li>Nothing can be withdrawn from a bond's vault before the unlock date.</li>
+      <li>No liquidity can be removed from a bond's positions before the unlock date.</li>
+      <li>Nothing the program accepts before the unlock date moves locked liquidity out.</li>
+      <li>Extending a lock always moves the unlock date later.</li>
+      <li>Over any sequence of instructions, the unlock date never moves earlier.</li>
+    </ul>
+    <h3>SOL-only wall</h3>
+    <ul>
+      <li>Bought coin is offered again only at or above its average cost.</li>
+      <li>At the price it is offered at, any amount of that coin fetches at least what it cost on average.</li>
+      <li>Coin taken from the wallet for an offer is never more than the bought coin proven to be there, so the rest of the wallet's coin (dev bag, parked coin) is left alone.</li>
+      <li>The re-offer never offers more coin than the wall bought.</li>
+      <li>With re-offer off, bought coin is never offered.</li>
+      <li>After an open, the wall's record of coin in the pool never exceeds the coin it bought.</li>
     </ul>
 
     <h2 id="cli">CLI</h2>
