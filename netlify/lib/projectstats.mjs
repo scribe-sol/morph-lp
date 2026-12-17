@@ -52,7 +52,8 @@
 //     false: the Arena's "checking history"; counted here as before). Hosted and the project's keepers aren't checked:
 //     Morph Guardian signs hosted reports, and the project's own are trusted.
 //   - Pool volume (volume24hUsd, volume7dUsd) is everyone's trading in the pools verified keepers run, never "volume
-//     through Morph". Only pools of verified rows count (an entry for any other pool is ignored), a users' pool only if
+//     through Morph". Only pools of verified rows count (an entry for any other pool is ignored), any pool but the MORPH
+//     main and 2% pools (the project's other pools included) only if
 //     the verified Morph liquidity in it is at least MIN_POOL_SHARE of its TVL (a dust position in a busy pool can't
 //     borrow that pool's volume; that liquidity is the smaller of the on-chain value and the Truth Card's), a users' 2%
 //     pool only if Meteora shows it is the same pair as the main pool (report.backstopPool is self-reported), 24h counts
@@ -312,7 +313,7 @@ export function daysByKey(dailyKeys, okKeys) {
 // ---------- pool volume (Meteora's numbers for the pools Morph's keepers run; netlify/lib/poolvolume.mjs reads them) ----------
 // A users' pool counts only when the verified Morph liquidity in it is at least this share of the pool's TVL (Meteora's
 // tvl, in SOL at the pool's own SOL price): a keeper with a dust position in a big pool doesn't make that pool's volume
-// "traded in pools Morph manages". The project's own pools always count.
+// "traded in pools Morph manages". The MORPH main and 2% pools always count; every other pool, the project's included, needs the share.
 export const MIN_POOL_SHARE = 0.05;
 
 /**
@@ -656,7 +657,9 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
       if (!e || typeof e !== "object") return { why: pv ? "notFetched" : "apiNotRead" };
       if (e.ok !== true) return { why: typeof e.error === "string" && /^[a-zA-Z]{1,24}$/.test(e.error) ? e.error : "apiError" };
       if (num(e.vol24Usd) == null) return { why: "missingFields" };
-      if (mp.scope === "users") {
+      // the share rule applies to every pool but the MORPH pools themselves (main and 2%): a project keeper with 1 SOL in
+      // another coin's busy pool (e.g. a showcase) must not add that pool's whole volume
+      if (mp.scope === "users" || !(mp.pool === PROJECT.mainPool || mp.pool === PROJECT.backstopPool)) {
         const su = solUsdOf(e), tvl = num(e.tvlUsd);
         if (!su || !(tvl > 0)) return { why: "shareUnknown" };
         if (mp.sol / (tvl / su) < MIN_POOL_SHARE) return { why: "morphShareBelowMin" };
@@ -739,7 +742,7 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
       for (const x of [all, users, project]) delete x._got;
       return { ...all, byScope: { users, project } };
     };
-    const def = "Everyone's trading (all traders, not only Morph's, and not volume Morph caused) in the Meteora DLMM pools that verified Morph keepers run: each keeper's main pool and its 2% pool (a users' 2% pool only when Meteora shows it is the same pair as the main pool). Meteora's own figures, in USD (https://dlmm.datapi.meteora.ag/pools/<pool>); valueSol = the same at each pool's SOL price. A users' pool counts only if the verified Morph liquidity in it (the smaller of the on-chain value and the keeper's Truth Card) is at least " + MIN_POOL_SHARE * 100 + "% of the pool's TVL; ours always count. n = pools counted, of = pools Morph's keepers run; leftOut says why the rest aren't in it.";
+    const def = "Everyone's trading (all traders, not only Morph's, and not volume Morph caused) in the Meteora DLMM pools that verified Morph keepers run: each keeper's main pool and its 2% pool (a users' 2% pool only when Meteora shows it is the same pair as the main pool). Meteora's own figures, in USD (https://dlmm.datapi.meteora.ag/pools/<pool>); valueSol = the same at each pool's SOL price. A users' pool counts only if the verified Morph liquidity in it (the smaller of the on-chain value and the keeper's Truth Card) is at least " + MIN_POOL_SHARE * 100 + "% of the pool's TVL (this applies to the project's own keepers too, except in the MORPH pools themselves, which always count). n = pools counted, of = pools Morph's keepers run; leftOut says why the rest aren't in it.";
     const v24 = scopedPools(managed(day1), agg24);
     add("volume24hUsd", "traction", "Traded in pools Morph manages (all traders), last 24h", "USD", "all", v24,
       def + " Last 24h: Meteora's rolling 24-hour volume of each pool with a verified keeper that reported in the last 24 hours; a pool Morph started in, or stopped reporting in, within those 24 hours counts only the 4-hour candles that overlap the time Morph ran there (partial = how many; whole candles, so up to 4 hours more). feesUsd = LP fees traders paid in those pools (to every LP, not only Morph; unknown when any pool is partial), tvlUsd = their total value locked.",
