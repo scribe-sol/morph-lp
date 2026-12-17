@@ -127,7 +127,8 @@ async function projectStats() {
     const u = v.byScope?.users;
     const ledger = S.priceMoveSol?.value != null ? `LP fees ${sgn(S.feesSol?.value)} SOL, price moves (impermanent loss) ${sgn(S.priceMoveSol.value)} SOL, network fees ${sgn(-(S.networkFeesSol?.value ?? 0))} SOL: together ${sgn(v.value)} SOL against holding.` : "";
     $("ps-verdict").innerHTML = v.value == null ? `<div class="notice notice-info">No keeper with a Truth Card has reported in the last ${fmt(d.window?.days, 0)} days yet.</div>`
-      : `<div class="notice ${v.value < 0 || (u?.value ?? 0) < 0 ? "notice-bad" : "notice-good"}"><b>${v.value < 0 ? "Behind holding" : v.value > 0 ? "Ahead of holding" : "Even with holding"}: ${sgn(v.value)} SOL (${sgn(v.pct, 2)}%) across ${fmt(v.n, 0)} keeper${v.n === 1 ? "" : "s"}.</b> ${ledger}${u?.n ? ` Users only: ${sgn(u.value)} SOL (${sgn(u.pct, 2)}%), n = ${fmt(u.n, 0)}.` : ""} ${fmt(d.sample?.unverified ?? 0, 0)} unverified report${d.sample?.unverified === 1 ? "" : "s"} left out.</div>`;
+      : `<div class="notice ${v.value < 0 || (u?.value ?? 0) < 0 ? "notice-bad" : "notice-good"}"><b>${v.value < 0 ? "Behind holding" : v.value > 0 ? "Ahead of holding" : "Even with holding"}: ${sgn(v.value)} SOL (${sgn(v.pct, 2)}%) across ${fmt(v.n, 0)} keeper${v.n === 1 ? "" : "s"}.</b> ${ledger}${u?.n ? ` Users only: ${sgn(u.value)} SOL (${sgn(u.pct, 2)}%), n = ${fmt(u.n, 0)}.` : ""} ${fmt(d.sample?.unverified ?? 0, 0)} unverified report${d.sample?.unverified === 1 ? "" : "s"} left out.</div>`
+      + ((d.flags || []).length ? `<div class="notice notice-info">Concentrated: ${(d.flags as any[]).map((f) => `${esc(f.stat)} (one users' keeper is ${fmt(f.share * 100, 0)}% of it, n = ${fmt(f.n, 0)})`).join(", ")}. One position moves these totals a lot; the medians are steadier.</div>` : "");
     const lb = d.leaderboards || {};
     const groups = await Promise.all(GROUPS.map(async ([g, title]) => {
       const cards = Object.values(S).filter((st: any) => st.group === g).map((st: any) => card(st)).join("");
@@ -146,7 +147,7 @@ async function projectStats() {
     $("ps-groups").innerHTML = groups.join("");
     $("ps-nc").innerHTML = `<dl>${(d.notComputable || []).map((x: any) => `<dt>${esc(x.label)}</dt><dd>${esc(x.reason)} Needs: ${esc(x.needs)}</dd>`).join("")}</dl>`;
     $("ps-defs").innerHTML = Object.values(S).map((st: any) => `<dt>${esc(st.label)}</dt><dd>${esc(st.definition)} Window: ${esc(st.window)}.</dd>`).join("")
-      + `<dt>Who counts</dt><dd>Only verified keepers: a coin Morph built liquidity for, or a hosted keeper. One row per pool and keeper wallet; a hosted keeper counts for the wallet that owns it. Ours = ${esc(d.scope?.project)}.</dd>`;
+      + `<dt>Who counts</dt><dd>Only verified keepers: a coin Morph built liquidity for, or a hosted keeper. A users' keeper must also pass an on-chain check: its wallet holds Meteora DLMM positions in the pools it reports on, worth at least about what it reports, with no in/out figures far beyond that size (looked up at most once an hour; a keeper caught mid re-morph or after a sharp price move can sit out a run and comes back with its next report). One row per pool and keeper wallet; a hosted keeper counts for the wallet that owns it. Ours = ${esc(d.scope?.project)}.</dd>`;
   } catch (e: any) { $("ps-tripod").innerHTML = `<div class="card"><small>Couldn't load project stats (${esc(e?.message ?? e)}). Retrying…</small></div>`; }
 }
 projectStats(); setInterval(projectStats, 600_000);
