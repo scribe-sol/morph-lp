@@ -10,6 +10,10 @@
 //          with allowExit: true (it says in the log and the report that the genes would exit).
 // Without genes every rule is the safe default: no coin (coinCap 0), never exit, no tilt, 1.5× wider and half as many
 // price re-morphs in a pump, stay in a dead market.
+// Trend up: with an explicit "policy" block in settings the shape also runs pumpWidth wider in a "trend up" market (a
+// steady climb re-centres a narrow shape over and over, each time selling coin low). Re-morph frequency is unchanged
+// there. Keepers with only a deposit mix and no policy block don't get it (they run exactly as before); turn it off
+// with policy.trendWidth: false. There is no dump-width gene, so "trend down" keeps the normal width.
 //
 // Pure: no I/O. Unit-tested in test/keeper-policy.test.mjs.
 
@@ -63,6 +67,8 @@ export function policyOpts(cfg) {
   const coinCap = Math.min(userCap, genes.coinCap);
   return {
     on: (mix != null || p != null) && p?.enabled !== false,
+    // pumpWidth in a "trend up" market too: only with an explicit policy block (mix-only keepers are unchanged)
+    trendWidth: p != null && p.trendWidth !== false,
     mode, genes: { ...genes, coinCap, pumpCoinCap: Math.min(genes.pumpCoinCap, coinCap) },
     mix, allowExit: mode === "lp" && p?.allowExit === true,
     source: typeof p?.source === "string" ? p.source.slice(0, 80) : p?.genes ? "settings" : "safe defaults",
@@ -102,6 +108,10 @@ export function policyStep(state, args = {}, o = policyOpts({})) {
     out.triggerMult = r3(1 / (1 - g.pumpSlow));
     if (out.widthMult !== 1) why.push(`pump: shape ${out.widthMult}× wider`);
     if (out.triggerMult !== 1) why.push(`pump: price re-morphs ${Math.round(g.pumpSlow * 100)}% less often`);
+  } else if (reg === "trendUp" && o.trendWidth) {
+    // a steady climb: the same width as a pump (re-morph frequency unchanged)
+    out.widthMult = r3(g.pumpWidth);
+    if (out.widthMult !== 1) why.push(`trend up: shape ${out.widthMult}× wider`);
   }
   // coin top-ups from the wallet pause in a dump or a dead market (both modes), and while economics says SOL only / sit out
   if (reg === "dump" || reg === "quiet") { out.pauseTopUps = true; why.push(`${regName}: coin top-ups paused`); }
@@ -156,5 +166,5 @@ export function policyReport(state, o) {
 export function describePolicy(o) {
   if (!o.on) return "Evolution 2 policy: off (this keeper has no deposit mix or policy in settings, so it runs as before).";
   const g = o.genes;
-  return `Evolution 2 policy: ${o.mode} mode (${o.source}). Pump: ${r3(g.pumpWidth)}× wider, ${Math.round(g.pumpSlow * 100)}% fewer price re-morphs. Dump or dead market: coin top-ups paused.${o.mode === "lp" ? ` Coin share target up to ${Math.round(g.coinCap * 100)}% (report-only, the keeper can't swap)${g.exitDrawdown > 0 ? `; exit at a ${Math.round(g.exitDrawdown * 100)}% drawdown is report-only` : ""}.` : " Never exits, never sells coin."}`;
+  return `Evolution 2 policy: ${o.mode} mode (${o.source}). Pump: ${r3(g.pumpWidth)}× wider, ${Math.round(g.pumpSlow * 100)}% fewer price re-morphs.${o.trendWidth ? ` Trend up: ${r3(g.pumpWidth)}× wider.` : ""} Dump or dead market: coin top-ups paused.${o.mode === "lp" ? ` Coin share target up to ${Math.round(g.coinCap * 100)}% (report-only, the keeper can't swap)${g.exitDrawdown > 0 ? `; exit at a ${Math.round(g.exitDrawdown * 100)}% drawdown is report-only` : ""}.` : " Never exits, never sells coin."}`;
 }

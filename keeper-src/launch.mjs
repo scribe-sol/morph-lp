@@ -34,6 +34,16 @@ export function launchHold(phase, o, lastRemorphAt, now) {
   return now - lastRemorphAt < o.minMinutesBetween * 60_000;
 }
 
-export function launchReport(phase, o) {
-  return { on: !!phase.on, k: phase.k, hoursLeft: phase.hoursLeft, since: phase.at, hours: o.hours, slippagePct: o.slippagePct, pauseMarketMaker: o.pauseMarketMaker };
+/** count: { activations, firstAt, countingSince } (the keeper's lifetime count of launch windows it switched on in;
+ * older keepers start at 0 from countingSince). */
+export function launchReport(phase, o, count = null) {
+  return { on: !!phase.on, k: phase.k, hoursLeft: phase.hoursLeft, since: phase.at, hours: o.hours, slippagePct: o.slippagePct, pauseMarketMaker: o.pauseMarketMaker,
+    ...(count ? { activations: Math.max(0, Math.floor(Number(count.activations) || 0)), firstActivatedAt: Number(count.firstAt) > 0 ? Number(count.firstAt) : null, countingSince: Number(count.since) > 0 ? Number(count.since) : null } : {}) };
+}
+
+/** The lifetime count: one more activation when the launch phase goes from off to on. */
+export function countLaunch(count, wasOn, nowOn, now = Date.now()) {
+  const c = { activations: Math.max(0, Math.floor(Number(count?.activations) || 0)), firstAt: Number(count?.firstAt) > 0 ? Number(count.firstAt) : null, since: Number(count?.since) > 0 ? Number(count.since) : now };
+  if (nowOn && !wasOn) { c.activations += 1; if (!c.firstAt) c.firstAt = now; }
+  return c;
 }

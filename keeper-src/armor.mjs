@@ -79,6 +79,7 @@ export function initTruth(t, { sol, coin, price, feesTotal, now = Date.now(), ho
   if (t && t.startAt) return t;
   const v = sol + coin * price;
   const out = { startAt: now, startPrice: price, baseSol: sol, baseCoin: coin, addedSol: 0, addedCoin: 0, creatorFeesSol: 0, outSol: 0, feesAtStart: feesTotal || 0, compounds: 0, compoundedSol: 0,
+    inAtTimeSol: 0, // everything put in after the start, each part valued in SOL at its own price when it went in
     h50Sol: v / 2, h50Coin: price > 0 ? v / 2 / price : 0, h50Since: now };
   return setBasis(out, holdBasis, price, deposit, now);
 }
@@ -139,6 +140,10 @@ export function truth50(t, price, now = Date.now()) {
 export function truthAdd(t, { sol = 0, coin = 0, creatorFees = 0, price = 0 }) {
   if (!t) return t;
   sol = Math.max(0, sol); coin = Math.max(0, coin); creatorFees = Math.max(0, creatorFees);
+  // what went in, at its own price. A card from before this was tracked starts from what it already holds when that is
+  // all SOL (exact); coin added earlier at an unknown price leaves it unknown (null) for good.
+  if (t.inAtTimeSol === undefined) t.inAtTimeSol = (t.addedCoin || 0) > 0 ? null : (t.addedSol || 0) + (t.creatorFeesSol || 0);
+  if (t.inAtTimeSol != null) t.inAtTimeSol = coin > 0 && !(price > 0) ? null : t.inAtTimeSol + sol + creatorFees + (coin > 0 ? coin * price : 0);
   t.addedSol += sol; t.addedCoin += coin; t.creatorFeesSol += creatorFees;
   if (t.h50Sol != null && price > 0) { const v = sol + creatorFees + coin * price; t.h50Sol += v / 2; t.h50Coin += v / 2 / price; }
   if (t.holdBasis) { const [s, c] = basisPart(t.holdBasis, sol + creatorFees, coin, price); t.hbSol += s; t.hbCoin += c; }
@@ -175,6 +180,13 @@ export function truthCard(t, { sol, coin, price, feesTotal, now = Date.now(), du
     dustSol: r(Math.max(0, Number(dust?.sol) || 0), 6), dustCoin: Math.round(Math.max(0, Number(dust?.coin) || 0)),
     mmCoin: Math.round(t.addedCoin), cfSol: r(t.creatorFeesSol),
     burnedFromWallet: { coin: Math.round(Math.max(0, Number(burned?.coin) || 0)), sol: r(Math.max(0, Number(burned?.sol) || 0)) },
+    // the starting point, at its own price: what sat in the pool(s) when the card started (baseSol + baseCoin at
+    // startPrice = startValueSol), and putInAtTimeSol = everything put in later, each part at its own price (null when a
+    // card from before this was tracked had coin added at a price nobody kept). depositedSol = the two together.
+    baseSol: r(t.baseSol, 6), baseCoin: r(t.baseCoin, 4), startPrice: t.startPrice > 0 ? t.startPrice : null,
+    startValueSol: t.startPrice > 0 ? r(t.baseSol + t.baseCoin * t.startPrice) : null,
+    ...(() => { const at = t.inAtTimeSol === undefined ? ((t.addedCoin || 0) > 0 ? null : (t.addedSol || 0) + (t.creatorFeesSol || 0)) : t.inAtTimeSol;
+      return { putInAtTimeSol: at == null ? null : r(at), depositedSol: at == null || !(t.startPrice > 0) ? null : r(t.baseSol + t.baseCoin * t.startPrice + at) }; })(),
     holdBasis: t.holdBasis || "mix", holdBasisSol: r(hb), vsBasisSol: r(total - hb), vsBasisPct: hb > 0 ? r(((total - hb) / hb) * 100, 2) : null,
     basisSource: t.basisSource || "tracking", hbLegacy: !!t.hbLegacy, ...(t.hbSince ? { hbSince: t.hbSince } : {}),
     // vs a 50/50 hold: value now + everything taken out, against every deposit split half SOL / half coin when it went in

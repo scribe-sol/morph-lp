@@ -12,6 +12,11 @@
 //
 // Jarvis only changes the genome (widths and split). It never moves funds itself: the keeper applies
 // the new genome on its next re-morph, with all the usual limits.
+//
+// Scoring: a generation the Swarm scored vs just holding (history entry .vsHold, keeper-src/swarm.mjs: end value +
+// withdrawn − (start holdings + added), all at end prices) is judged on that, so an agent whose fees came from selling
+// coin into a pump that never came back fails. Older entries fall back to fees minus markout (.net) or fees. The lineage
+// check compares generations on vs-hold per hour only when every generation it compares has it (else fees per hour).
 
 const IDS = ["scalper", "flank", "backstop"];
 const LIMITS = { scalper: [5, 40], flank: [10, 60], backstop: [10, 60] };
@@ -44,10 +49,10 @@ export function seedFromHistory(j, history, opt = JARVIS_DEFAULTS) {
   return { ...j, streak, seeded: true };
 }
 
-// Instinct: generations that recorded net results (fees minus what price moves took) are judged on those.
+// vs just holding when the generation recorded it; else net (fees minus what price moves took); else fees (oldest).
 function fitness(entry, id) {
   const w = entry.weightsBefore?.[id] ?? entry.weightsAfter?.[id] ?? 0.1;
-  const v = entry.netFitness && entry.net ? entry.net[id] : entry.fees?.[id];
+  const v = entry.vsHold && Number.isFinite(entry.vsHold[id]) ? entry.vsHold[id] : entry.netFitness && entry.net ? entry.net[id] : entry.fees?.[id];
   return (v || 0) / Math.max(0.05, w);
 }
 
@@ -66,10 +71,12 @@ function genMinutes(history, i) {
   return prev ? Math.max(5, (e.endedAt - prev.endedAt) / 60_000) : 60;
 }
 
-function genRate(history, i) {
-  const fees = IDS.reduce((t, id) => t + (history[i].fees?.[id] || 0), 0);
-  return (fees / genMinutes(history, i)) * 60; // SOL per hour
+function genRate(history, i, vs = false) {
+  const e = history[i];
+  const v = IDS.reduce((t, id) => t + ((vs ? e.vsHold?.[id] : e.fees?.[id]) || 0), 0);
+  return (v / genMinutes(history, i)) * 60; // SOL per hour (vs holding, or fees)
 }
+const hasVs = (e) => !!e?.vsHold && IDS.every((id) => Number.isFinite(e.vsHold[id]));
 
 function normalise(w) {
   let x = { ...w };
@@ -140,17 +147,18 @@ export function review(g, jIn, opt = JARVIS_DEFAULTS, rand = Math.random) {
   const sinceRollback = (j.rollbacks || []).length ? last.generation - j.rollbacks[j.rollbacks.length - 1].generation : Infinity;
   if (n >= opt.lineageFails + 2 && sinceRollback >= opt.cooldown) {
     const recent = [];
-    for (let i = n - opt.lineageFails; i < n; i++) recent.push(genRate(h, i));
+    const vs = h.slice(Math.max(1, n - opt.lookback)).every(hasVs);
+    for (let i = n - opt.lineageFails; i < n; i++) recent.push(genRate(h, i, vs));
     let bestI = -1, best = 0;
     for (let i = Math.max(1, n - opt.lookback); i < n - opt.lineageFails; i++) {
-      const r = genRate(h, i);
+      const r = genRate(h, i, vs);
       if (r > best) { best = r; bestI = i; }
     }
     if (bestI >= 0 && best > 0 && recent.every((r) => r < opt.lineageShare * best)) {
       const e = h[bestI];
       g.widths = { ...(e.widthsBefore || e.widthsAfter) };
       g.weights = normalise({ ...(e.weightsBefore || e.weightsAfter) });
-      const rb = { at: Date.now(), generation: last.generation, restored: e.generation, bestRate: best, recentRates: recent, widths: { ...g.widths }, weights: { ...g.weights } };
+      const rb = { at: Date.now(), generation: last.generation, restored: e.generation, bestRate: best, recentRates: recent, scoredOn: vs ? "vsHold" : "fees", widths: { ...g.widths }, weights: { ...g.weights } };
       j.rollbacks = [...(j.rollbacks || []), rb].slice(-10);
       for (const id of IDS) j.streak[id] = 0;
       acts.push({ kind: "rollback", ...rb });
@@ -197,5 +205,5 @@ export function describe(a) {
     return `Jarvis: the ${NAME[a.agent]} failed ${a.failedFor} generations in a row and retires. Its newborn, ${NAME[a.agent]} #${a.newborn}, takes a ${a.newWidth}-bin width (was ${a.oldWidth}) from genome "${f.name}"${alike}, with ${Math.round(a.newShare * 100)}% of the liquidity.`;
   }
   if (a.kind === "death") return `Jarvis: the ${NAME[a.agent]} failed ${a.failedFor} generations in a row. It dies. ${NAME[a.agent]} #${a.newborn} is born at ${a.newWidth} bins (was ${a.oldWidth}) with ${Math.round(a.newShare * 100)}% of the liquidity.`;
-  return `Jarvis: the last ${a.recentRates.length} generations each earned under half of generation ${a.restored} (${a.bestRate.toFixed(4)} SOL/hour). This lineage dies; the genome from generation ${a.restored} comes back.`;
+  return `Jarvis: the last ${a.recentRates.length} generations each ${a.scoredOn === "vsHold" ? "did under half as well vs just holding as" : "earned under half of"} generation ${a.restored} (${a.bestRate.toFixed(4)} SOL/hour${a.scoredOn === "vsHold" ? " vs holding" : ""}). This lineage dies; the genome from generation ${a.restored} comes back.`;
 }

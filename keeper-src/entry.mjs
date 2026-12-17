@@ -8,17 +8,19 @@ import { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/w
 import { checkTx, txCostSol, priorityLamports } from "./txguard.mjs";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
-import { initialGenome, legsOf, creditFees, evolve, report, restGeneration, markout } from "./swarm.mjs";
+import { initialGenome, legsOf, creditFees, evolve, report, restGeneration, markout, resetHold, vsHoldOf } from "./swarm.mjs";
 import { lsDefaults, initLS, tickLS, judgeLS, sizeLS, recordBurn, lsReport, burnableCoin } from "./laststand.mjs";
 import { dustOf, leftoverSide, clampLeftover, leftoverCap, buildLeftover, addDust, subDust, reconcileDust, dustRedeposit, gasFloor, sweepableSol, ownCoin, inWallet, remorphFunds } from "./dust.mjs";
 import { initMemory, openShape, closeShape, tickShape, pickWidth, nudge, memoryReport, widthLean, scaleLegs, lesson } from "./memory.mjs";
+import { minWidthOpt, floorWidth } from "./width.mjs";
+import { pumpOpts, pumpHold, stepShift, stepCentre, upMarket, pumpReport, describePump } from "./chase.mjs";
 import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport, sleepGenome } from "./quiet.mjs";
 import { treasuryTxOk } from "./feesplit.mjs";
 import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJarvis } from "./jarvis.mjs";
 import { ladderOpts, ladderTarget, ladderPlan, initLadder, recordLadder, ladderReport } from "./ladder.mjs";
 import { routerOpts, routerLadder, routerPools, routerTargets, routerReport, routerIdle, readRouterVolumes } from "./router.mjs";
 import { regimeOpts, readRegime, tickRegime, regimeReport } from "./regime.mjs";
-import { launchOpts, launchPhase, launchHold, launchReport } from "./launch.mjs";
+import { launchOpts, launchPhase, launchHold, launchReport, countLaunch } from "./launch.mjs";
 import { engineOpts, fetchPool, fetchCandles, searchShape, describeSearch, shapeTrigger, engineReport } from "./engine.mjs";
 import { econOpts, econInputs, econDecision, econActive, econWidthLegs, econReport } from "./econ.mjs";
 import { poolEconomics } from "../netlify/lib/economics.mjs";
@@ -26,7 +28,7 @@ import { genomeFromSwarm, quietFromGenome } from "../netlify/lib/genome.mjs";
 import { inheritOpts, econTraits, loadSeedRetry, bornLine, fetchLibrary, pickInherited } from "./inherit.mjs";
 import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truth50, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport, truthBasis, holdBasisFor } from "./armor.mjs";
 import { policyOpts, policyStep, policyRemorphed, policyReport, describePolicy } from "./policy.mjs";
-import { remorphOpts, initRemorph, remorphGate, gateWithRescue, remorphWiden, recordRemorph, recordFailed, recordBlocked, tickOut, batchCost, shapeGeometry, anchorFrom, remorphReport, describeRemorph } from "./remorph.mjs";
+import { remorphOpts, initRemorph, seedLifetime, remorphGate, gateWithRescue, remorphWiden, recordRemorph, recordFailed, recordBlocked, tickOut, batchCost, shapeGeometry, anchorFrom, remorphReport, describeRemorph } from "./remorph.mjs";
 import { legsForHeld } from "../netlify/lib/mix.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
@@ -177,6 +179,10 @@ async function main() {
   const pOpt = policyOpts(cfg);
   // Re-morph cost control (keeper-src/remorph.mjs): applies to every keeper
   const rmOpt = remorphOpts(cfg);
+  // Minimum shape width (keeper-src/width.mjs, settings minWidthBins; off = shapes unchanged)
+  const mwOpt = minWidthOpt(cfg);
+  // Pump guard (keeper-src/chase.mjs, settings pumpGuard / pumpRecentreLagMin / pumpRecentreStep): off = re-centres as before
+  const pgOpt = pumpOpts(cfg);
   // what /api/rebalance gets on top: only the mix, never a coin target, selling or a swap size: the keeper can't sign a
   // swap (txguard + Turnkey policy), so a batch with one built in would stall every re-morph.
   const mixArgs = () => (MIX ? { mix: MIX } : {});
@@ -204,7 +210,8 @@ async function main() {
     say(`Wallet dust: the wallet holds less than the re-morph leftovers counted (spent, paid in fees or burned), so ${c.shrunk.sol > 0 ? `${c.shrunk.sol.toFixed(6)} SOL` : ""}${c.shrunk.sol > 0 && c.shrunk.coin > 0 ? " + " : ""}${c.shrunk.coin > 0 ? `${Math.round(c.shrunk.coin).toLocaleString()} coin` : ""} no longer counts. Now ${c.dust.sol.toFixed(6)} SOL + ${Math.round(c.dust.coin).toLocaleString()} coin.`);
   };
   say(`Morph Keeper running for ${me}`);
-  say(`Instinct: agents are scored on fees minus what price moves take from them${cfg.swarm?.netFitness === false ? " (off in settings: fees only)" : ""}.`);
+  // keeper-src/swarm.mjs: vsHold = (end value + LP fees + anything withdrawn) − (start holdings + anything added), all at end prices
+  say(`Instinct: agents are scored on vs just holding (end value + fees + anything withdrawn, minus what they held at the start + anything added, all at today's price), so coin sold into a pump counts against them. Memory picks widths the same way.${cfg.swarm?.netFitness === false ? " (swarm.netFitness: false no longer switches this off: fees alone can't win.)" : ""}`);
   if (aOpt.enabled) say(`Armor: Range Rescue ${aOpt.rescue ? "on" : "off"}, auto-compound ${aOpt.compound ? `at ${aOpt.compoundAtSol} SOL of fees` : "off"}, Truth Card on${aOpt.telegram ? ", Telegram alerts on" : ""}.`);
   if (split) say(`Fee split: ${pctS(split.pool)} of LP fees back into your shape, ${pctS(split.owner)} to your wallet${split.treasury ? `, ${pctS(split.treasury)} to the Morph treasury ${split.treasuryWallet}` : ""}${split.referrer ? `, ${pctS(split.referral)} to the wallet that referred you ${split.referrer}` : ""}.`);
   if (cfg.backstopPool?.enabled === true) say(`Fee Ladder: ${ldOpt.enabled ? `on. The share in the Backstop's higher-fee pool follows volatility (${Math.round(ldOpt.minShare * 100)}–${Math.round(ldOpt.maxShare * 100)}%), moved at most every ${ldOpt.everyMin} min` : "off in settings"}.`);
@@ -217,6 +224,8 @@ async function main() {
   say(`Inherited newborns: ${!inOpt.enabled ? "off in settings" : !ecOpt.enabled ? "off while pool economics is off (coins are matched on what it reads)" : "on. When Jarvis retires an agent, the newborn starts from a shape that worked on a similar coin"}.`);
   say(describeRemorph(rmOpt));
   say(describePolicy(pOpt));
+  if (mwOpt) say(`Minimum shape width: ${mwOpt} bins. Any narrower main-pool shape is widened around price to at least that (within the 69-bins-a-position, 120-bins-from-price limits).`);
+  say(describePump(pgOpt));
   say(MIX ? `Deposit mix: ${MIX === "sol" ? "SOL only" : MIX === "token" ? "tokens only" : "SOL + tokens"}. The keeper never swaps; whatever the wallet holds goes back into the pool (a side with no legs gets mirrored legs). Market-maker coin top-ups ${cfg.marketMaker?.enabled === true ? "on" : "off (turn on with marketMaker.enabled: true)"}. Truth Card scored against holding ${holdBasisFor(MIX) === "mix" ? "the mix you put in" : holdBasisFor(MIX) === "sol" ? "SOL" : "the token"}.`
     : "Deposit mix: not set in settings (older keeper), so it runs as before.");
   const swapKeys = ["coinTarget", "allowSell", "maxSwapPct"].filter((k) => cfg[k] != null);
@@ -224,7 +233,13 @@ async function main() {
   say(`Pool ${cfg.pool}. Checks every ${every}s; re-morphs when price drifts ${Math.round(trigger * 100)}% of the way to the edge. Leave this window open.`);
   let legs = null; const done = [];
   let state = loadState(); // { legs, sol, coin }: the shape and amounts Morph should have in the pool
+  const rawRemorph = state.remorph;
   state = { ...state, remorph: initRemorph(state.remorph, { lastAt: state.lastRemorphAt }) };
+  // lifetime re-morph counter (report remorph.total): a keeper from before it starts from its Truth Card's re-morph
+  // count, marked as a lower bound; the counters are saved now so countingSince stays put
+  if (!(rawRemorph && rawRemorph.total != null) && state.truth?.compounds > 0)
+    state = { ...state, remorph: seedLifetime({ ...state.remorph, total: undefined }, { compounds: state.truth.compounds, since: state.truth.startAt }) };
+  if (!(rawRemorph && rawRemorph.total != null)) saveState(state);
   // Species: the quiet / sleep thresholds of the genome this Swarm was born from (kept in state, so a restart keeps them)
   if (state.genomeSleep) Object.assign(qOpt, quietFromGenome({ sleep: state.genomeSleep }, qOpt));
   // Site engine (settings.shape.engine = "site"): the keeper runs the website's shape search itself and keeps
@@ -338,7 +353,8 @@ async function main() {
     const ids = ["scalper", "flank", "backstop"], sum = (o) => ids.reduce((t, id) => t + (Number(o?.[id]) || 0), 0);
     const r = (x) => Math.round(x * 1e6) / 1e6;
     const fees = sum(g.total), lost = sum(g.lossTotal), feesGen = sum(g.fees), lostGen = sum(g.loss);
-    return { netFitness: (g.netWeight ?? 1) > 0, since: g.lossSince || null, feesTotal: r(fees), lossTotal: r(lost), lossGen: r(lostGen), feesGen: r(feesGen),
+    const vh = vsHoldOf(g);
+    return { netFitness: true, scoredOn: "vsHold", vsHoldGen: vh ? r(sum(vh)) : null, since: g.lossSince || null, feesTotal: r(fees), lossTotal: r(lost), lossGen: r(lostGen), feesGen: r(feesGen),
       gapPct: state.gap?.pct ?? null, gapAt: state.gap?.at ?? null };
   }
   // ---- Species (roadmap phase 4): genomes ----
@@ -390,6 +406,16 @@ async function main() {
   }
   const inheritHook = () => !inOpt.enabled || !state.genomeLib?.genomes?.length ? undefined
     : (agent, oldWidth, widths, rand) => pickInherited(agent, oldWidth, widths, state.genomeLib.genomes, state.econTraits, rand, { minSimilarity: inOpt.minSimilarity, selfId: `${cfg.pool}:${me}` });
+  // Pools Morph created (report.poolsCreated): the main pool, when the setup says Morph's site created it (settings
+  // poolCreated: { at, hadNone: true } for a coin that had no pool; the keeper can't see who created a pool itself), and
+  // the 2% pool, when this keeper created it (not found). Keepers from before this, and pools made elsewhere: not listed.
+  const poolsCreatedReport = () => {
+    const out = [], pc = cfg.poolCreated;
+    if (pc === true || (pc && typeof pc === "object" && pc.byMorph !== false))
+      out.push({ pool: cfg.pool, role: "main", at: Number(pc?.at) > 0 ? Number(pc.at) : null, hadNone: pc?.hadNone === true, source: "settings" });
+    if (state.bpCreated?.pool) out.push({ pool: state.bpCreated.pool, role: "backstop", at: Number(state.bpCreated.at) || null, hadNone: false, source: "keeper" });
+    return out.length ? out : undefined;
+  };
   async function publish() {
     try {
       // site engine: no Swarm, so the report carries the engine's pick instead of agents
@@ -398,10 +424,11 @@ async function main() {
         armor: aOpt.enabled ? armorReport(state, state.truthCard || null) : undefined,
         ladder: bpOn() && state.bpMigrated ? ladderReport(state.ladder, state.ladderNow?.plan, state.ladderNow?.t) : undefined,
         router: rtOpt.enabled ? state.routerNow || undefined : undefined,
-        launch: state.launchPhase ? launchReport(state.launchPhase, laOpt) : undefined,
+        launch: state.launchPhase ? launchReport(state.launchPhase, laOpt, state.launchCount || null) : undefined,
+        poolsCreated: poolsCreatedReport(),
         jit: state.jit || undefined,
         regime: regimeReport(state.regime) || undefined, economics: ecOpt.enabled ? econReport(state.econ) || undefined : undefined,
-        policy: policyReport(state.policy, pOpt) || undefined, mix: MIX || undefined,
+        policy: policyReport(state.policy, pOpt) || undefined, mix: MIX || undefined, pumpGuard: pumpReport(state.pumpGuard, pgOpt) || undefined,
         remorph: remorphReport(state.remorph, Date.now(), rmOpt, { unclaimedSol: state.feesNowSol || 0 }),
         tape: TAPE.length ? TAPE.slice() : undefined });
       // the server takes reports up to 60 KB: the tape is the first thing to go if a report runs long, then the
@@ -430,8 +457,11 @@ async function main() {
     // Only with a deposit mix in settings: older keepers put back exactly the legs they had, as before.
     const lgs = MIX ? legsForHeld(state.legs, coin > 0, sol > 0.001) : state.legs;
     if (lgs !== state.legs) say(`  ${coin > 0 && !state.legs.some((l) => l.xValueShare > 0) ? "Coin" : "SOL"} is held but the shape has no legs for it: mirroring the shape to the other side of price so it goes back in too.`);
-    const xs = lgs.reduce((a, l) => a + (l.toOffset >= 0 ? l.xValueShare : 0), 0), ys = lgs.reduce((a, l) => a + (l.fromOffset <= 0 ? l.yValueShare : 0), 0);
-    const legsAmt = lgs.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset,
+    // the minimum width (settings minWidthBins) holds here too; /api/build doesn't rescale the shape
+    let put = lgs;
+    if (mwOpt) { const fw = floorWidth(lgs, mwOpt); if (fw.k !== 1) { put = fw.legs; say(`  Minimum width: shape ${fw.from} → ${fw.to} bins (minWidthBins ${mwOpt}).`); } }
+    const xs = put.reduce((a, l) => a + (l.toOffset >= 0 ? l.xValueShare : 0), 0), ys = put.reduce((a, l) => a + (l.fromOffset <= 0 ? l.yValueShare : 0), 0);
+    const legsAmt = put.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset,
       amountX: xs > 0 && l.toOffset >= 0 ? (coin * 0.995 * l.xValueShare) / xs : 0,
       amountY: ys > 0 && l.fromOffset <= 0 ? (sol * 0.995 * l.yValueShare) / ys : 0 }));
     say(`Putting the liquidity back: ${sol.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toFixed(2)} coin` : ""} in ${legsAmt.length} pieces...`);
@@ -527,7 +557,8 @@ async function main() {
     say(`Creating the Backstop's ${feeBps / 100}% Morph pool...`);
     const r = await api("/api/create-pool", { user: me, mintX: cfg.coin || COIN, mintY: SOL_MINT, binStep: Number(bpCfg.binStep) || 100, feeBps, price, exactFee: true });
     if (!r.exists) await signAndSend([r.tx], ["create pool"]);
-    state = { ...state, bpPool: r.pool }; saveState(state);
+    // the keeper created this pool (not found): kept for the report (poolsCreated). The coin already had its main pool.
+    state = { ...state, bpPool: r.pool, ...(r.exists ? {} : { bpCreated: { pool: r.pool, at: Date.now(), feeBps: r.feeBps } }) }; saveState(state);
     say(`Backstop pool ${r.exists ? "found" : "created"}: ${r.pool} (${r.feeBps / 100}% base fee).`);
   }
   // put what the main re-morph held back into the Backstop pool, centred on the main pool's price
@@ -604,7 +635,7 @@ async function main() {
           if (lPhase.on) alert("launch", `Launch Armor on: this pool is in its first ${laOpt.hours}h. Shape ${Math.round((lPhase.k - 1) * 100)}% wider, ${laOpt.minMinutesBetween} min between price re-morphs, ${laOpt.slippagePct}% slippage${laOpt.pauseMarketMaker ? ", market-maker top-ups paused" : ""}. Off in ${lPhase.hoursLeft}h.`);
           else if (state.launchPhase?.on) alert("launch", "Launch Armor off: the launch window is over. Back to the normal shape and limits.");
         }
-        state = { ...state, launchPhase: lPhase };
+        state = { ...state, launchPhase: lPhase, launchCount: countLaunch(state.launchCount, !!state.launchPhase?.on, lPhase.on) };
         // JIT Watch: wallets that add liquidity right before swaps and pull it out seconds later
         if (Date.now() - (state.jit?.at || 0) > 10 * 60_000) {
           try {
@@ -644,8 +675,9 @@ async function main() {
           if (bpOn() && state.bpMigrated && bpPoolAddr()) bpPos = await api(`/api/positions?pool=${bpPoolAddr()}&owner=${me}`).catch(() => null);
           bpNow = bpPos;
           const earned = creditFees(state.swarm, pos, bpPos);
-          // Instinct: what price moves took from each agent since the last check; agents are scored net of it
-          state.swarm.netWeight = cfg.swarm?.netFitness === false ? 0 : 1;
+          // Instinct: what price moves took from each agent since the last check (reported), and the vs-hold ledger the
+          // agents are scored on (keeper-src/swarm.mjs)
+          state.swarm.netWeight = 1;
           markout(state.swarm, pos, bpPos);
           if (!state.swarm.lossSince) state.swarm.lossSince = Date.now();
           if (Date.now() - (state.gap?.at || 0) > 5 * 60_000 && pos.price > 0) state = { ...state, gap: await outsideGap(cfg.coin || COIN, pos.price).catch(() => ({ at: Date.now(), pct: null })) };
@@ -654,22 +686,33 @@ async function main() {
           const sleeping = !!state.sleepShape;
           if (!sleeping && !state.memory.current && s.halfWidth) openShape(state.memory, { widths: state.swarm.liveWidths || state.swarm.widths, weights: state.swarm.weights, volFactor: state.lastVolFactor, active: pos.activeBinId, value: s.amountY + s.amountX * pos.price, halfWidth: s.halfWidth });
           if (!sleeping) { const w = state.swarm.liveWidths || state.swarm.widths, k = s.halfWidth / ((state.bpMigrated ? w.scalper + w.flank : w.scalper + w.flank + w.backstop) || 1);
-            tickShape(state.memory, { added: earned, drift: s.drift, scalperBins: w.scalper * k }); }
+            tickShape(state.memory, { added: earned, drift: s.drift, scalperBins: w.scalper * k, held: { x: s.amountX + s.feeX, y: s.amountY + s.feeY, price: pos.price } }); }
           // keep the Backstop's bands lined up with the main pool's price
           let recentred = false;
           if (bpPos?.summary && Number.isInteger(pos.activeBinId)) {
             const off = Math.abs(pos.activeBinId - (state.bpCenter ?? pos.activeBinId));
             const bw = Math.max(1, state.swarm.widths.backstop);
+            // Pump guard (keeper-src/chase.mjs): in a trend up or pump the Backstop pool doesn't follow price up straight away
+            // either, and then moves only part of the way (its bands below keep buying the dip back)
+            const bpUp = pos.activeBinId > (state.bpCenter ?? pos.activeBinId) && off > Math.max(4, Math.round(bw * 0.3));
+            const bpReach = Math.round((state.swarm.widths.scalper + state.swarm.widths.flank + bw) * (Number(state.lastVolFactor) || 1));
+            const bpPg = pumpHold(state.pumpGuardBp, { regime: state.regime?.name, up: bpUp, outside: Math.max(0, off - bpReach), half: bpReach, now: Date.now() }, pgOpt);
+            state = { ...state, pumpGuardBp: bpPg.st };
+            const bpCentre = bpUp && upMarket(state.regime?.name) && Number.isInteger(state.bpCenter) ? stepCentre(state.bpCenter, pos.activeBinId, pgOpt.step) : pos.activeBinId;
+            if (bpPg.hold && !state.bpReshape && Date.now() - (state.bpPumpSaidAt || 0) > 30 * 60_000) { say(`Backstop pool: ${bpPg.why}.`); state = { ...state, bpPumpSaidAt: Date.now() }; }
             // Re-morph cost control: the Backstop pool's re-centre has to pay for itself too (its own clock, the shared daily limit)
-            const bpWant = (state.bpReshape || off > Math.max(4, Math.round(bw * 0.3))) && done.filter((t) => Date.now() - t < 86_400_000).length < cap;
+            const bpWant = (state.bpReshape || (off > Math.max(4, Math.round(bw * 0.3)) && !bpPg.hold)) && done.filter((t) => Date.now() - t < 86_400_000).length < cap;
             const bpGate = bpWant ? bpGateFor(bpPos, pos, state.bpReshape ? "optional" : "backstop") : null;
             if (bpWant && !bpGate.ok && Date.now() - (state.bpGateSaidAt || 0) > 30 * 60_000) { say(`Backstop re-centre skipped: ${bpGate.why}`); state = { ...state, bpGateSaidAt: Date.now() }; }
             if (bpWant && bpGate.ok) {
-              say(state.bpReshape ? `Rebuilding the Backstop pool at its new width (${bw} bins)...` : `Price moved ${off} bins since the Backstop was placed. Re-centring the Backstop pool...`);
+              say(state.bpReshape ? `Rebuilding the Backstop pool at its new width (${bw} bins)...` : `Price moved ${off} bins since the Backstop was placed. Re-centring the Backstop pool${bpCentre !== pos.activeBinId ? ` part of the way, on bin ${bpCentre} (pump guard: ${Math.round(pgOpt.step * 100)}% of the way to price)` : ""}...`);
               try {
-                const r2 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: pos.activeBinId, noScale: true, ...mixArgs() });
+                const r2 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: bpCentre, noScale: true, ...mixArgs() });
                 await bpSendCounted(r2, "backstop"); done.push(Date.now());
-                state = { ...state, bpCenter: pos.activeBinId, bpReshape: false }; saveState(state);
+                state = { ...state, bpCenter: bpCentre, bpReshape: false }; saveState(state);
+                // a part-way move leaves price above the new centre: restart the pump guard's clock, so the next step up
+                // waits the lag again instead of following at the cost control's pace
+                if (bpCentre !== pos.activeBinId) { state = { ...state, pumpGuardBp: { ...(state.pumpGuardBp || {}), since: null } }; saveState(state); }
                 // (a Fee Ladder move's leftover is in its restore instead: it reads the wallet). The server's number is never
                 // trusted past what this batch withdrew (keeper-src/dust.mjs clampLeftover).
                 keepDust(clampLeftover(leftoverSide(r2.leftover), leftoverCap(bpPos.summary, null)));
@@ -754,10 +797,10 @@ async function main() {
           const genMin = state.regimeEvolve ? Math.min(swarmMinutes, rgOpt.minGenMinutes) : swarmMinutes;
           const ev = asleepNow ? null : evolve(state.swarm, genMin, Math.random, (agent, w) => {
             const p = pickWidth(state.memory, agent, w);
-            if (p.why === "memory") say(`Memory: ${agent} width ${w} → ${p.width}, the width remembered shapes earned most at.`);
+            if (p.why === "memory") say(`Memory: ${agent} width ${w} → ${p.width}, the width remembered shapes did best at vs just holding.`);
             return p.width;
           });
-          if (!ev && !asleepNow) { const n = nudge(state.memory, state.swarm); if (n) { say(`Memory: ${n}`); swarmDue = true; state = { ...state, swarmPending: true }; legs = legsOf(state.swarm); if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop"); } }
+          if (!ev && !asleepNow) { const n = nudge(state.memory, state.swarm, { minWidthBins: mwOpt }); if (n) { say(`Memory: ${n}`); swarmDue = true; state = { ...state, swarmPending: true }; legs = legsOf(state.swarm); if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop"); } }
           if (ev) {
             if (state.regimeEvolve) { ev.entry.regime = state.regime?.name || null; state = { ...state, regimeEvolve: false }; }
             const a = ev.entry.weightsAfter, f = ev.entry.fees;
@@ -901,7 +944,13 @@ async function main() {
           say(`Price is ${Math.abs(geo.drift)} bins from centre, past the re-morph point but still in range. Waiting: a re-morph should win back about ${remorphGain.toFixed(5)} SOL of fees over ${gOpt.horizonH}h, less than ${gOpt.multiple}× its ${remorphCost.toFixed(4)} SOL cost. It re-morphs when that changes or price leaves the range.`);
           state = { ...state, gainSaidAt: Date.now() }; saveState(state);
         }
-        const drifted = driftedRaw && !held && pays;
+        // Pump guard (keeper-src/chase.mjs): in a trend up or pump, price past the re-morph point above the centre (or out of
+        // the shape above it) waits pumpRecentreLagMin (at most 4h; at once when far above) before the shape moves up, and
+        // optional re-morphs wait with it. Putting funds back and moving the Backstop to its own pool never wait. Off: never holds.
+        const pg = pumpHold(state.pumpGuard, { regime: state.regime?.name, up: geo.drift > 0 && (driftedRaw || geo.out), outside: geo.outside, half: geo.half, now: Date.now() }, pgOpt);
+        state = { ...state, pumpGuard: pg.st };
+        const pumpWait = pg.hold;
+        const drifted = driftedRaw && !held && pays && !pumpWait;
         // creator fees: when enough has built up, re-morph anyway so it goes into the pool
         const useFees = cfg.creatorFeesToPool !== false;
         // creator fees live on pump.fun by default; settings.creatorFees = "launchlab" for Raydium LaunchLab / StonkFun coins
@@ -980,7 +1029,7 @@ async function main() {
               if (q.sleep && !state.quiet?.sleep) alert("sleep", `Sleep mode on: only $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour (normal $${Math.round(vol.normal).toLocaleString()}). Winding the shape down to one tight band at price, pausing evolution, checking every ${Math.round(qOpt.sleepCheckEverySeconds / 60)} min.`);
               else if (!q.sleep && state.quiet?.sleep) {
                 alert("sleep", `Awake: $${Math.round(vol.lastHour).toLocaleString()} traded in the last hour (normal $${Math.round(vol.normal).toLocaleString()}). Back to the Swarm shape; generation ${state.swarm.generation} starts fresh now.`);
-                state.swarm.startedAt = Date.now(); state.swarm.fees = { scalper: 0, flank: 0, backstop: 0 };
+                state.swarm.startedAt = Date.now(); state.swarm.fees = { scalper: 0, flank: 0, backstop: 0 }; resetHold(state.swarm);
               }
               state = { ...state, quiet: q }; saveState(state);
             } catch (e) { state = { ...state, quiet: { ...(state.quiet || {}), checkedAt: Date.now(), why: `couldn't read volume: ${e.message}` } }; saveState(state); }
@@ -1031,7 +1080,8 @@ async function main() {
         rmArgs.reason = rg.args.reason; // the batch's second look (exact cost) asks with the same reason
         // a built batch that failed the exact-cost check holds the next attempt for 15 min (unless price is fully out of range)
         if (rmGate.ok && rmGate.kind === "pays" && state.remorph.holdUntil > Date.now()) rmGate = { ok: false, kind: "hold", why: `${state.remorph.blocked || "the last built re-morph cost more than the fees since cover"} (looks again in ${Math.ceil((state.remorph.holdUntil - Date.now()) / 60_000)} min).` };
-        if (!due) say(`${state.sleepShape ? "Asleep, in shape" : "In shape"}. Price is ${Math.abs(geo.drift)} bins from centre (re-morph at ${Math.ceil(trig * geo.half)}). Creator fees waiting: ${waiting.toFixed(4)} SOL.`);
+        if (pumpWait && !restoring && !migrate) say(`Pump guard: ${pg.why}. Price is ${geo.drift} bins above centre${geo.outside > 0 ? `, ${geo.outside} past the top of the shape` : ""}.${due && (topUp || swarmDue || compound || addCoin > 0 || sweep || quietDue || ladderUp) ? " Optional re-morphs wait too." : ""}`);
+        else if (!due) say(`${state.sleepShape ? "Asleep, in shape" : "In shape"}. Price is ${Math.abs(geo.drift)} bins from centre (re-morph at ${Math.ceil(trig * geo.half)}). Creator fees waiting: ${waiting.toFixed(4)} SOL.`);
         else if (tooSoon && feesPaused) say(`In shape. Optional re-morphs are paused until LP fees earned (${lpEarned.toFixed(4)} SOL) pass the network fees paid (${netPaid.toFixed(4)} SOL).`);
         else if (tooSoon) say(`In shape. An optional re-morph (${[swarmDue && "new Swarm split", quietDue && "quiet/sleep shape", compound && "compounding", ladderUp && "fee ladder", topUp && "creator fees", sweep && "idle SOL", addCoin > 0 && "coin top-up"].filter(Boolean).join(", ")}) waits until ${gapH}h after the last one (${(sinceLast / 3_600_000).toFixed(1)}h so far). Price is ${Math.abs(geo.drift)} bins from centre (re-morph at ${Math.ceil(trig * geo.half)}).`);
         else if (today >= cap && !rescue) say(`Re-morph due, but already did ${today} in 24h (limit ${cap}). Skipping.`);
@@ -1096,6 +1146,18 @@ async function main() {
             if (ew.k !== 1) { mainLegs = ew.legs; say(`Shape ${Math.round((ew.k - 1) * 100)}% wider: ${[pOpt.on && pol.widthMult > 1 && `${pol.widthMult}× for the ${state.regime?.name || ""} market (Evolution 2)`, rmWiden > 1 && `${rmWiden}× because re-morphs have been close together (cost control)`].filter(Boolean).join(", ")}${lk > 1 ? ", on top of Launch Armor" : ""}.`); }
           }
           if (lk > 1) { mainLegs = scaleLegs(mainLegs, lk); say(`Launch Armor: shape ${Math.round((lk - 1) * 100)}% wider (${state.launchPhase.hoursLeft}h of the launch window left).`); }
+          // Minimum width (settings minWidthBins): last, so nothing above can take the shape under it. The site scales an
+          // unscaled shape for volatility afterwards, so a tightening factor it used last time is allowed for.
+          if (mwOpt) {
+            const fw = floorWidth(mainLegs, mwOpt, { serverFactor: eOpt.on && engineLive ? 1 : Math.min(1, Number(state.lastVolFactor) || 1) });
+            if (fw.k !== 1) { mainLegs = fw.legs; say(`Minimum width: shape ${fw.from} → ${fw.to} bins (minWidthBins ${mwOpt}${fw.short ? ", as far as the position limits allow" : ""}).`); }
+          }
+          // Pump guard step (keeper-src/chase.mjs): in a trend up or pump with price above where the shape was centred, the
+          // shape moves only pumpRecentreStep of the way up; the bins below price keep the SOL so a dip buys the coin back
+          if (pgOpt.step < 1 && upMarket(state.regime?.name) && geo.drift > 0 && !sleepOn) {
+            const sh = stepShift(mainLegs, { drift: geo.drift, step: pgOpt.step });
+            if (sh.d > 0) { mainLegs = sh.legs; say(`Pump guard: moving the shape ${geo.drift - sh.d} of the ${geo.drift} bins up to price (${Math.round(pgOpt.step * 100)}%); its centre stays ${sh.d} bins below price so a dip buys the coin back.`); }
+          }
           // LaunchLab creator fees: claim them to the wallet first (signed here), then add that SOL to the pool below
           let llClaimed = 0;
           if (llFees && waiting > 0) {
@@ -1219,6 +1281,8 @@ async function main() {
               const px = Number(r.price) || pos.price, claimed = (Number(r.before?.feeY) || 0) + (Number(r.before?.feeX) || 0) * px;
               const rm = recordRemorph(state.remorph, { costSol: cost + bc.rentSol, feesSol: claimed, reason: rmArgs.reason, widen: rmWiden }, rmOpt);
               state = { ...state, remorph: { ...rm, anchor: anchorFrom(r.activeBinId, r.opened) }, policy: pOpt.on ? policyRemorphed(state.policy) : state.policy }; saveState(state);
+              // pump guard: the shape just moved, so its clock starts over (a move up after this waits the lag again)
+              if (state.pumpGuard?.since) { state = { ...state, pumpGuard: { ...state.pumpGuard, since: null } }; saveState(state); }
               // bin-array rent leaves the wallet for good, so the Truth Card counts it with the network fees
               if (bc.rentSol > 0) FEES_PAID += bc.rentSol;
               const rr = remorphReport(state.remorph, Date.now(), rmOpt);

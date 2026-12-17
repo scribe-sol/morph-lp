@@ -57,16 +57,26 @@ export function ladderPlan(mainValue, bpValue, t, o, lastAt, now = Date.now()) {
 }
 const round = (x) => Math.round(x * 1000) / 1000;
 
+// switches: every move between the main pool and the 2% pool, all time. A keeper that ran the ladder before this
+// counter existed starts from the moves it still remembers (the last 20): exact below 20, a lower bound at 20
+// (switchesLowerBound), and counted from there on.
 export function initLadder(prev) {
-  return { lastAt: prev?.lastAt || 0, moves: prev?.moves || [], last: prev?.last || null };
+  const moves = prev?.moves || [];
+  const has = Number.isFinite(Number(prev?.switches)) && prev?.switches != null;
+  return { lastAt: prev?.lastAt || 0, moves, last: prev?.last || null,
+    switches: has ? Math.max(0, Math.floor(Number(prev.switches))) : moves.length,
+    switchesLowerBound: has ? !!prev.switchesLowerBound : moves.length >= 20 };
 }
 export function recordLadder(l, dir, fromShare, toTarget, rung, now = Date.now()) {
-  const moves = [...(l.moves || []), { at: now, dir, from: round(fromShare), to: round(toTarget), rung }].slice(-20);
-  return { ...l, lastAt: now, moves };
+  const base = initLadder(l);
+  const moves = [...(base.moves || []), { at: now, dir, from: round(fromShare), to: round(toTarget), rung }].slice(-20);
+  return { ...l, lastAt: now, moves, switches: base.switches + 1, switchesLowerBound: base.switchesLowerBound };
 }
 export function ladderReport(l, plan, t) {
+  const b = initLadder(l);
   return {
     rung: t?.rung || null, target: t ? round(t.target) : null, share: plan ? round(plan.share) : null,
     lastAt: l?.lastAt || null, moves: (l?.moves || []).slice(-6),
+    switches: b.switches, switchesLowerBound: b.switchesLowerBound,
   };
 }

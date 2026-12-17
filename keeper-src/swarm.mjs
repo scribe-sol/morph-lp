@@ -5,10 +5,23 @@
 //   Backstop  the outer band on each side: holds the line in big moves
 //
 // All agents are bands of the same contiguous shape in the same pool, owned by the same wallet.
-// They never trade against each other. Every generation, each agent's fitness is the fees its
-// positions earned per unit of capital it was given. Capital shifts toward the fittest agents
-// (never below 10% or above 75% each), and the weakest agent mutates its width. The new genome
-// is used on the next re-morph.
+// They never trade against each other. Every generation, each agent is scored against just holding
+// (fitness per unit of capital it was given). Capital shifts toward the fittest agents (never below
+// 10% or above 75% each), and the weakest agent mutates its width. The new genome is used on the
+// next re-morph.
+//
+// Fitness = vs just holding, per agent, over the generation (the scoring window):
+//
+//   vsHold = (end value of its positions + everything withdrawn from them, LP fees included)
+//          − (what it held at the START + everything added to it since)          all valued at END prices
+//
+// Every amount is kept in coin and SOL and only valued at the end price, so coin the agent sold into a pump and never
+// bought back is charged at what it is worth now, a re-morph that withdraws and puts the same coin and SOL back nets
+// to zero, and LP fees count because they sit in the positions (unclaimed) or come out with a withdraw. Fees alone
+// never make an agent win. Where the ledger can't be read yet (a generation that began before this version) it falls
+// back to fees minus the Instinct markout. Only which way the genome moves changes: weights still move at most 10
+// points a generation, widths stay in their limits, and a new genome still goes in only on a re-morph that every gate
+// (6h optional gap, cost control, daily limits) allows.
 
 export const ROLES = [
   { id: "scalper", name: "Scalper", role: "Right on price. Earns on every small trade." },
@@ -99,23 +112,67 @@ export function markout(g, pos, backstopPos) {
   g.loss ||= { scalper: 0, flank: 0, backstop: 0 };
   g.lossTotal ||= { scalper: 0, flank: 0, backstop: 0 };
   const prev = g.prevPos || {}, now = {}, step = { scalper: 0, flank: 0, backstop: 0 };
+  // the vs-hold ledger (see the top of this file): what each agent holds now, and what moved in and out since the last check
+  // a ledger that doesn't read right (damaged state) restarts from now instead of throwing every check
+  const vh = ledgerOk(g.vh) ? g.vh : null;
+  const held = zero2();
   const look = (p, a) => {
     const x = Number(p.amountX) || 0, y = Number(p.amountY) || 0;
-    now[p.address] = [x, y];
-    const q = prev[p.address]; if (!q) return;
+    const xf = x + (Number(p.feeX) || 0), yf = y + (Number(p.feeY) || 0); // with its unclaimed LP fees
+    now[p.address] = [x, y, a, xf, yf];
+    held[a][0] += xf; held[a][1] += yf;
+    const q = prev[p.address];
+    if (vh) {
+      if (!q || !IDS.includes(q[2])) put(vh.hold[a], xf, yf); // a new position: added to this agent
+      else if (q[2] !== a) { put(vh.out[q[2]], xf, yf); put(vh.hold[a], xf, yf); } // re-labelled: moves from one agent to the other
+    }
+    if (!q) return;
     step[a] += (q[0] * price + q[1]) - (x * price + y);
   };
   for (const p of pos.positions) look(p, agentOf(g, p, s.center, s.halfWidth, !!backstopPos));
   for (const p of backstopPos?.positions || []) look(p, "backstop");
+  // positions gone since the last check (a re-morph withdrew them): what they last held, fees included, was withdrawn
+  if (vh) for (const [addr, q] of Object.entries(prev)) if (!now[addr] && IDS.includes(q?.[2])) put(vh.out[q[2]], q[3] ?? q[0], q[4] ?? q[1]);
   for (const a of Object.keys(step)) { g.loss[a] += step[a]; g.lossTotal[a] += step[a]; }
+  // no ledger yet (first check of this version, or after a rest): the window starts now, from what each agent holds
+  g.vh = vh || { since: Date.now(), hold: JSON.parse(JSON.stringify(held)), out: zero2() };
+  g.vh.now = held; g.vh.price = price;
   g.prevPos = now;
   return step;
 }
+const IDS = ["scalper", "flank", "backstop"];
+const zero2 = () => ({ scalper: [0, 0], flank: [0, 0], backstop: [0, 0] });
+const put = (v, x, y) => { if (!Array.isArray(v)) return; v[0] += Number(x) || 0; v[1] += Number(y) || 0; };
+const pairs = (o) => !!o && typeof o === "object" && IDS.every((a) => Array.isArray(o[a]) && Number.isFinite(o[a][0]) && Number.isFinite(o[a][1]));
+const ledgerOk = (v) => !!v && typeof v === "object" && pairs(v.hold) && pairs(v.out);
+const r6 = (x) => Math.round(x * 1e6) / 1e6;
 
-/** Fitness per unit of capital: fees, minus what price moves took when net fitness is on (g.netWeight, default 1). */
+/** Each agent vs just holding over the window so far, in SOL at the last price (the formula at the top of this file),
+ * or null when there is no ledger yet. */
+export function vsHoldOf(g) {
+  const v = g?.vh, p = Number(v?.price) || 0;
+  if (!ledgerOk(v) || !pairs(v.now) || !(p > 0)) return null;
+  const out = {};
+  for (const a of IDS) {
+    const n = v.now[a] || [0, 0], o = v.out[a] || [0, 0], h = v.hold[a] || [0, 0];
+    out[a] = (n[0] + o[0] - h[0]) * p + (n[1] + o[1] - h[1]);
+  }
+  return out;
+}
+
+/** A new scoring window (a new generation): it starts from what each agent holds now (the last check). */
+export function resetHold(g) {
+  const prev = g.prevPos || {}, hold = zero2();
+  let known = false;
+  for (const q of Object.values(prev)) if (IDS.includes(q?.[2])) { put(hold[q[2]], q[3] ?? q[0], q[4] ?? q[1]); known = true; }
+  g.vh = known ? { since: Date.now(), hold, out: zero2(), now: JSON.parse(JSON.stringify(hold)), price: g.vh?.price || null } : null;
+}
+
+/** Fitness per unit of capital: vs just holding (vsHoldOf). Without a ledger yet: fees minus what price moves took
+ * (the Instinct markout), never fees alone. */
 export function fitnessOf(g, ids) {
-  const k = g.netWeight ?? 1;
-  const raw = Object.fromEntries(ids.map((id) => [id, (g.fees[id] - k * ((g.loss || {})[id] || 0)) / Math.max(0.05, g.weights[id])]));
+  const vh = vsHoldOf(g);
+  const raw = Object.fromEntries(ids.map((id) => [id, (vh ? vh[id] : g.fees[id] - ((g.loss || {})[id] || 0)) / Math.max(0.05, g.weights[id])]));
   const lo = Math.min(...ids.map((id) => raw[id]));
   // the evolution step needs positive numbers: shift everything up when an agent is net negative, keeping the order
   return lo < 0 ? Object.fromEntries(ids.map((id) => [id, raw[id] - lo + 1e-9])) : raw;
@@ -149,11 +206,14 @@ export function evolve(g, minutes, rand = Math.random, pick = null) {
   }
   const loss = { ...(g.loss || { scalper: 0, flank: 0, backstop: 0 }) };
   const net = Object.fromEntries(ids.map((id) => [id, Math.round((g.fees[id] - (loss[id] || 0)) * 1e6) / 1e6]));
-  const entry = { generation: g.generation, endedAt: Date.now(), fees: { ...g.fees }, loss, net, netFitness: (g.netWeight ?? 1) > 0, weightsBefore: before, weightsAfter: { ...g.weights },
-    widthsBefore, widthsAfter: { ...g.widths } };
+  const vh = vsHoldOf(g);
+  const entry = { generation: g.generation, endedAt: Date.now(), fees: { ...g.fees }, loss, net, netFitness: true,
+    ...(vh ? { vsHold: Object.fromEntries(ids.map((id) => [id, r6(vh[id])])), scoredOn: "vsHold" } : { scoredOn: "net" }),
+    weightsBefore: before, weightsAfter: { ...g.weights }, widthsBefore, widthsAfter: { ...g.widths } };
   g.history = [...(g.history || []), entry].slice(-24);
   g.generation += 1; g.startedAt = Date.now();
   g.fees = { scalper: 0, flank: 0, backstop: 0 }; g.loss = { scalper: 0, flank: 0, backstop: 0 };
+  resetHold(g);
   const moved = ids.reduce((t, id) => t + Math.abs(g.weights[id] - before[id]), 0);
   return { entry, moved };
 }
@@ -163,16 +223,20 @@ export function evolve(g, minutes, rand = Math.random, pick = null) {
 export function restGeneration(g, minutes) {
   if (Date.now() - g.startedAt < minutes * 60_000) return false;
   g.startedAt = Date.now(); g.fees = { scalper: 0, flank: 0, backstop: 0 }; g.loss = { scalper: 0, flank: 0, backstop: 0 };
+  resetHold(g);
   return true;
 }
 
 /** The public report the dashboard shows (signed by the keeper before it's published). */
 // genome: this Swarm as a Shape Genome (netlify/lib/genome.mjs); seededFrom: the genome it was born from, if any
 export function report(g, { pool, owner, minutes, backstopPool, memory, lastStand, quiet, jarvis, feeSplit, instinct, budget, genome, seededFrom }) {
+  const vh = vsHoldOf(g);
   return { pool, owner, at: Date.now(), budget: budget || undefined, generation: g.generation, startedAt: g.startedAt, minutes, backstopPool: backstopPool || undefined, memory: memory || undefined, lastStand: lastStand || undefined, quiet: quiet || undefined, jarvis: jarvis || undefined, feeSplit: feeSplit || undefined, instinct: instinct || undefined,
     genome: genome || undefined, seededFrom: seededFrom || undefined,
     nextEvolutionAt: g.startedAt + minutes * 60_000,
     agents: ROLES.map((r) => ({ ...r, weight: g.weights[r.id], halfWidth: g.widths[r.id], feesThisGen: g.fees[r.id], feesTotal: g.total[r.id],
-      lossThisGen: Math.round(((g.loss || {})[r.id] || 0) * 1e6) / 1e6, lossTotal: Math.round(((g.lossTotal || {})[r.id] || 0) * 1e6) / 1e6 })),
+      lossThisGen: Math.round(((g.loss || {})[r.id] || 0) * 1e6) / 1e6, lossTotal: Math.round(((g.lossTotal || {})[r.id] || 0) * 1e6) / 1e6,
+      ...(vh ? { vsHoldThisGen: r6(vh[r.id]) } : {}) })),
+    scoredOn: "vsHold",
     history: (g.history || []).slice(-12) };
 }

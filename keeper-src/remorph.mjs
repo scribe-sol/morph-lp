@@ -59,8 +59,18 @@ export function initRemorph(st, { lastAt = null } = {}) {
     anchor: s.anchor && Number.isInteger(s.anchor.bin) ? s.anchor : null,
     fails: Number(s.fails) > 0 ? Math.floor(Number(s.fails)) : 0, // failed attempts in a row
     failHoldUntil: Number(s.failHoldUntil) > 0 ? Number(s.failHoldUntil) : null,
+    // lifetime counters, published in the report (they start when a keeper first runs a version that has them:
+    // countingSince says from when; seedLifetime can start total/main from the Truth Card's re-morph count, a lower
+    // bound). total = re-morph batches that went through (main pool and the 2% pool), main = the main pool's alone,
+    // failed = attempts that sent something and then stopped, blockedEpisodes = due re-morphs the gate held back
+    // (counted once until the next re-morph goes through; blockedCount counts every check it was held, all time)
+    total: cnt(s.total), main: cnt(s.main), failedTotal: cnt(s.failedTotal), blockedEpisodes: cnt(s.blockedEpisodes),
+    ...(s.totalLowerBound ? { totalLowerBound: true } : {}),
+    costSolTotal: Number(s.costSolTotal) > 0 ? Number(s.costSolTotal) : 0, feesSolTotal: Number(s.feesSolTotal) > 0 ? Number(s.feesSolTotal) : 0,
+    countingSince: Number(s.countingSince) > 0 ? Number(s.countingSince) : Date.now(),
   };
 }
+const cnt = (v) => (Number(v) > 0 ? Math.floor(Number(v)) : 0);
 
 const within = (st, ms, now) => st.times.filter((t) => now - t[0] < ms);
 
@@ -136,13 +146,27 @@ export function remorphWiden(st, now = Date.now(), o = remorphOpts({}), { next =
   return Math.round(w * 1000) / 1000;
 }
 
+/** A keeper from before the lifetime counters: start total and main from the main-pool re-morphs its Truth Card counted
+ * (truth.compounds: every re-morph that put LP fees back, since truth.startAt), marked as a lower bound. Only when the
+ * stored state has no total yet; otherwise unchanged. */
+export function seedLifetime(raw, { compounds = 0, since = null } = {}) {
+  const s = initRemorph(raw);
+  if (raw && raw.total != null) return s;
+  const c = cnt(compounds);
+  if (!c) return s;
+  return { ...s, total: c, main: c, totalLowerBound: true, countingSince: Number(since) > 0 ? Number(since) : s.countingSince };
+}
+
 /** Record a re-morph that went through: when, what it cost, the LP fees it claimed, and the width it used.
  * pool "backstop" re-centres the second pool: it counts toward the daily limit but keeps its own clock. */
 export function recordRemorph(st, { now = Date.now(), costSol = 0, feesSol = 0, reason = "drift", widen = null, pool = "main", failed = false } = {}, o = remorphOpts({})) {
   const s = initRemorph(st);
   const times = [...within(s, 2 * DAY, now), [now, r6(costSol), r6(feesSol), String(reason).slice(0, 24)]].slice(-200);
+  // lifetime counters: every batch that sent something costs; only one that went through counts as executed
+  const life = { costSolTotal: r6(s.costSolTotal + Math.max(0, Number(costSol) || 0)), feesSolTotal: r6(s.feesSolTotal + Math.max(0, Number(feesSol) || 0)),
+    ...(failed ? { failedTotal: s.failedTotal + 1 } : { total: s.total + 1, main: s.main + (pool === "main" ? 1 : 0) }) };
   // a main-pool re-morph that went through ends a run of failed attempts; a failed one that sent something keeps it
-  const out = { ...s, times, blocked: null, holdUntil: null, ...(pool === "main" && !failed ? { fails: 0, failHoldUntil: null } : {}) };
+  const out = { ...s, ...life, times, blocked: null, holdUntil: null, ...(pool === "main" && !failed ? { fails: 0, failHoldUntil: null } : {}) };
   if (pool === "backstop") return { ...out, bpLastAt: now };
   const w = widen == null ? remorphWiden(s, now, o) : Math.min(o.maxWiden, Math.max(1, Number(widen) || 1));
   return { ...out, lastAt: now, widen: w, widenAt: w !== s.widen ? now : s.widenAt };
@@ -161,6 +185,7 @@ export function recordFailed(st, now = Date.now()) {
 export function recordBlocked(st, why, now = Date.now(), holdMinutes = 0) {
   const s = initRemorph(st);
   return { ...s, blocked: why ? String(why).slice(0, 300) : null, blockedAt: why ? now : s.blockedAt, blockedCount: s.blockedCount + (why ? 1 : 0),
+    blockedEpisodes: s.blockedEpisodes + (why && !s.blocked ? 1 : 0),
     holdUntil: holdMinutes > 0 ? now + holdMinutes * MIN : s.holdUntil };
 }
 
@@ -226,6 +251,15 @@ export function remorphReport(st, now = Date.now(), o = remorphOpts({}), { uncla
     feesSol24h: r6(d.reduce((a, t) => a + (Number(t[2]) || 0), 0) + Math.max(0, Number(unclaimedSol) || 0)),
     blocked: s.blocked && now - (s.blockedAt || 0) < 30 * MIN ? s.blocked : null,
     widen: remorphWiden(s, now, o), maxPerDay: o.maxPerDay, minMinutes: o.minMinutes, payback: o.payback, lastAt: s.lastAt,
+    // lifetime, since countingSince: re-morph batches that went through (total; main = the main pool's; totalLowerBound:
+    // started from the Truth Card's count, so at least this many), attempts that stopped after sending (failedTotal),
+    // checks at which a due re-morph was held back by the gate (blockedTotal = state.remorph.blockedCount, kept by
+    // every keeper since the cost control shipped; blockedChecks is the same number under its older name), the holds
+    // counted once each until the next re-morph (blockedEpisodes, from this version on), and what they cost and the
+    // LP fees they claimed
+    total: s.total, main: s.main, ...(s.totalLowerBound ? { totalLowerBound: true } : {}), failedTotal: s.failedTotal,
+    blockedTotal: s.blockedCount, blockedChecks: s.blockedCount, blockedEpisodes: s.blockedEpisodes,
+    costSolTotal: r6(s.costSolTotal), feesSolTotal: r6(s.feesSolTotal), countingSince: s.countingSince,
   };
 }
 
