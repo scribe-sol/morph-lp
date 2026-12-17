@@ -2,112 +2,107 @@
 
 <h3 align="center">Liquidity that evolves its own shape.</h3>
 
-Morph doesn't pick from Meteora's preset strategies. It **breeds** liquidity
-distributions: it generates candidate shapes, scores them against market activity,
-mutates the winners and repeats. The champion gets deployed to a Meteora DLMM pool.
+Morph puts liquidity into a Meteora DLMM pool for any Solana coin, shaped around how that coin actually
+trades, and keeps it in shape as the price moves. Instead of picking Spot, Curve or Bid-Ask by hand, it
+breeds shapes: it generates candidates, scores them against the coin's trading, keeps the winners and repeats.
 
-Meteora already supports custom liquidity shapes. What Morph adds is *finding* them
-automatically through evolutionary optimization, instead of a human choosing Spot, Curve or Bid-Ask.
+Site: [morphliquidity.fun](https://morphliquidity.fun). Docs: [morphliquidity.fun/docs](https://morphliquidity.fun/docs).
 
-## How it works
+## What's live
 
-**1. Genome → shape.** Each individual is 15 numbers that decode into a liquidity curve over bins:
+- **App (`/app`).** Paste a coin or pool. Morph reads the coin (holders, authorities, volume, swings), checks
+  whether the fees are likely to cover the costs, evolves a shape in your browser and deploys it from your wallet.
+- **Run it here (`/run`).** A hosted keeper, no download. Morph Guardian runs it on Morph's server from a keeper
+  wallet made for you at Turnkey. Your Phantom wallet is the root of that wallet, and a Turnkey policy only lets
+  Guardian make Morph moves and send funds back to you.
+- **Self-run keeper (`/keeper`).** Download a ready-to-run keeper for your coin. It re-morphs your liquidity 24/7
+  from your own computer, and your key never leaves it.
+- **Guardian on your positions (`/me`).** Watches your positions and pulls the liquidity back to your wallet if
+  the coin dumps fast. It can't send funds anywhere else.
+- **Swarm.** Inside the keeper, a small group of agents (Scalper, Flank, Backstop) share the pool and evolve;
+  Jarvis, the leader, keeps the fittest ones and retires the ones that keep failing. Agents, Jarvis and the
+  keeper's memory all score shapes on value against just holding what went in.
+- **Genomes (`/genomes`).** Shape genomes from live Swarms, ranked by value against holding and fees per SOL.
+  Download one or seed your own Swarm from it.
+- **Discover (`/discover`).** Busy Solana coins with a Meteora pool, run through plain-word checks, with a fee
+  estimate for 1 SOL.
+- **Live and Truth Cards (`/live`).** The Morph pool on-chain: its shape around the price, positions and fees.
+  The Truth Card compares the liquidity's value now, plus anything taken out, with simply holding what went in,
+  after network fees. Losses show too.
+- **Stats (`/stats`, `/metrics`).** Every keeper added up (fees, what price moves took, value against holding),
+  with each number linked to Solana, plus the backtest on coins the engine never trained on. Project stats
+  (`/api/project-stats`) give each number with its definition, time window and sample size, and keep the
+  project's own keepers apart from users'. What users put in and took out is read from chain history by a
+  scheduled deposit backfill (`netlify/functions/backfill-deposits.mjs`).
+- **Also:** My positions (`/me`), coins on Morph (`/coins`), re-morph replay (`/replay`), Liquidity Bond (`/bond`,
+  an immutable lock program on mainnet), launch a coin (`/launch`), referrals (`/refer`).
+- **Morph on EVM (`/evm`).** Morph shapes on Uniswap v3 / PancakeSwap v3. The **Morph Hook**, a Uniswap v4 hook
+  with a dynamic fee and an evolving shape, is built and tested on local chains but **not deployed**.
+
+You sign everything in your own wallet. Morph never holds your funds or keys, except with Run it here, as
+described above.
+
+## How the engine works
+
+1. **Genome to shape.** Each candidate is 15 numbers: three bell-like kernels, a floor, a half-width and a
+   rebalance trigger. Spot, Curve and Bid-Ask are single points in this space and seed the first generation.
+2. **Fitness.** A bin-level DLMM simulator (`src/core/sim.ts`) runs the shape through the market: fees, swaps
+   across bins (where impermanent loss comes from) and rebalance costs. Score is the edge over holding 50/50,
+   minus a penalty for how much that edge swings.
+3. **Evolution** (`src/core/evolve.ts`). Tournament selection, crossover, shrinking mutation, elitism. Seeded,
+   so runs repeat exactly.
+4. **No grading its own homework.** Shapes train on one set of markets and are reported on a held-out set
+   (with real data: train on the older 70%, test on the newest 30%).
+5. **Deploy** (`src/deploy/`). The winning curve is cut into up to 6 Spot positions that stack into the shape.
+
+## Repo layout
 
 ```
-w(x) = floor + Σ_k a_k · exp( −|(x − μ_k) / σ_k|^p_k )        x = bin offset / R
+src/            engine: genome, simulator, evolution, presets, deploy plan, CLI (npm run morph)
+site/           website pages (*.html + *.ts, bundled by site/build.ts into site/dist)
+site/wallet.ts  wallet connect; site/wallet-core.mjs holds the shared sign/send code
+netlify/        serverless functions (netlify/functions) and their shared code (netlify/lib)
+keeper-src/     the Solana keeper (Swarm, Jarvis, Armor, re-morph cost gate, Truth Card...)
+keeper-evm/     the EVM keeper (Uniswap v3 shapes and the Morph Hook keeper)
+guardian-src/   Morph Guardian, the hosted keeper and dump protection
+bond/           Liquidity Bond (Anchor program, Rust tests)
+evm-hook/       Morph Hook (Solidity, Hardhat tests, compiled artifact)
+scripts/        one-off tools (candle fetch, stats posts, devnet checks)
+test/           tests for all of the above
 ```
 
-That's three generalized-Gaussian kernels (spiky when p<2, a bell at p=2, a flat-top block when p≫2), plus
-a baseline floor, a half-width R (5–69 bins), and a rebalance trigger. Spot, Curve and Bid-Ask are
-single points in this space, so they seed generation 0 and act as the baseline.
+## Build and test
 
-**2. Fitness = a bin-level DLMM simulator** (`src/core/sim.ts`):
-- constant-sum bins: X sits above the active bin, Y below, and crossing a bin swaps at that bin's price (that's where impermanent loss comes from)
-- fees: each step's volume is filled by the liquidity it crosses, so the position earns its share of that liquidity (other LPs are the pool's real per-bin depth when one is loaded, or a modelled bell otherwise)
-- base fee plus a volatility fee
-- rebalances when drift passes the trigger, paying swap fee, slippage and tx cost
-
-Score = average edge over a 50/50 HODL − `risk` × standard deviation of that edge across many markets.
-
-**3. Evolution** (`src/core/evolve.ts`): tournament selection, BLX-α crossover, mutation that
-shrinks over the run, elitism, and random immigrants to keep diversity. Runs are seeded, so they're reproducible.
-
-**4. No grading its own homework.** Shapes train on one set of markets and get reported on a
-**held-out** set. Synthetic markets come in mirrored pairs (every path plus its price-inverted twin),
-so a shape can't win by luckily betting on direction. It has to beat IL with fees. With real data
-it trains on the older 70% of history and tests on the newest 30%.
-
-**5. Deploy** (`src/deploy/`): the champion is cut into ≤6 contiguous segments (chosen by dynamic
-programming to minimize error). Each segment becomes one Meteora **Spot** position, and stacked together
-they trace the evolved curve. Fidelity is usually 94–99%.
-
-## Quick start
+Node 22 (20+ works).
 
 ```bash
-npm install
-npm test                                   # 8 invariant tests (IL, lossless round-trip, fees, plan…)
-npm run morph -- baseline                  # score Meteora presets
-npm run morph -- evolve                    # evolve on synthetic regimes → runs/best.json
-npm run morph -- evolve --pool <POOL_ADDR> # evolve on real candles from GeckoTerminal
-npm run morph -- plan                      # see the Meteora positions it would open
-npm run morph -- deploy --pool <DLMM_POOL> --budget 2 --rpc <RPC_URL>          # dry run
-npm run morph -- deploy --pool <DLMM_POOL> --budget 2 --rpc <RPC_URL> \
-                        --keypair ~/.config/solana/id.json --live              # sends txs
-npm run morph -- keep --strategy morph-keeper.json --keypair keeper.json \
-                      --rpc <RPC_URL> [--live]                               # auto-rebalance keeper
-npm run site                               # builds the website into site/dist
+npm install       # no lockfile yet; Netlify and CI install the same way
+npm test          # the full suite
+npm run site      # builds the site, keeper, guardian and functions into site/dist and netlify/dist-functions
+npm run morph -- evolve                      # evolve on synthetic markets
+npm run morph -- evolve --pool <POOL_ADDR>   # evolve on a real pool's candles
 ```
 
-Flags: `--gens --pop --paths --seed --risk --bin-step (bps) --fee (%) --share (your share of pool TVL)`.
+GitHub Actions runs `npm test` and `npm run site` on every push and pull request to `main`
+(`.github/workflows/test.yml`). The Bond (`bond/`) and the Hook (`evm-hook/`) have their own test suites.
 
-## Results (synthetic markets, 60 held-out paths)
-
-| run | Morph evolved | best preset (picked with hindsight) |
-|---|---|---|
-| risk 0.5, seed 11 | score **−0.78%**, edge −0.05%, σ 1.46%, worst −3.32% | bidAsk ±69: score −2.03%, edge +0.20%, σ 4.46%, worst −7.74% |
-| risk 0 (max edge) | edge **+0.75%**, σ 6.41%, worst −12.24% | bidAsk ±69: edge +0.59%, σ 6.79%, worst −13.72% |
-
-Read this honestly. In clean synthetic markets the presets' best width is already close to optimal on raw
-edge, so Morph lands close to it while choosing **blind**, whereas the preset row is the best of 15 chosen after
-seeing the test data. Where Morph pulls ahead is risk-adjusted: the same edge (both within a quarter point of holding), a third
-of the volatility, and less than half the worst case. Real pools, with their skew, volume bursts and lopsided LP depth, are where shape search should matter more.
-That's the next thing to measure, with `--pool`.
-
-## Website (site/ + netlify/)
-
-A full site for Netlify: a landing page (`/`), the app (`/app`) and docs (`/docs`).
-
-- **App:** paste any Meteora DLMM pool and it pulls live parameters from Meteora plus about a week of 5-minute candles from GeckoTerminal. Evolution runs in a Web Worker in the browser, and the leaderboard compares the champion with the presets. Connect Phantom, Solflare or Backpack, review the positions, and sign.
-- **Server functions** (`netlify/functions`): `/api/pool` reads the pool, `/api/build` builds one Spot-position tx per segment (pre-signed only by the new position's key), and `/api/send` relays wallet-signed txs. The server never holds user funds or keys.
-- **Rebalancing:** `/api/positions` reads a wallet's positions and their drift, and `/api/rebalance` builds withdraw → swap → reopen for the wallet to sign. The app's "Keep it in shape" panel runs it on demand, or automatically while the page is open.
-- **Keeper:** `morph keep` runs the same rebalance logic (`netlify/lib/rebalance.mjs`) unattended, signing with your own keypair.
-- `/api/gt/*` is a fallback proxy for GeckoTerminal (the app calls it directly first) so the browser doesn't hit CORS issues.
-
-Deploy: connect the repo in Netlify (the build settings come from `netlify.toml`). Set the env var
-`SOLANA_RPC_URL` to a paid RPC (Helius, Triton…), because the public endpoint rate-limits hard. To preview locally: `npx netlify dev`.
-
-## Layout
-
-```
-src/core/      genome, market generator, DLMM simulator, evolution loop, presets
-src/data/      GeckoTerminal candle fetcher + CSV loader
-src/deploy/    shape → Meteora positions (plan.ts), live execution (meteora.ts), keeper (keeper.ts)
-src/cli.ts     morph command
-site/          website: landing, app, docs, worker (npm run site → site/dist)
-netlify/       serverless functions: pool info, tx builder, tx relay
-test/          invariants
-```
-
-## Status / caveats
-
-- Prototype. The simulator is a model, not a replay of Meteora's on-chain math, and fees are approximated per bin.
-- `deploy --live` builds and sends one `initializePositionAndAddLiquidityByStrategy` (Spot) tx per segment with
-  `@meteora-ag/dlmm` 1.9.x. It hasn't been run against mainnet yet, so try a tiny budget first.
-- Not financial advice. LPing can lose money.
+Deploying the site: connect the repo in Netlify (settings come from `netlify.toml`) and set `SOLANA_RPC_URL`
+to a paid RPC. Preview locally with `npx netlify dev`.
 
 ## Roadmap
 
-- continuous mode: re-evolve on fresh candles and swap in a new shape when the champion changes by enough
-- a shape library per token / market regime
+The first roadmap (Armor, Instinct, Trust, Species, Migration) is done. **Roadmap 2** is next:
+Phase 6 **Arena**, Phase 7 **Proof**, Phase 8 **Atlas**, Phase 9 **Reach**. It's posted on
+[@morphliquidity](https://x.com/morphliquidity).
+
+## Security
+
+- The code, the Liquidity Bond program and the Morph Hook are **AI-reviewed and tested, not externally audited**.
+- The keeper checks every transaction before signing it (`keeper-src/txguard.mjs`): it only signs Morph's own
+  moves and only sends funds back to the owner.
+- The Bond is deployed immutable: nobody, including this repo, can change it.
+- The engine's simulator is a model, not a replay of Meteora's on-chain math. LPing can lose money,
+  and the Truth Card shows it when it does. Only put in what you can afford to lose.
+- Never commit key files. Report a security problem privately to the maintainers rather than in a public issue.
 
 MIT
