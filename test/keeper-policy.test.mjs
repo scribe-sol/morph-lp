@@ -148,3 +148,28 @@ test("a failed main re-morph uses a daily slot only if something was sent, and a
   assert.match(src, /if \(sentAny\) state = \{ \.\.\.state, remorph: \{ \.\.\.recordRemorph\(state\.remorph, \{[^}]*failed: true \}, rmOpt\), anchor: null \} \};/);
   assert.match(src, /state = \{ \.\.\.state, remorph: recordFailed\(state\.remorph, Date\.now\(\)\) \};/);
 });
+
+test("trend up: pumpWidth wider with an explicit policy block; mix-only keepers and trend down unchanged", () => {
+  const up = { name: "trend up", last: { movePct: 6 } }, down = { name: "trend down", last: { movePct: -6 } };
+  const coin = JSON.parse(readFileSync(new URL("../site/policy/coin.json", import.meta.url), "utf8"));
+  const o = policyOpts({ policy: { mode: "coin", genes: coin.genes, source: "evolution2/coin" } });
+  assert.equal(o.on, true); assert.equal(o.trendWidth, true);
+  const r = policyStep(null, { regime: up, price: 1 }, o);
+  assert.equal(r.widthMult, Math.round(coin.genes.pumpWidth * 1000) / 1000);
+  assert.equal(r.triggerMult, 1, "a trend keeps the normal re-morph frequency (only a pump slows it)");
+  assert.match(r.why.join("; "), /trend up: shape .*× wider/);
+  assert.deepEqual([policyStep(null, { regime: down, price: 1 }, o).widthMult, policyStep(null, { regime: down, price: 1 }, o).triggerMult], [1, 1], "no dump-width gene: trend down as before");
+  // the pump itself is unchanged
+  const p = policyStep(null, { regime: pump, price: 1 }, o);
+  assert.equal(p.widthMult, Math.round(coin.genes.pumpWidth * 1000) / 1000); assert.ok(p.triggerMult > 1);
+  // a keeper with only a deposit mix (no policy block) runs exactly as before in a trend
+  const mixOnly = policyOpts({ mix: "sol" });
+  assert.equal(mixOnly.on, true); assert.equal(mixOnly.trendWidth, false);
+  assert.equal(policyStep(null, { regime: up, price: 1 }, mixOnly).widthMult, 1);
+  // off with policy.trendWidth: false; and nothing at all for keepers with neither
+  assert.equal(policyStep(null, { regime: up, price: 1 }, policyOpts({ policy: { genes: coin.genes, trendWidth: false } })).widthMult, 1);
+  assert.equal(policyStep(null, { regime: up, price: 1 }, policyOpts({})).widthMult, 1);
+  assert.match(describePolicy(o), /Trend up: .*× wider/);
+  assert.doesNotMatch(describePolicy(mixOnly), /Trend up/);
+  assert.equal(policyReport(r.st, o).widthMult, r.widthMult);
+});

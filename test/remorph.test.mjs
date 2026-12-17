@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { scaleLegs } from "../keeper-src/memory.mjs";
 import { econWidthLegs } from "../keeper-src/econ.mjs";
-import { remorphOpts, initRemorph, remorphGate, gateWithRescue, remorphWiden, recordRemorph, recordFailed, recordBlocked, tickOut, batchCost, shapeGeometry, anchorFrom, remorphReport, describeRemorph, COSTS } from "../keeper-src/remorph.mjs";
+import { remorphOpts, initRemorph, remorphGate, gateWithRescue, remorphWiden, recordRemorph, seedLifetime, recordFailed, recordBlocked, tickOut, batchCost, shapeGeometry, anchorFrom, remorphReport, describeRemorph, COSTS } from "../keeper-src/remorph.mjs";
 
 const MIN = 60_000, HOUR = 60 * MIN;
 const T0 = Date.UTC(2026, 11, 16, 12);
@@ -280,4 +280,50 @@ test("the 6-hour tester scenario: price wobbling across the trigger every few mi
   }
   assert.ok(n <= 12, `${n} re-morphs in 6h`); // at most one per 30 min
   assert.ok(cost < earned / 1.4, `costs ${cost} vs fees ${earned}`);
+});
+
+test("lifetime counters: executed (main and 2% pool), failed, blocked once per hold, cost and fees", () => {
+  let st = initRemorph(null);
+  assert.deepEqual([st.total, st.main, st.failedTotal, st.blockedEpisodes, st.costSolTotal, st.feesSolTotal], [0, 0, 0, 0, 0, 0]);
+  const since = st.countingSince;
+  assert.ok(since > 0);
+  st = recordBlocked(st, "fees don't cover it", T0);
+  st = recordBlocked(st, "fees don't cover it", T0 + MIN); // the same hold, checked again
+  st = recordBlocked(st, "too soon", T0 + 2 * MIN);
+  assert.equal(st.blockedCount, 3); assert.equal(st.blockedEpisodes, 1);
+  st = recordRemorph(st, { now: T0 + HOUR, costSol: 0.004, feesSol: 0.02 }, o);
+  st = recordRemorph(st, { now: T0 + 2 * HOUR, costSol: 0.002, feesSol: 0.01, reason: "backstop", pool: "backstop" }, o);
+  st = recordRemorph(st, { now: T0 + 3 * HOUR, costSol: 0.001, failed: true }, o);
+  st = recordBlocked(st, "fees don't cover it", T0 + 4 * HOUR); // a new hold after a re-morph went through
+  assert.deepEqual([st.total, st.main, st.failedTotal, st.blockedEpisodes, st.blockedCount], [2, 1, 1, 2, 4]);
+  assert.ok(Math.abs(st.costSolTotal - 0.007) < 1e-9); assert.ok(Math.abs(st.feesSolTotal - 0.03) < 1e-9);
+  assert.equal(st.countingSince, since, "kept across updates");
+  const r = remorphReport(st, T0 + 4 * HOUR, o);
+  assert.deepEqual([r.total, r.main, r.failedTotal, r.blockedTotal, r.blockedChecks, r.blockedEpisodes, r.costSolTotal, r.feesSolTotal, r.countingSince], [2, 1, 1, 4, 4, 2, 0.007, 0.03, since]);
+  assert.equal(r.totalLowerBound, undefined);
+  // the counters survive the state's other updates (tickOut, recordFailed)
+  const t = tickOut(recordFailed(st, T0 + 5 * HOUR), true, T0 + 5 * HOUR).st;
+  assert.deepEqual([t.total, t.failedTotal, t.blockedEpisodes], [2, 1, 2]);
+});
+
+test("lifetime counters: an older keeper's state (no counters) reports total from zero and its old blockedCount as blockedTotal", () => {
+  const old = { times: [[T0, 0.003, 0.01, "drift"]], lastAt: T0, blocked: null, blockedCount: 57, widen: 1 };
+  const r = remorphReport(old, T0 + MIN, o);
+  assert.equal(r.total, 0); assert.equal(r.blockedTotal, 57); assert.equal(r.blockedChecks, 57); assert.equal(r.blockedEpisodes, 0); assert.equal(r.last24h, 1);
+  assert.ok(r.countingSince > 0);
+  assert.equal(recordRemorph(old, { now: T0 + HOUR }, o).total, 1);
+});
+
+test("lifetime counters: seedLifetime starts an older keeper from its Truth Card's re-morph count, once, as a lower bound", () => {
+  const old = { times: [], lastAt: T0, blockedCount: 3 };
+  const s = seedLifetime(old, { compounds: 199, since: T0 - 4 * 24 * HOUR });
+  assert.deepEqual([s.total, s.main, s.totalLowerBound, s.countingSince, s.blockedCount], [199, 199, true, T0 - 4 * 24 * HOUR, 3]);
+  const s2 = recordRemorph(s, { now: T0 + HOUR }, o);
+  assert.deepEqual([s2.total, s2.main, s2.totalLowerBound], [200, 200, true]);
+  const r = remorphReport(s2, T0 + HOUR, o);
+  assert.equal(r.total, 200); assert.equal(r.totalLowerBound, true);
+  // a state that already counts is left alone; nothing to seed from = unchanged (from zero, exact)
+  assert.equal(seedLifetime({ ...s2 }, { compounds: 5 }).total, 200);
+  const z = seedLifetime(old, { compounds: 0 });
+  assert.equal(z.total, 0); assert.equal(z.totalLowerBound, undefined);
 });

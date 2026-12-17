@@ -42,9 +42,9 @@ t("fitness: an agent that earns fees but loses more to price moves ranks below o
   g.loss = { scalper: 0.08, flank: 0, backstop: 0 };
   const f = fitnessOf(g, ["scalper", "flank", "backstop"]);
   assert.ok(f.scalper < f.flank && f.scalper < f.backstop);
-  g.netWeight = 0; // fees only
+  g.netWeight = 0; // settings swarm.netFitness: false no longer gives fees only: fees alone never win
   const f0 = fitnessOf(g, ["scalper", "flank", "backstop"]);
-  assert.ok(f0.scalper > f0.flank);
+  assert.ok(f0.scalper < f0.flank);
 });
 
 t("evolve: records loss and net per generation, resets loss", () => {

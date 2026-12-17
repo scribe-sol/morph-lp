@@ -208,6 +208,33 @@ await t("migration: old card gets a basis; earlier additions at today's price, f
   const dp = truthBasis(old(), "sol", 0.02, { deposit: { sol: 18, coin: 0, price: 0.01, at: T0 - H }, now: T0 + H });
   assert.equal(dp.basisSource, "deposit"); assert.equal(dp.hbSol, 18 + 5);
 });
+await t("truth: the starting deposit at its own price, and what went in later at its own price", () => {
+  let tr = initTruth(null, { sol: 4, coin: 1000, price: 0.002, feesTotal: 0, now: T0 }); // 4 SOL + 1000 coin worth 2 SOL
+  let c = truthCard(tr, { sol: 4, coin: 1000, price: 0.004, feesTotal: 0, now: T0 + H });
+  assert.deepEqual([c.baseSol, c.baseCoin, c.startPrice, c.startValueSol, c.putInAtTimeSol, c.depositedSol], [4, 1000, 0.002, 6, 0, 6]);
+  // 1 SOL + 0.5 SOL of creator fees + 500 coin at 0.003 (1.5 SOL then): 3 SOL in at the time, whatever the price does after
+  tr = truthAdd(tr, { sol: 1, creatorFees: 0.5, coin: 500, price: 0.003 });
+  c = truthCard(tr, { sol: 5.5, coin: 1500, price: 0.01, feesTotal: 0, now: T0 + 2 * H });
+  assert.equal(c.putInAtTimeSol, 3); assert.equal(c.depositedSol, 9);
+  assert.ok(c.holdSol > c.depositedSol, "holdSol is at today's price; depositedSol at the price it went in");
+  // coin added without a price can't be valued at the time: unknown for good
+  tr = truthAdd(tr, { coin: 10, price: 0 });
+  c = truthCard(tr, { sol: 5.5, coin: 1510, price: 0.01, feesTotal: 0, now: T0 + 3 * H });
+  assert.equal(c.putInAtTimeSol, null); assert.equal(c.depositedSol, null); assert.equal(c.startValueSol, 6);
+});
+
+await t("truth: a card from before the at-the-time sum: exact when only SOL was added, unknown once coin was", () => {
+  const old = (o) => ({ startAt: T0, startPrice: 0.002, baseSol: 2, baseCoin: 500, addedSol: 1, addedCoin: 0, creatorFeesSol: 0.2, outSol: 0, feesAtStart: 0, compounds: 0, compoundedSol: 0, ...o });
+  let c = truthCard(old({}), { sol: 3, coin: 500, price: 0.002, feesTotal: 0, now: T0 + H });
+  assert.equal(c.putInAtTimeSol, 1.2); assert.equal(c.depositedSol, 4.2);
+  const t1 = truthAdd(old({}), { sol: 0.5, price: 0.002 });
+  assert.equal(truthCard(t1, { sol: 3.5, coin: 500, price: 0.002, feesTotal: 0, now: T0 + H }).putInAtTimeSol, 1.7);
+  c = truthCard(old({ addedCoin: 300 }), { sol: 3, coin: 800, price: 0.002, feesTotal: 0, now: T0 + H });
+  assert.equal(c.putInAtTimeSol, null); assert.equal(c.depositedSol, null);
+  const t2 = truthAdd(old({ addedCoin: 300 }), { sol: 1, price: 0.002 });
+  assert.equal(t2.inAtTimeSol, null);
+});
+
 await t("old card with no basis at all still reports (as mix), other values unchanged", () => {
   const tr = { startAt: T0, startPrice: 0.01, baseSol: 10, baseCoin: 1000, addedSol: 0, addedCoin: 0, creatorFeesSol: 0, outSol: 0, feesAtStart: 0, compounds: 0, compoundedSol: 0 };
   const c = truthCard(tr, { sol: 16, coin: 400, price: 0.02, feesTotal: 0, now: T0 + H });
