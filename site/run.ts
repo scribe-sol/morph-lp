@@ -1,7 +1,10 @@
 // "Run it here": a keeper that runs on Morph Guardian, so nothing needs downloading. See netlify/lib/hosted.mjs.
 import { connectWallet, findProvider, toast, canWalletSend, walletSendOne } from "./wallet";
-import bs58 from "bs58";
-import { hostedMessage, cleanHostedOptions } from "../netlify/lib/hosted.mjs";
+import { cleanHostedOptions } from "../netlify/lib/hosted.mjs";
+// the enroll / deposit / withdraw steps, shared with /app's one-button "Run it 24/7"
+import { signHosted, sendDeposit, STATUS_TEXT, profitCheck } from "./hosted-flow.mjs";
+// what this page has always treated as "cancelled in the wallet"
+const isRejection = (e: any) => /reject|denied|cancel/i.test(String(e?.message));
 import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./genome-ui";
 
 declare const solanaWeb3: any;
@@ -14,9 +17,6 @@ let timer = 0;
 let hostedGenome: GenomeChoice | null = null;
 let keepers: any[] = [];
 let picker: ReturnType<typeof genomePicker>;
-
-const b64 = (u: Uint8Array) => { let s = ""; u.forEach((c) => (s += String.fromCharCode(c))); return btoa(s); };
-const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 // ---- Deposit choice, the same as /app: SOL · Tokens · SOL + Tokens. Exactly what you send goes in; nothing is swapped.
 // /app links here with &mix=<sol|token|both>&dep=<sol>,<coin>,<price>,<at>; both only prefill this page.
@@ -89,12 +89,8 @@ async function sign(action: "enroll" | "withdraw" | "resume", pool: string) {
       throw new Error("Not started: pick a genome or start without one.");
   }
   const at = Date.now();
-  const opts = action === "withdraw" ? {} : startOptions(action, pool, at);
-  const signed = await wallet!.provider.signMessage(new TextEncoder().encode(hostedMessage(action, { owner: wallet!.address, pool, at, ...opts })), "utf8");
-  const sig = bs58.encode(signed.signature ?? signed);
-  const r = await fetch("/api/hosted", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, owner: wallet!.address, pool, at, sig, ...opts }) });
-  const j = await r.json(); if (!r.ok) throw new Error(j.error || "that didn't go through");
-  return j;
+  const options = action === "withdraw" ? {} : startOptions(action, pool, at);
+  return signHosted({ provider: wallet!.provider, owner: wallet!.address, action, pool, options, at });
 }
 
 async function find() {
@@ -112,14 +108,30 @@ async function find() {
         <label id="h-sol-l"><span>SOL</span> <input id="h-sol" type="number" min="0" step="0.01" placeholder="0.6" value="${esc(sol0)}"></label>
         <label id="h-coin-l"><span>Tokens</span> <input id="h-coin" type="number" min="0" step="any" placeholder="0" value="${esc(coin0)}"></label>
         <button class="btn" type="button" id="h-max">Max</button></div>
+      <p class="profit" id="h-profit" hidden></p>
       <p class="small mute">Exactly what you send goes into the pool; nothing is swapped. Amounts are optional here: you send them once your keeper wallet is ready.</p>
       <div class="acts"><button class="btn primary" id="enroll">Start</button></div></div>`;
     document.getElementById("enroll")!.addEventListener("click", enroll);
     document.getElementById("h-mix")!.addEventListener("change", () => { mixTouched = true; mixUI(); });
     document.getElementById("h-max")!.addEventListener("click", maxCoin);
+    for (const id of ["h-sol", "h-coin", "h-mix"]) document.getElementById(id)!.addEventListener(id === "h-mix" ? "change" : "input", profitLine);
     mixUI();
+    profitLine();
   } catch (e: any) { $("found").innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
   finally { $("findbtn").disabled = false; }
+}
+
+// The profit check (netlify/lib/profit.mjs): "Est. fees ~X SOL/day · looks good / thin / poor" for the amount typed,
+// from the pool's last 24 hours. An estimate only: fees against running costs, not impermanent loss.
+function profitLine() {
+  const box = document.getElementById("h-profit"); if (!box || !found) return;
+  const m = chosenMix(), price = Number(found.price) > 0 ? Number(found.price) : 0;
+  const depSol = (m === "token" ? 0 : numIn("h-sol")) + (m === "sol" ? 0 : numIn("h-coin")) * price;
+  const p = depSol > 0 ? profitCheck({ ...(found as any), tvlUsd: found.tvl }, depSol) : null;
+  box.hidden = !p;
+  if (!p) { box.innerHTML = ""; return; }
+  box.title = p.reasons.join("\n");
+  box.innerHTML = `<span class="pv ${esc(p.verdict)}">${esc(p.line)}</span> <small class="mute">${esc(p.note)}</small>${p.warn ? `<span class="pwarn">${esc(p.warn)}</span>` : ""}`;
 }
 
 // Max: the wallet's whole coin balance
@@ -129,6 +141,7 @@ async function maxCoin() {
     const r = await fetch(`/api/balance?owner=${wallet.address}&mint=${encodeURIComponent($("coin").value.trim())}`); const j = await r.json();
     if (!r.ok) throw new Error(j.error || "couldn't read your balance");
     ($("h-coin") as HTMLInputElement).value = plain(Number(j.token) || 0);
+    profitLine();
   } catch (e: any) { toast(esc(e.message), "err"); }
 }
 
@@ -136,53 +149,26 @@ async function enroll() {
   if (!wallet) { const c = await connectWallet(); if (!c) return; wallet = c; $("conn").textContent = short(c.address); }
   if (!found) return;
   try { await sign("enroll", found.pool); toast("Making your keeper wallet (about a minute)."); refresh(); }
-  catch (e: any) { toast(/reject|denied|cancel/i.test(String(e?.message)) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
+  catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
 }
 
-const STATUS: Record<string, string> = {
-  creating: "Making your keeper wallet…", ready: "Ready: send SOL to start", running: "Running", withdrawing: "Sending everything back to your wallet…",
-  withdrawn: "Stopped: everything was sent back", failed: "Needs attention",
-};
+const STATUS: Record<string, string> = STATUS_TEXT;
 
 async function deposit(pool: string) {
   const sol = Number(($(`sol-${pool}`) as HTMLInputElement).value) || 0;
   const coinEl = document.getElementById(`coin-${pool}`) as HTMLInputElement | null, coin = Math.max(0, Number(coinEl?.value) || 0);
   if (!(sol > 0) && !(coin > 0)) { toast(coinEl ? "Set how much to send." : "Set how much SOL to send."); return; }
   try {
-    const r = await fetch(`/api/hosted?deposit=1&owner=${wallet!.address}&pool=${pool}&sol=${sol}&coin=${plain(coin)}`); const j = await r.json();
-    if (!r.ok) throw new Error(j.error || "couldn't build the deposit");
-    const tx = solanaWeb3.Transaction.from(unb64(j.tx));
-    // check it before the wallet sees it: only a transfer from you to your own keeper wallet (and its coin account)
-    const TOKEN22 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
-    const okProgs = ["11111111111111111111111111111111", "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", "ComputeBudget111111111111111111111111111111", TOKEN22];
-    const keeperAccts = new Set<string>(); // the keeper wallet's own coin account (made by the associated-token instruction)
-    for (const ix of tx.instructions) {
-      const p = ix.programId.toBase58();
-      if (!okProgs.includes(p)) throw new Error("unexpected program in the deposit; not signing");
-      if (p === okProgs[0] && ix.keys[1]?.pubkey.toBase58() !== j.keeper) throw new Error("the SOL isn't going to your keeper wallet; not signing");
-      if (p === okProgs[2]) { if (ix.keys[2]?.pubkey.toBase58() !== j.keeper) throw new Error("unexpected token account; not signing"); keeperAccts.add(ix.keys[1].pubkey.toBase58()); }
-      // a coin transfer (transferChecked: source, mint, destination, owner) only into that keeper account
-      if ((p === okProgs[1] || p === TOKEN22) && !keeperAccts.has(ix.keys[2]?.pubkey.toBase58() || "")) throw new Error("the coins aren't going to your keeper wallet; not signing");
-    }
-    if (tx.feePayer?.toBase58() !== wallet!.address) throw new Error("not paid by your wallet; not signing");
-    let sig: string;
-    if (canWalletSend(wallet!.provider, wallet!.address, [tx])) sig = await walletSendOne(wallet!.provider, tx); // Phantom signs and sends it itself
-    else {
-      const signed = await wallet!.provider.signTransaction(tx);
-      const s = await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [b64(signed.serialize())] }) });
-      const sj = await s.json(); const res = sj.results?.[0];
-      if (!s.ok || !res?.ok) throw new Error(sj.error || String(res?.err ?? "send failed"));
-      sig = res.sig;
-    }
+    const sig = await sendDeposit({ provider: wallet!.provider, owner: wallet!.address, pool, sol, coin, Transaction: solanaWeb3.Transaction, canWalletSend, walletSendOne });
     toast(`Sent. It goes into the pool within a few minutes. <a href="https://solscan.io/tx/${esc(sig)}" target="_blank" rel="noopener">View</a>`);
     refresh();
-  } catch (e: any) { toast(/reject|denied|cancel/i.test(String(e?.message)) ? "Cancelled in your wallet. Nothing was sent." : esc(e.message), "err"); }
+  } catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing was sent." : esc(e.message), "err"); }
 }
 
 async function act(kind: "withdraw" | "resume", pool: string) {
   if (kind === "withdraw" && !confirm("Stop the keeper and send everything in the keeper wallet back to your wallet?")) return;
   try { await sign(kind, pool); toast(kind === "withdraw" ? "Withdrawing: everything comes back to your wallet in a few minutes." : "Starting again within a minute."); refresh(); }
-  catch (e: any) { toast(/reject|denied|cancel/i.test(String(e?.message)) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
+  catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
 }
 
 async function refresh() {
@@ -251,7 +237,7 @@ $("mine").addEventListener("click", (e: Event) => {
   const a = t.closest("button[data-act]") as HTMLButtonElement | null; if (a) { act(a.dataset.act as any, a.dataset.pool!); return; }
   const r = t.closest("button[data-retry]") as HTMLButtonElement | null;
   if (r) sign("enroll", r.dataset.retry!).then(() => { toast("Making your keeper wallet (about a minute)."); refresh(); })
-    .catch((e: any) => toast(/reject|denied|cancel/i.test(String(e?.message)) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"));
+    .catch((e: any) => toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"));
 });
 (async () => {
   const q = QS.get("coin") || QS.get("mint"); if (q) { $("coin").value = q; find(); }

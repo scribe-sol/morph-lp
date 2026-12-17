@@ -1,31 +1,47 @@
-// Slide-out menu shared by every page. The header keeps the logo, the page's main button and a Menu button;
-// everything else lives in this drawer, grouped so it stays easy to find as the site grows.
-const GROUPS: [string, [string, string, string][]][] = [
-  ["Use Morph", [
-    ["/app", "Start", "Deploy Morph liquidity for a coin"],
+// Site navigation shared by every page (built to /menu.js).
+// Every page's header has the logo, the page's own button and a .menu-btn. This script:
+//  - on wide screens adds the main links to the header and turns .menu-btn into a "More" dropdown;
+//  - on phones turns .menu-btn into a hamburger that opens a sheet with the main links, then "More pages".
+// Styles live in styles.css (.mnav, #morph-drawer).
+
+type Item = [href: string, name: string, sub: string];
+const ICONS: Record<string, string> = {
+  "/discover": `<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>`,
+  "/app": `<path d="M12 3.5c3.5 4.2 6 7.4 6 10.5a6 6 0 0 1-12 0c0-3.1 2.5-6.3 6-10.5z"/><path d="M12 11v6M9 14h6"/>`,
+  "/live": `<path d="M3 12h4l2.5-6 5 12 2.5-6h4"/>`,
+  "/docs": `<path d="M5 4.5h9.5a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h9.5"/>`,
+};
+const MAIN: Item[] = [
+  ["/discover", "Discover", "Find a coin to add liquidity to"],
+  ["/app", "Add liquidity", "Put SOL or the coin to work"],
+  ["/live", "Live", "The main pool, right now"],
+  ["/docs", "Docs", "How everything works"],
+];
+const MORE: [string, Item[]][] = [
+  ["Your coin", [
     ["/launch", "Launch a coin", "pump.fun, Raydium LaunchLab and more"],
     ["/me", "My positions", "Claim, rebalance, close, PNL card"],
-    ["/keeper", "Run it 24/7", "Set up the keeper"],
     ["/run", "Run it here", "The keeper on our server, no download"],
+    ["/keeper", "Download the keeper", "Run Morph on your own computer"],
     ["/bond", "Liquidity Bond", "Lock liquidity until a date you choose"],
   ]],
   ["Watch it work", [
-    ["/live", "Live dashboard", "The main pool, read from Solana"],
     ["/live#swarm", "The Swarm", "Agents, Jarvis, memory"],
     ["/replay", "Replays", "Every re-morph, rebuilt from chain"],
     ["/coins", "Coins on Morph", "Every coin running Morph"],
     ["/genomes", "Genomes", "Copy a Swarm that works"],
     ["/stats", "Stats and proof", "Totals, weekly, signed reports"],
-    ["/metrics", "Metrics", "Morph vs holding 50/50, live and tested"],
+    ["/metrics", "Metrics", "Morph vs holding 50/50"],
   ]],
-  ["More", [
+  ["Other", [
     ["/refer", "Refer and earn", "Share a link, earn from LP fees"],
     ["/evm", "EVM chains", "BNB Chain and Robinhood Chain"],
-    ["/docs", "Docs", "How everything works"],
   ]],
 ];
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" } as any)[c]);
+const svg = (inner: string) => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+const WIDE = matchMedia("(min-width: 1000px)");
 
 function here(href: string) {
   const [p, h] = href.split("#");
@@ -33,54 +49,105 @@ function here(href: string) {
   if ((p || "/") !== path) return false;
   return h ? location.hash === `#${h}` : !(p === "/live" && location.hash === "#swarm");
 }
+const cur = (href: string) => (here(href) ? ' aria-current="page"' : "");
 
 function build() {
   if (document.getElementById("morph-drawer")) return;
-  const st = document.createElement("style");
-  st.textContent = `
-.menu-btn{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:0 14px;min-height:40px;font:500 15px Geist,sans-serif;cursor:pointer}
-.menu-btn:hover{border-color:var(--acc)}
-.menu-btn i{display:block;width:16px;height:2px;background:currentColor;position:relative;border-radius:2px}
-.menu-btn i::before,.menu-btn i::after{content:"";position:absolute;left:0;width:16px;height:2px;background:currentColor;border-radius:2px}
-.menu-btn i::before{top:-5px}.menu-btn i::after{top:5px}
-#morph-scrim{position:fixed;inset:0;background:#0005;opacity:0;pointer-events:none;transition:opacity .2s;z-index:90}
-#morph-drawer{position:fixed;top:0;right:0;height:100%;width:min(340px,88vw);background:var(--bg);border-left:1px solid var(--line);z-index:91;transform:translateX(105%);transition:transform .22s ease;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain}
-body.menu-open #morph-scrim{opacity:1;pointer-events:auto}
-body.menu-open #morph-drawer{transform:none;box-shadow:-12px 0 40px #0002}
-body.menu-open{overflow:hidden}
-#morph-drawer .dh{display:flex;align-items:center;justify-content:space-between;padding:16px 18px;border-bottom:1px solid var(--line)}
-#morph-drawer .dh img{height:38px;width:auto}
-#morph-drawer .dx{border:0;background:none;font-size:30px;line-height:1;cursor:pointer;color:var(--mute);padding:4px 8px}
-#morph-drawer h4{margin:18px 18px 6px;font:600 12px Geist,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
-#morph-drawer a.it{display:block;padding:10px 18px;text-decoration:none;color:var(--ink);border-left:3px solid transparent}
-#morph-drawer a.it b{display:block;font:500 16px Geist,sans-serif}
-#morph-drawer a.it small{display:block;color:var(--mute);font-size:13px;margin-top:1px}
-#morph-drawer a.it:hover{background:var(--card)}
-#morph-drawer a.it[aria-current]{border-left-color:var(--acc);background:var(--card)}
-#morph-drawer a.it[aria-current] b{color:var(--acc)}
-#morph-drawer .df{margin-top:auto;padding:16px 18px;border-top:1px solid var(--line);display:flex;gap:16px;font-size:14px}
-@media (prefers-reduced-motion:reduce){#morph-drawer,#morph-scrim{transition:none}}`;
-  document.head.append(st);
+  const nav = document.querySelector(".top nav") as HTMLElement | null;
+
+  // The header's "Start" button goes to /app; call it what it does.
+  nav?.querySelectorAll<HTMLAnchorElement>('a.btn[href="/app"]').forEach((a) => { if (a.textContent?.trim() === "Start") a.textContent = "Add liquidity"; });
+
+  // Main links in the header (wide screens). Skip any the header already shows as a button.
+  if (nav && !nav.querySelector(".mnav")) {
+    const shown = new Set([...nav.querySelectorAll<HTMLAnchorElement>("a.btn[href]")].map((a) => a.getAttribute("href")));
+    const ul = document.createElement("ul");
+    ul.className = "mnav";
+    ul.setAttribute("aria-label", "Main");
+    ul.innerHTML = MAIN.filter(([h]) => !shown.has(h)).map(([h, n]) => `<li><a href="${h}"${cur(h)}>${esc(n)}</a></li>`).join("");
+    nav.firstElementChild?.after(ul);
+  }
+
+  // The menu button: hamburger + "Menu" on phones, "More" + chevron on wide screens.
+  const btns = [...document.querySelectorAll<HTMLButtonElement>(".menu-btn")];
+  for (const b of btns) {
+    b.innerHTML = `<i class="mb-burger" aria-hidden="true"></i><span class="mb-narrow">Menu</span><span class="mb-wide">More</span>${svg(`<path d="M6 9l6 6 6-6"/>`).replace("<svg", '<svg class="mb-chev"')}`;
+    b.setAttribute("aria-haspopup", "true");
+  }
+  const label = () => btns.forEach((b) => b.setAttribute("aria-label", WIDE.matches ? "More pages" : "Open menu"));
+  label();
+
+  const moreHasCurrent = MORE.some(([, items]) => items.some(([h]) => here(h)));
   const scrim = document.createElement("div"); scrim.id = "morph-scrim";
-  const d = document.createElement("aside");
-  d.id = "morph-drawer"; d.setAttribute("aria-label", "Menu"); d.setAttribute("aria-hidden", "true"); d.inert = true;
-  d.innerHTML = `<div class="dh"><a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph"></a><button class="dx" aria-label="Close menu">×</button></div>`
-    + GROUPS.map(([g, items]) => `<h4>${esc(g)}</h4>` + items.map(([href, name, sub]) => `<a class="it" href="${href}"${here(href) ? ' aria-current="page"' : ""}><b>${esc(name)}</b><small>${esc(sub)}</small></a>`).join("")).join("")
-    + `<div class="df"><a href="https://x.com/morphliquidity" target="_blank" rel="noopener">X</a><a href="https://github.com/scribe-sol/morph-lp" target="_blank" rel="noopener">GitHub</a></div>`;
+  const d = document.createElement("nav");
+  d.id = "morph-drawer"; d.setAttribute("aria-label", "Site menu"); d.inert = true;
+  d.innerHTML =
+    `<div class="dh"><a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="83" height="38"></a><button class="dx" type="button" aria-label="Close menu">${svg(`<path d="M6 6l12 12M18 6L6 18"/>`)}</button></div>`
+    + `<ul class="dmain">` + MAIN.map(([h, n, s]) => `<li><a class="it big" href="${h}"${cur(h)}><span class="ic">${svg(ICONS[h])}</span><span><b>${esc(n)}</b><small>${esc(s)}</small></span></a></li>`).join("") + `</ul>`
+    + `<button class="dmore-t" type="button" aria-expanded="${moreHasCurrent}" aria-controls="morph-more">More pages${svg(`<path d="M6 9l6 6 6-6"/>`)}</button>`
+    + `<div class="dmore${moreHasCurrent ? " open" : ""}" id="morph-more">` + MORE.map(([g, items]) => `<p class="dg">${esc(g)}</p><ul>` + items.map(([h, n, s]) => `<li><a class="it" href="${h}"${cur(h)}><b>${esc(n)}</b><small>${esc(s)}</small></a></li>`).join("") + `</ul>`).join("") + `</div>`
+    + `<div class="df"><a href="https://x.com/morphliquidity" target="_blank" rel="noopener">Morph on X</a><a href="https://github.com/scribe-sol/morph-lp" target="_blank" rel="noopener">Code on GitHub</a></div>`;
   document.body.append(scrim, d);
 
+  const isOpen = () => document.body.classList.contains("menu-open");
   let last: HTMLElement | null = null;
-  const open = () => { last = document.activeElement as HTMLElement; document.body.classList.add("menu-open"); d.inert = false; d.setAttribute("aria-hidden", "false"); document.querySelectorAll(".menu-btn").forEach((b) => b.setAttribute("aria-expanded", "true")); (d.querySelector("a.it[aria-current]") as HTMLElement || d.querySelector("a.it") as HTMLElement)?.focus(); };
-  const close = () => { document.body.classList.remove("menu-open"); d.inert = true; d.setAttribute("aria-hidden", "true"); document.querySelectorAll(".menu-btn").forEach((b) => b.setAttribute("aria-expanded", "false")); last?.focus?.(); };
+  const place = () => {
+    if (!WIDE.matches) { d.style.top = d.style.right = ""; return; }
+    const b = btns.find((x) => x.offsetParent) || btns[0];
+    if (!b) return;
+    const r = b.getBoundingClientRect();
+    d.style.top = `${r.bottom + window.scrollY + 8}px`;
+    d.style.right = `${Math.max(12, document.documentElement.clientWidth - r.right)}px`;
+  };
+  const links = () => [...d.querySelectorAll<HTMLElement>("a,button")].filter((el) => el.offsetParent !== null);
+  const open = () => {
+    last = document.activeElement as HTMLElement;
+    place();
+    document.body.classList.add("menu-open");
+    d.inert = false;
+    btns.forEach((b) => b.setAttribute("aria-expanded", "true"));
+    const first = (d.querySelector("a.it[aria-current]") as HTMLElement | null);
+    (first && first.offsetParent ? first : links().find((el) => el.matches("a.it")))?.focus({ preventScroll: true });
+  };
+  const close = (restore = true) => {
+    if (!isOpen()) return;
+    document.body.classList.remove("menu-open");
+    d.inert = true;
+    btns.forEach((b) => b.setAttribute("aria-expanded", "false"));
+    if (restore) last?.focus?.();
+  };
+
   document.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
-    if (t.closest(".menu-btn")) { document.body.classList.contains("menu-open") ? close() : open(); return; }
+    if (t.closest(".menu-btn")) { isOpen() ? close() : open(); return; }
     if (t === scrim || t.closest(".dx")) { close(); return; }
-    // same-page hash links (e.g. Live → The Swarm) don't reload, so close the drawer and let the page react
+    const mt = t.closest(".dmore-t");
+    if (mt) { const o = mt.getAttribute("aria-expanded") !== "true"; mt.setAttribute("aria-expanded", String(o)); d.querySelector(".dmore")!.classList.toggle("open", o); return; }
+    // same-page hash links (e.g. Live -> The Swarm) don't reload, so close the menu and let the page react
     const a = t.closest("#morph-drawer a.it") as HTMLAnchorElement | null;
-    if (a) { const u = new URL(a.href); if (u.pathname === location.pathname && u.hash) { close(); setTimeout(() => window.dispatchEvent(new HashChangeEvent("hashchange")), 0); } }
+    if (a) { const u = new URL(a.href); if (u.pathname === location.pathname && u.hash) { close(false); setTimeout(() => window.dispatchEvent(new HashChangeEvent("hashchange")), 0); } return; }
+    if (isOpen() && WIDE.matches && !t.closest("#morph-drawer")) close(false);
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.body.classList.contains("menu-open")) close(); });
+  document.addEventListener("keydown", (e) => {
+    if (!isOpen()) return;
+    if (e.key === "Escape") { e.preventDefault(); close(); return; }
+    if (e.key === "Tab") {
+      const els = links(); if (!els.length) return;
+      const f = els[0], l = els[els.length - 1];
+      // wide dropdown: tabbing off either end closes it and returns to the More button
+      if (WIDE.matches) { if ((e.shiftKey && document.activeElement === f) || (!e.shiftKey && document.activeElement === l)) { e.preventDefault(); close(); } return; }
+      // phone sheet: keep focus inside
+      if (e.shiftKey && document.activeElement === f) { e.preventDefault(); l.focus(); }
+      else if (!e.shiftKey && document.activeElement === l) { e.preventDefault(); f.focus(); }
+    }
+  });
+  // the wide dropdown closes when focus leaves it
+  d.addEventListener("focusout", (e) => {
+    const to = e.relatedTarget as HTMLElement | null;
+    if (WIDE.matches && isOpen() && to && !d.contains(to) && !to.closest(".menu-btn")) close(false);
+  });
+  WIDE.addEventListener("change", () => { close(false); label(); });
+  window.addEventListener("resize", () => { if (isOpen()) place(); });
 }
 
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", build); else build();

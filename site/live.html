@@ -42,6 +42,8 @@ table.pos th{color:var(--mute);font-weight:500}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:26px 0 18px}
 .tabs button{font:500 15px Geist,sans-serif;background:none;border:0;border-bottom:2px solid transparent;color:var(--mute);padding:10px 14px;margin-bottom:-1px;cursor:pointer;min-height:44px}
 .tabs button[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--acc)}
+/* phones: one row that scrolls sideways instead of wrapping onto a second line */
+@media(max-width:640px){.tabs{flex-wrap:nowrap;overflow-x:auto;gap:0;border-bottom:0;box-shadow:inset 0 -1px var(--line);scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 88%,transparent);mask-image:linear-gradient(90deg,#000 88%,transparent);margin-left:-20px;margin-right:-20px;padding:0 20px}.tabs::-webkit-scrollbar{display:none}.tabs button{flex:none;white-space:nowrap;padding:10px 11px;margin-bottom:0}}
 .tabp[hidden]{display:none}
 .kgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
 .kcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
