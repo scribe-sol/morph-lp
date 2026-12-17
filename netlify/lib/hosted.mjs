@@ -6,6 +6,7 @@
 // in between can make the guardian create, start or empty a keeper wallet that its owner didn't ask for.
 
 import { normalizeGenome, genomeId, AGENTS } from "./genome.mjs";
+import { SOL_WALL_NEEDS_SOL } from "./solwall.mjs";
 
 // Off until Morph Guardian's Turnkey self-test has passed on the live server; then flipped to true.
 export const HOSTED_OPEN = true;
@@ -14,12 +15,12 @@ export const HOSTED_ACTIONS = ["enroll", "withdraw", "resume"];
 export const SIGN_WINDOW_MS = 10 * 60_000; // a signed request is good for 10 minutes
 
 /**
- * What the owner signs. genome / router / mix / deposit: the options chosen with the request (lines only when given;
- * pass them through cleanHostedOptions first, so both sides print exactly the same numbers).
+ * What the owner signs. genome / router / mix / deposit / solBelow: the options chosen with the request (lines only when
+ * given; pass them through cleanHostedOptions first, so both sides print exactly the same numbers).
  * @param {string} action
- * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean, mix?: string, deposit?: { sol: number, coin: number, price: number, at: number } }} p
+ * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean, mix?: string, deposit?: { sol: number, coin: number, price: number, at: number }, solBelow?: boolean }} p
  */
-export function hostedMessage(action, { owner, pool, at, genome, router, mix, deposit }) {
+export function hostedMessage(action, { owner, pool, at, genome, router, mix, deposit, solBelow }) {
   const what = {
     enroll: "Create my Morph keeper wallet for this pool. Morph Guardian may run the keeper in it: Meteora moves in this pool only, money out only to my wallet.",
     withdraw: "Stop my hosted Morph keeper and send everything in its keeper wallet back to my wallet.",
@@ -29,7 +30,8 @@ export function hostedMessage(action, { owner, pool, at, genome, router, mix, de
   const opts = (genome != null && genome !== "" ? `genome: ${genomeLine(genome)}\n` : "")
     + (typeof router === "boolean" ? `multi-pool router: ${router ? "on (moves liquidity between this coin's pools)" : "off"}\n` : "")
     + (MIXES.includes(mix) ? `deposit mix: ${MIX_NAMES[mix]}\n` : "")
-    + (deposit && typeof deposit === "object" ? `deposit: ${plainNumber(deposit.sol)} SOL + ${plainNumber(deposit.coin)} coins at ${plainNumber(deposit.price)} SOL per coin, time ${plainNumber(deposit.at)}\n` : "");
+    + (deposit && typeof deposit === "object" ? `deposit: ${plainNumber(deposit.sol)} SOL + ${plainNumber(deposit.coin)} coins at ${plainNumber(deposit.price)} SOL per coin, time ${plainNumber(deposit.at)}\n` : "")
+    + (typeof solBelow === "boolean" ? `SOL-only wall: ${solBelow ? "on (SOL below price only; coin I already hold is never put above price)" : "off"}\n` : "");
   return `Morph hosted keeper: ${action}\n${what}\nwallet: ${owner}\npool: ${pool}\n${opts}time: ${at}`;
 }
 
@@ -49,7 +51,9 @@ export const MAX_GENOME_JSON = 4096;
 
 /**
  * Check the options from a request. genome: a Copy-Swarm id "<pool>:<owner>" or a genome object (as from a file);
- * router: true / false. Leaving either out leaves it unchanged. Returns { options, error }.
+ * router: true / false; solBelow: true / false (the SOL-only wall: only the switch is taken from the request, the
+ * settings it writes are fixed in netlify/lib/solwall.mjs). Leaving one out leaves it unchanged. Anything else in the
+ * request (a policy block, chaseBins, ...) is never read. Returns { options, error }.
  */
 export function cleanHostedOptions(b = {}) {
   const options = {};
@@ -79,6 +83,12 @@ export function cleanHostedOptions(b = {}) {
     if (!d) return { options: {}, error: "deposit must be { sol, coin, price, at } with plain numbers of 0 or more" };
     options.deposit = d;
   }
+  if (b?.solBelow != null) {
+    if (typeof b.solBelow !== "boolean") return { options: {}, error: "solBelow must be true or false" };
+    options.solBelow = b.solBelow;
+  }
+  // the wall is built from SOL: a tokens-only deposit has none to build it with
+  if (options.solBelow === true && options.mix === "token") return { options: {}, error: SOL_WALL_NEEDS_SOL };
   return { options, error: null };
 }
 
@@ -156,5 +166,6 @@ export function hostedSettingsSummary(s = {}) {
   if (MIXES.includes(s.mix)) out.mix = s.mix;
   const d = s.deposit != null ? cleanDeposit(s.deposit) : null;
   if (d) out.deposit = d;
+  if (typeof s.solBelow === "boolean") out.solBelow = s.solBelow;
   return out;
 }
