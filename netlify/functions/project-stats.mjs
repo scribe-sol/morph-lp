@@ -1,10 +1,11 @@
 // GET /api/project-stats → Morph's project stats, honestly: every number with its definition, time window and sample
 // size (n), the project's own keepers split from users', and a notComputable list saying what isn't tracked yet and why.
 // Built from the stored signed keeper reports and the other stores (netlify/lib/projectstats.mjs does the math).
-// Read-only, cached ~10 minutes at the CDN.
+// Cached ~10 minutes at the CDN. Writes nothing but its own on-chain check cache (the "verified-positions" store).
 import { getStore } from "@netlify/blobs";
-import { handleCached } from "../lib/dlmm.mjs";
-import { computeProjectStats, PROJECT } from "../lib/projectstats.mjs";
+import { handleCached, loadPool } from "../lib/dlmm.mjs";
+import { computeProjectStats, verificationCandidates, PROJECT } from "../lib/projectstats.mjs";
+import { verifyKeepers, VERIFY_STORE, VERIFY_KEY } from "../lib/verifypositions.mjs";
 import lp from "../../results/evolution2/lp.json" with { type: "json" };
 import coin from "../../results/evolution2/coin.json" with { type: "json" };
 
@@ -46,10 +47,28 @@ export default handleCached(600, async () => {
   const meta = getStore({ name: "pump-meta", consistency: "strong" });
   const symbols = Object.fromEntries((await Promise.all(mints.map(async (m) => [m, (await meta.get(`meta/${m}`, { type: "json" }).catch(() => null))?.symbol || null])))
     .filter(([, s]) => typeof s === "string" && s));
-  const out = computeProjectStats({ reports: reports.filter(Boolean), dailyKeys, coins, hosted: hosted.filter(Boolean), referrals: referrals.filter(Boolean),
-    guardianEvents: guardianEvents.filter(Array.isArray), backtests: { lp, coin }, symbols, projectWallets, now });
+  // users' keepers count only if the chain backs them: positions in their pools, worth about what they report
+  // (netlify/lib/verifypositions.mjs; looks are cached an hour in one blob, so most runs make no RPC call at all)
+  const base = { reports: reports.filter(Boolean), coins, hosted: hosted.filter(Boolean), projectWallets, now };
+  // the whole check is bounded from this function's start (startedAt), and a failure in it never fails the endpoint:
+  // it just means no users' keeper is counted this run (notCheckedOnchain)
+  let verdicts = new Map(), summary = { error: true };
+  try {
+    const vstore = getStore({ name: VERIFY_STORE });
+    ({ verdicts, summary } = await verifyKeepers({
+      candidates: verificationCandidates(base),
+      cache: { load: () => vstore.get(VERIFY_KEY, { type: "json" }), save: (v) => vstore.setJSON(VERIFY_KEY, v) },
+      loadPool: async (pool) => (await loadPool(pool)).dlmm,
+      now, opts: { startedAt: now },
+    }));
+  } catch { /* counted as not checked */ }
+  const out = computeProjectStats({ ...base, dailyKeys, referrals: referrals.filter(Boolean),
+    guardianEvents: guardianEvents.filter(Array.isArray), backtests: { lp, coin }, symbols, onchain: verdicts });
+  out.sample.onchain = summary;
   out.sample.stored = reportKeys.length;
-  out.sample.unverified = reportKeys.filter((k) => !vouched.has(k)).length + out.sample.unverified;
+  const neverVouched = reportKeys.filter((k) => !vouched.has(k)).length;
+  out.sample.unverified = neverVouched + out.sample.unverified;
+  if (neverVouched) out.sample.unverifiedReasons.notRegistered = (out.sample.unverifiedReasons.notRegistered || 0) + neverVouched;
   if (wanted.length > MAX_REPORTS) out.sample.truncated = wanted.length;
   return out;
 });
