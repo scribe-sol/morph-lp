@@ -502,7 +502,7 @@ export function scoreOf(c, checks) {
 
 /**
  * Candidates + DexScreener + chain → the board, best first, at most `board` coins. Pure.
- * Trending mode: ranked by the trending-board score (shown as 0-100 against the best coin this round); coins whose
+ * Trending mode: ranked by the trending-board score (shown as 0-100 against the best coin this round that has no failed check); coins whose
  * DexScreener market cap is now under $20K are dropped. Coins with a failed check go after the ones without.
  */
 export function rank(raw, t = DEFAULTS, { depositSol = 1, now = Date.now(), board = BOARD } = {}) {
@@ -525,16 +525,18 @@ export function rank(raw, t = DEFAULTS, { depositSol = 1, now = Date.now(), boar
     if (trending && d?.mc != null && d.mc < QUALITY.minMc) continue; // fell under $20K since Jupiter's read
     rows.push(c);
   }
-  const best = Math.max(0, ...rows.map((c) => c.jup?.trendScore ?? 0));
-  const coins = rows.map((c) => {
+  // 100 = the best coin with no failed check (the best coin people can see by default); falls back to all coins
+  const checked = rows.map((c) => ({ c, checks: checksFor(c, t) }));
+  const clean = checked.filter(({ checks }) => !checks.some((k) => k.status === "fail"));
+  const best = Math.max(0, ...(clean.length ? clean : checked).map(({ c }) => c.jup?.trendScore ?? 0));
+  const coins = checked.map(({ c, checks }) => {
     const j = c.jup;
-    const checks = checksFor(c, t);
     const passed = checks.filter((k) => k.status === "pass").length;
     const failed = checks.filter((k) => k.status === "fail").length;
     const profit = solUsd > 0
       ? estimateProfit({ fees24hSol: c.fees24hUsd / solUsd, volume24hSol: c.volume24hUsd / solUsd, tvlSol: c.tvlUsd / solUsd, depositSol, binStep: c.binStep, baseFeePct: c.baseFeePct, remorphCostSol: KEEPER_REMORPH_SOL })
       : estimateProfit({ depositSol, remorphCostSol: KEEPER_REMORPH_SOL }); // no SOL price → "unknown"
-    const score = trending && j ? (best > 0 ? Math.round((j.trendScore / best) * 100) : 0) : scoreOf(c, checks);
+    const score = trending && j ? (best > 0 ? Math.min(100, Math.round((j.trendScore / best) * 100)) : 0) : scoreOf(c, checks);
     return {
       mint: c.mint, symbol: c.symbol || j?.symbol || "", name: c.name || j?.name || "", icon: raw.dex?.get(c.mint)?.icon ?? j?.icon ?? null,
       pool: c.pool, poolName: c.poolName, binStep: c.binStep, baseFeePct: c.baseFeePct,
@@ -550,7 +552,8 @@ export function rank(raw, t = DEFAULTS, { depositSol = 1, now = Date.now(), boar
       links: { meteora: `https://app.meteora.ag/dlmm/${c.pool}`, dexscreener: raw.dex?.get(c.mint)?.url ?? null },
     };
   });
-  coins.sort((a, b) => (a.failed > 0) - (b.failed > 0) || b.score - a.score);
+  // raw trend score breaks ties, so coins capped at 100 keep their real order
+  coins.sort((a, b) => (a.failed > 0) - (b.failed > 0) || b.score - a.score || (trending ? (b.trendScore ?? 0) - (a.trendScore ?? 0) : 0));
   return coins.slice(0, board);
 }
 
