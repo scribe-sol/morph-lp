@@ -75,13 +75,16 @@ const ata = (owner, mint, prog) => PublicKey.findProgramAddressSync([new PublicK
 
 /** Priority fee a transaction asks for, in lamports (compute-unit price x compute-unit limit). */
 export function priorityLamports(ixs) {
-  let price = 0n, limit = 200_000n;
+  // no unit limit set: the network's default is up to 200,000 units per (non compute-budget) instruction, 1.4M in all,
+  // so count that much (counting a flat 200,000 let a transaction with no limit pay several times the cap)
+  let price = 0n, limit = null, n = 0;
   for (const ix of ixs) {
-    if (ix.programId.toBase58() !== PROGRAMS.CB) continue;
+    if (ix.programId.toBase58() !== PROGRAMS.CB) { n++; continue; }
     const d = Buffer.from(ix.data);
     if (d[0] === 3) price = d.readBigUInt64LE(1);
     if (d[0] === 2) limit = BigInt(d.readUInt32LE(1));
   }
+  if (limit == null) limit = BigInt(Math.min(1_400_000, 200_000 * Math.max(1, n)));
   return Number((price * limit) / 1_000_000n);
 }
 

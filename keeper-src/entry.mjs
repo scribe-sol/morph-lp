@@ -289,7 +289,8 @@ async function main() {
     return vtx.message.compiledInstructions.length > 0 && vtx.message.compiledInstructions.every((ix) => ok.has(keys[ix.programIdIndex]));
   };
   // Only signs the treasury's share of the fee split: compute budget, SOL to the treasury, the treasury's own token
-  // account for this coin (created if missing) and coin into exactly that account. Nothing else, nothing more.
+  // account for this coin (created if missing) and coin into exactly that account. Nothing else, nothing more: the SOL
+  // and coin caps are totals for the whole transaction (feesplit.mjs adds up every transfer), and the priority fee is capped.
   const splitOnly = (tx, treasury, maxLamports, maxCoin) => treasuryTxOk(tx, { me, mint: cfg.coin || COIN, treasury, maxLamports, maxCoin });
   // send the treasury what it's owed once it adds up to something worth a transaction (smaller bits wait)
   // send the treasury (and the referrer, if any) what they're owed once it adds up to something worth a transaction
