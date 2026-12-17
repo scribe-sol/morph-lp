@@ -26,7 +26,8 @@ import { initTurnkeyKey } from "./turnkey.mjs";
 import { selftest } from "./selftest.mjs";
 
 // 1.3.0: hosted keepers take the SOL-only wall switch (netlify/lib/solwall.mjs SOL_WALL_GUARDIAN; the site waits for it)
-const VERSION = "1.3.0";
+// 1.3.1: a hosted withdrawal waits for a settled balance before sending the SOL home, and retries a transfer that comes up a few lamports short
+const VERSION = "1.3.1";
 const DLMM = dlmmPkg.default ?? dlmmPkg;
 const { createProgram, decodeAccount, wrapPosition, IDL } = dlmmPkg;
 const LB = new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");

@@ -21,6 +21,32 @@ import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
 const { createProgram, decodeAccount } = dlmmPkg;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** The last step of a hosted withdrawal: all the keeper wallet's SOL to the owner, minus the network fee. The balance
+ * is read until two reads a moment apart agree (a node that hasn't caught up with the transaction before reports a
+ * stale, higher balance), and a transfer refused for being a few lamports short is read and tried again (3 tries).
+ * Returns the signature, or null when there was nothing above the fee to send. */
+export async function sendSolHome({ conn, keeper, owner, send, log = () => {}, wait = sleep, tries = 3 }) {
+  for (let attempt = 1; ; attempt++) {
+    let bal = await conn.getBalance(keeper, "confirmed");
+    for (let i = 0; i < 5; i++) { await wait(1500); const again = await conn.getBalance(keeper, "confirmed"); if (again === bal) break; bal = again; }
+    const probe = new Transaction().add(SystemProgram.transfer({ fromPubkey: keeper, toPubkey: owner, lamports: 1 }));
+    probe.recentBlockhash = (await conn.getLatestBlockhash("confirmed")).blockhash; probe.feePayer = keeper;
+    const quoted = await conn.getFeeForMessage(probe.compileMessage(), "confirmed").catch(() => null);
+    const fee = Math.max(5000, Number(quoted?.value ?? 5000) || 5000);
+    if (bal <= fee) return null;
+    try {
+      const sig = await send(new Transaction().add(SystemProgram.transfer({ fromPubkey: keeper, toPubkey: owner, lamports: bal - fee })));
+      log(`hosted: SOL home ${sig}`);
+      return sig;
+    } catch (e) {
+      const text = String(e?.message || e) + JSON.stringify(e?.logs || "");
+      if (attempt >= tries || !/insufficient lamports|insufficient funds for rent|InsufficientFundsForRent|custom program error: 0x1\b|"Custom":1\b/i.test(text)) throw e;
+      log(`hosted: SOL home came up short (try ${attempt}/${tries}); reading the balance again`);
+      await wait(3000);
+    }
+  }
+}
 // every call to the site gets a time limit, so one hung request can't stall every hosted keeper
 const fetch = (url, init = {}) => globalThis.fetch(url, { signal: AbortSignal.timeout(20_000), ...init });
 const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig), new TextEncoder().encode(msg), bs58.decode(pub)); } catch { return false; } };
@@ -250,10 +276,14 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       tx.add(createCloseAccountInstruction(kCoin, keeper, keeper, [], prog));
     }
     if (tx.instructions.length) say(`hosted: tokens home ${await sendSigned(rec, tx)}`);
-    const bal = await conn.getBalance(keeper, "confirmed");
-    if (bal > 5000) say(`hosted: SOL home ${await sendSigned(rec, new Transaction().add(SystemProgram.transfer({ fromPubkey: keeper, toPubkey: owner, lamports: bal - 5000 })))}`);
-    if (await conn.getAccountInfo(kCoin)) throw new Error("the coin account didn't close");
-    if ((await conn.getBalance(keeper, "confirmed")) > 5000) throw new Error("some SOL is still in the keeper wallet");
+    await sendSolHome({ conn, keeper, owner, send: (tx) => sendSigned(rec, tx), log: say });
+    let acct = await conn.getAccountInfo(kCoin);
+    for (let i = 0; i < 6 && acct; i++) { await sleep(2000); acct = await conn.getAccountInfo(kCoin); }
+    if (acct) throw new Error("the coin account didn't close");
+    // read a few times before calling it stuck: right after the send a lagging node can still show the old balance
+    let left = await conn.getBalance(keeper, "confirmed");
+    for (let i = 0; i < 6 && left > 5000; i++) { await sleep(2000); left = await conn.getBalance(keeper, "confirmed"); }
+    if (left > 5000) throw new Error("some SOL is still in the keeper wallet");
   }
 
   async function tick() {
