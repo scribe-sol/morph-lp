@@ -4,6 +4,8 @@
 //   centerBinId centres the shape on that bin; holdBack (0–0.5) leaves that share in the wallet;
 //   noScale skips the volatility widening (used for a satellite pool that follows the main pool).
 // → every transaction for one rebalance (withdraw → swap → reopen), in send order, for the wallet to sign.
+//   leftover { x, y (raw base units, strings), decX, decY, xIsSol }: what stays in the wallet and isn't put back
+//   (the reopen's small safety margin, or a side with no leg). The keeper counts it and puts it back next re-morph.
 // pdaPositions: true reopens each segment at a program address (initialize_position_pda): those "open" transactions
 //   need only the wallet, and opened[].pda is true for them (false = a position key signs too, as before).
 // mix ("sol" | "token" | "both", optional): the owner's deposit choice. With it, whatever the wallet holds after the
@@ -86,7 +88,7 @@ export default handle(async (req) => {
   return {
     txs: r.txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),
     kinds: r.kinds, activeBinId: r.activeBinId, price: r.price, before: r.before, swap: r.swap, opened: r.opened,
-    volatility: r.volatility, heldBack: r.heldBack, compounded: r.compounded, keptFees: r.keptFees, added: r.added, creatorFees,
+    volatility: r.volatility, heldBack: r.heldBack, compounded: r.compounded, keptFees: r.keptFees, added: r.added, creatorFees, leftover: r.leftover,
     ...(r.mix ? { mix: r.mix, heldLegs: r.heldLegs } : {}),
     ...(simulation ? { simulation } : {}),
   };
