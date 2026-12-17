@@ -3,6 +3,8 @@ import { connectWallet, findProvider, toast, canWalletSend, walletSendOne } from
 import { cleanHostedOptions } from "../netlify/lib/hosted.mjs";
 // the enroll / deposit / withdraw steps, shared with /app's one-button "Run it 24/7"
 import { signHosted, sendDeposit, STATUS_TEXT, profitCheck } from "./hosted-flow.mjs";
+// typed amounts are read strictly and confirmed in the card before any deposit is built; a new keeper wallet is waited for
+import { parseAmount, depositReview, setupStep, SETUP_POLL_MS, SETUP_WAIT_TEXT } from "./hosted-flow.mjs";
 // what this page has always treated as "cancelled in the wallet"
 const isRejection = (e: any) => /reject|denied|cancel/i.test(String(e?.message));
 import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./genome-ui";
@@ -17,6 +19,15 @@ let timer = 0;
 let hostedGenome: GenomeChoice | null = null;
 let keepers: any[] = [];
 let picker: ReturnType<typeof genomePicker>;
+// after Start: the pool whose keeper wallet is being made, when it was asked for, and the record the request returned
+// (the keeper list can lag the request by a moment, so that record is shown until the list has it)
+let setup: { pool: string; startedAt: number; pending: any; seen: boolean } | null = null;
+// a deposit waiting for Confirm in its card: the amounts exactly as checked (the inputs are locked meanwhile)
+const confirmFor = new Map<string, { sol: number; coin: number; keeper: string }>();
+// pools with a deposit waiting in the wallet: no second deposit there until it's settled (a rebuilt card stays locked)
+const sending = new Set<string>();
+const cardHtml = new Map<string, string>();
+const SOL_MINT = "So11111111111111111111111111111111111111112";
 
 // ---- Deposit choice, the same as /app: SOL · Tokens · SOL + Tokens. Exactly what you send goes in; nothing is swapped.
 // /app links here with &mix=<sol|token|both>&dep=<sol>,<coin>,<price>,<at>; both only prefill this page.
@@ -105,12 +116,13 @@ async function find() {
     const sol0 = urlDep?.sol ? plain(urlDep.sol) : "", coin0 = urlDep?.coin ? plain(urlDep.coin) : "";
     $("found").innerHTML = `<div class="card"><b>${esc(j.name)}</b> <span class="mute">pool ${esc(short(j.pool))}</span>
       <div class="dep"><label>Deposit <select id="h-mix">${MIXES.map((m) => `<option value="${m}"${m === m0 ? " selected" : ""}>${m === "sol" ? "SOL" : m === "token" ? "Tokens" : "SOL + Tokens"}</option>`).join("")}</select></label>
-        <label id="h-sol-l"><span>SOL</span> <input id="h-sol" type="number" min="0" step="0.01" placeholder="0.6" value="${esc(sol0)}"></label>
-        <label id="h-coin-l"><span>Tokens</span> <input id="h-coin" type="number" min="0" step="any" placeholder="0" value="${esc(coin0)}"></label>
+        <label id="h-sol-l"><span>SOL</span> <input id="h-sol" type="number" min="0" step="0.01" placeholder="0.6" autocomplete="off" value="${esc(sol0)}"></label>
+        <label id="h-coin-l"><span>Tokens</span> <input id="h-coin" type="number" min="0" step="any" placeholder="0" autocomplete="off" value="${esc(coin0)}"></label>
         <button class="btn" type="button" id="h-max">Max</button></div>
       <p class="profit" id="h-profit" hidden></p>
       <p class="small mute">Exactly what you send goes into the pool; nothing is swapped. Amounts are optional here: you send them once your keeper wallet is ready.</p>
-      <div class="acts"><button class="btn primary" id="enroll">Start</button></div></div>`;
+      <div class="acts"><button class="btn primary" id="enroll">Start</button></div>
+      <p class="setup" id="h-setup" role="status" hidden></p></div>`;
     document.getElementById("enroll")!.addEventListener("click", enroll);
     document.getElementById("h-mix")!.addEventListener("change", () => { mixTouched = true; mixUI(); });
     document.getElementById("h-max")!.addEventListener("click", maxCoin);
@@ -148,21 +160,106 @@ async function maxCoin() {
 async function enroll() {
   if (!wallet) { const c = await connectWallet(); if (!c) return; wallet = c; $("conn").textContent = short(c.address); }
   if (!found) return;
-  try { await sign("enroll", found.pool); toast("Making your keeper wallet (about a minute)."); refresh(); }
-  catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
+  const pool = found.pool, btn = document.getElementById("enroll") as HTMLButtonElement | null;
+  if (btn) btn.disabled = true;
+  try { const j = await sign("enroll", pool); watchSetup(pool, j?.keeper); }
+  catch (e: any) { if (btn) btn.disabled = false; toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
 }
+
+// ---- after Start: say so in place, read the keeper list every few seconds, and show the new card when it's there ----
+function watchSetup(pool: string, pending: any) {
+  setup = { pool, startedAt: Date.now(), pending: pending && pending.pool === pool ? pending : { pool, status: "creating", keeper: null }, seen: false };
+  if (!setupLine(SETUP_WAIT_TEXT, "wait")) toast("Making your keeper wallet (about a minute).");
+  refresh();
+}
+/** The status line under Start, when the found card is this pool's. Returns whether it was shown. */
+function setupLine(text: string, state: string) {
+  const el = document.getElementById("h-setup");
+  if (!el || !setup || !found || found.pool !== setup.pool) return false;
+  el.hidden = false; el.className = `setup ${state}`; el.textContent = text;
+  return true;
+}
+/** One step of the wait, after each read of the list (null when the read failed). Returns whether it's still waiting. */
+function setupTick(list: any[] | null) {
+  if (!setup) return false;
+  const st = setupStep({ list, pool: setup.pool, startedAt: setup.startedAt });
+  const shown = setupLine(st.text, st.done ? st.state : "wait");
+  const card = cardEl(setup.pool);
+  if (card && st.rec && (!setup.seen || st.done)) {
+    card.classList.add("fresh");
+    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    setup.seen = true;
+  }
+  if (!st.done) return true;
+  if (!shown) toast(esc(st.text), st.state === "ready" ? undefined : "err");
+  const btn = document.getElementById("enroll") as HTMLButtonElement | null; if (btn) btn.disabled = false;
+  setup = null;
+  return false;
+}
+const cardEl = (pool: string) => [...document.querySelectorAll<HTMLElement>("#mine > .card[data-pool]")].find((el) => el.dataset.pool === pool) || null;
 
 const STATUS: Record<string, string> = STATUS_TEXT;
 
+// ---- a deposit: read the boxes strictly, check the wallet can cover it, then "Send exactly 1 SOL to keeper G6km…3JmL?"
+// in the card. Only Confirm builds the transfer, with the amounts exactly as shown.
+const depInputs = (pool: string) => [`sol-${pool}`, `coin-${pool}`].map((id) => document.getElementById(id) as HTMLInputElement | null).filter(Boolean) as HTMLInputElement[];
+function lockCard(pool: string, locked: boolean) {
+  for (const el of depInputs(pool)) el.disabled = locked;
+  const b = cardEl(pool)?.querySelector<HTMLButtonElement>("button[data-dep]"); if (b) b.disabled = locked;
+}
+/** The confirm area of a card: an error, a "working" line, or the confirm line with Confirm / Cancel; null clears it. */
+function cardMsg(pool: string, m: { error?: string; busy?: string; text?: string; warns?: string[] } | null) {
+  const box = cardEl(pool)?.querySelector<HTMLElement>(".dep-confirm"); if (!box) return;
+  const p = esc(pool);
+  box.innerHTML = !m ? "" : m.error ? `<p class="cf-msg warn" role="alert">${esc(m.error)}</p>`
+    : m.busy ? `<p class="cf-msg mute" role="status">${esc(m.busy)}</p>`
+    : `<div class="confirm" role="alertdialog" aria-label="Confirm deposit"><p class="cf-q">${esc(m.text)}</p>
+        ${(m.warns || []).map((w) => `<p class="cf-warn">${esc(w)}</p>`).join("")}
+        <div class="acts"><button class="btn primary" type="button" data-confirm="${p}">Confirm</button><button class="btn" type="button" data-cancel="${p}">Cancel</button></div></div>`;
+  box.querySelector<HTMLButtonElement>("button[data-confirm]")?.focus();
+}
 async function deposit(pool: string) {
-  const sol = Number(($(`sol-${pool}`) as HTMLInputElement).value) || 0;
-  const coinEl = document.getElementById(`coin-${pool}`) as HTMLInputElement | null, coin = Math.max(0, Number(coinEl?.value) || 0);
-  if (!(sol > 0) && !(coin > 0)) { toast(coinEl ? "Set how much to send." : "Set how much SOL to send."); return; }
+  const k = keepers.find((x) => x.pool === pool); if (!k?.keeper || !wallet || sending.has(pool)) return;
+  const [solEl, coinEl] = [`sol-${pool}`, `coin-${pool}`].map((id) => document.getElementById(id) as HTMLInputElement | null);
+  // a number box reads "" for what it can't parse ("1,5" in most locales, "0x10"): say so instead of treating it as empty
+  const unreadable = (el: HTMLInputElement | null, what: string) => el?.validity?.badInput ? { value: 0, error: `Type the ${what} amount as a plain number, like 1 or 0.6.` } : null;
+  const sol = unreadable(solEl, "SOL") || parseAmount(solEl?.value, { maxDecimals: 9, what: "SOL" }), coin = unreadable(coinEl, "token") || parseAmount(coinEl?.value, { what: "token" });
+  if (sol.error || coin.error) { cardMsg(pool, { error: (sol.error || coin.error)! }); return; }
+  const card0 = cardEl(pool), keeper = String(k.keeper);
+  confirmFor.delete(pool);
+  lockCard(pool, true); cardMsg(pool, { busy: "Checking your wallet balance…" });
+  let balance: { sol?: number; token?: number } | null = null;
   try {
-    const sig = await sendDeposit({ provider: wallet!.provider, owner: wallet!.address, pool, sol, coin, Transaction: solanaWeb3.Transaction, canWalletSend, walletSendOne });
+    const coinMint = [k.mintX, k.mintY].find((m: string) => m && m !== SOL_MINT);
+    const mint = coin.value > 0 && coinMint ? coinMint : SOL_MINT;
+    const r = await fetch(`/api/balance?owner=${wallet.address}&mint=${encodeURIComponent(mint)}`); const j = await r.json();
+    if (r.ok) balance = { sol: j.sol, token: coin.value > 0 && coinMint ? j.token : undefined };
+  } catch { /* the confirm says the balance couldn't be read; the wallet still shows the amount */ }
+  // the card was rebuilt meanwhile (its boxes are empty again): show nothing for amounts no longer on screen
+  if (cardEl(pool) !== card0 || sending.has(pool)) return;
+  const rv = depositReview({ sol: sol.value, coin: coin.value, keeper, mix: k.settings?.mix ?? null, status: k.status, balance });
+  if (!rv.ok) { lockCard(pool, false); cardMsg(pool, { error: rv.error! }); return; }
+  confirmFor.set(pool, { sol: sol.value, coin: coin.value, keeper });
+  cardMsg(pool, { text: rv.text!, warns: rv.warns });
+}
+function cancelDeposit(pool: string) { confirmFor.delete(pool); lockCard(pool, false); cardMsg(pool, null); depInputs(pool)[0]?.focus(); }
+async function confirmDeposit(pool: string) {
+  const c = confirmFor.get(pool); if (!c || !wallet || sending.has(pool)) return;
+  confirmFor.delete(pool); sending.add(pool);
+  cardMsg(pool, { busy: "Approve it in your wallet…" });
+  try {
+    const sig = await sendDeposit({ provider: wallet.provider, owner: wallet.address, pool, sol: c.sol, coin: c.coin, Transaction: solanaWeb3.Transaction, canWalletSend, walletSendOne,
+      expect: { keeper: c.keeper, exact: true } });
+    sending.delete(pool);
+    for (const el of depInputs(pool)) el.value = "";
+    lockCard(pool, false); cardMsg(pool, null);
     toast(`Sent. It goes into the pool within a few minutes. <a href="https://solscan.io/tx/${esc(sig)}" target="_blank" rel="noopener">View</a>`);
     refresh();
-  } catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing was sent." : esc(e.message), "err"); }
+  } catch (e: any) {
+    sending.delete(pool);
+    lockCard(pool, false); cardMsg(pool, null);
+    toast(isRejection(e) ? "Cancelled in your wallet. Nothing was sent." : esc(e.message), "err");
+  }
 }
 
 async function act(kind: "withdraw" | "resume", pool: string) {
@@ -174,13 +271,50 @@ async function act(kind: "withdraw" | "resume", pool: string) {
 async function refresh() {
   clearTimeout(timer);
   if (!wallet) return;
+  let list: any[] | null = null;
   try {
     const r = await fetch(`/api/hosted?owner=${wallet.address}`); const j = await r.json();
-    const list = (j.keepers || []) as any[];
+    if (r.ok) list = (j.keepers || []) as any[];
+  } catch { /* a missed read: try again */ }
+  if (list) {
+    // a keeper wallet just asked for may not be in the list yet: show the record the request returned until it is
+    if (setup && !list.some((k) => k.pool === setup!.pool)) list = [...list, setup.pending];
     keepers = list;
     syncRouterBox();
-    $("mine").innerHTML = !list.length ? "" : `<h2>Your keepers</h2>` + list.map((k) => {
-      return `<div class="card"><div class="row"><b>Pool ${esc(short(k.pool))}</b><span class="tag ${k.status === "failed" ? "warn" : k.status === "running" ? "ok" : ""}">${esc(STATUS[k.status] || k.status)}</span></div>
+    renderMine(list);
+  }
+  const waiting = setupTick(list);
+  const busy = waiting || !!list?.some((k) => ["creating", "withdrawing"].includes(k.status));
+  if (busy) timer = window.setTimeout(refresh, SETUP_POLL_MS);
+  else if (!list) timer = window.setTimeout(refresh, 15000);
+}
+
+// The keeper cards, one per pool. A card is only rebuilt when what it shows changed, so polling never clears an
+// amount being typed or a confirm waiting in another card; a rebuilt card always starts with empty amount boxes.
+function renderMine(list: any[]) {
+  const box = document.getElementById("mine")!;
+  if (!list.length) { box.innerHTML = ""; cardHtml.clear(); confirmFor.clear(); return; }
+  let head = box.querySelector(":scope > h2");
+  if (!head) { box.innerHTML = "<h2>Your keepers</h2>"; cardHtml.clear(); confirmFor.clear(); head = box.firstElementChild!; }
+  const old = new Map([...box.querySelectorAll<HTMLElement>(":scope > .card[data-pool]")].map((el) => [el.dataset.pool!, el]));
+  let prev: Element = head;
+  for (const k of list) {
+    const html = keeperCard(k);
+    let el = old.get(k.pool); old.delete(k.pool);
+    if (!el || cardHtml.get(k.pool) !== html) {
+      const t = document.createElement("div"); t.innerHTML = html;
+      const fresh = t.firstElementChild as HTMLElement;
+      if (el) el.replaceWith(fresh);
+      el = fresh; cardHtml.set(k.pool, html); confirmFor.delete(k.pool);
+      if (sending.has(k.pool)) { if (prev.nextElementSibling !== el) prev.after(el); lockCard(k.pool, true); cardMsg(k.pool, { busy: "Approve it in your wallet…" }); }
+    }
+    if (prev.nextElementSibling !== el) prev.after(el);
+    prev = el;
+  }
+  for (const [p, el] of old) { el.remove(); cardHtml.delete(p); confirmFor.delete(p); }
+}
+function keeperCard(k: any) {
+      return `<div class="card" data-pool="${esc(k.pool)}"><div class="row"><b>Pool ${esc(short(k.pool))}</b><span class="tag ${k.status === "failed" ? "warn" : k.status === "running" ? "ok" : ""}">${esc(STATUS[k.status] || k.status)}</span></div>
         ${k.keeper ? `<p class="small">Keeper wallet <a href="https://solscan.io/account/${esc(k.keeper)}" target="_blank" rel="noopener">${esc(short(k.keeper))}</a> · <a href="/me?wallet=${esc(k.keeper)}">positions</a> · <a href="#" data-copy="${esc(k.keeper)}">copy</a></p>
         <p class="small mute">Creator fees: on pump.fun, add this keeper wallet as your coin's fee recipient (pump.fun allows one change after launch). Fees then go into the pool automatically.</p>` : ""}
         ${k.note && ["failed", "withdrawing"].includes(k.status) ? `<p class="small mute">${esc(k.note)}</p>` : ""}
@@ -189,19 +323,17 @@ async function refresh() {
         <div class="acts">${k.keeper && k.status !== "withdrawn" ? `<button class="btn" data-act="withdraw" data-pool="${esc(k.pool)}">${k.status === "withdrawing" ? "Ask again to withdraw" : "Withdraw"}</button>` : ""}
         ${k.keeper && ["withdrawn", "failed"].includes(k.status) ? `<button class="btn" data-act="resume" data-pool="${esc(k.pool)}">Start again</button>` : ""}
         ${!k.keeper && k.status === "failed" ? `<button class="btn primary" data-retry="${esc(k.pool)}">Sign again</button>` : ""}</div></div>`;
-    }).join("");
-    if (list.some((k) => ["creating", "withdrawing"].includes(k.status))) timer = window.setTimeout(refresh, 5000);
-  } catch { timer = window.setTimeout(refresh, 15000); }
 }
 
-// the send row: SOL, plus tokens for a keeper whose deposit choice takes them; prefilled with the signed deposit
+// the send row: SOL, plus tokens for a keeper whose deposit choice takes them. The boxes always start empty: never
+// prefilled (not from the amounts signed at Start, not by the browser), so what's sent is only what's typed here.
 function sendRow(k: any) {
-  const s = k.settings || {}, m: Mix | null = (MIXES as string[]).includes(s.mix) ? s.mix : null, d = s.deposit || null;
-  const p = esc(k.pool), sol = d && m !== "token" && d.sol > 0 ? plain(d.sol) : "", coin = d && d.coin > 0 ? plain(d.coin) : "";
-  const tok = m === "token" || m === "both";
-  return `<div class="dep"><label>${m === "token" ? "SOL for network fees" : "SOL (0.6+ to start)"} <input id="sol-${p}" type="number" min="0" step="0.01" placeholder="${m === "token" ? "0.1" : "0.6"}" value="${esc(sol)}"></label>
-    ${tok ? `<label>Tokens <input id="coin-${p}" type="number" min="0" step="any" placeholder="0" value="${esc(coin)}"></label>` : ""}
-    <button class="btn primary" data-dep="${p}">${tok ? "Send" : "Send SOL"}</button></div>`;
+  const s = k.settings || {}, m: Mix | null = (MIXES as string[]).includes(s.mix) ? s.mix : null;
+  const p = esc(k.pool), tok = m === "token" || m === "both";
+  return `<div class="dep"><label>${m === "token" ? "SOL for network fees" : "SOL (0.6+ to start)"} <input id="sol-${p}" type="number" min="0" step="0.01" inputmode="decimal" placeholder="${m === "token" ? "0.1" : "0.6"}" autocomplete="off" value=""></label>
+    ${tok ? `<label>Tokens <input id="coin-${p}" type="number" min="0" step="any" inputmode="decimal" placeholder="0" autocomplete="off" value=""></label>` : ""}
+    <button class="btn primary" data-dep="${p}">${tok ? "Send" : "Send SOL"}</button></div>
+    <div class="dep-confirm"></div>`;
 }
 
 // what a hosted keeper was started with (genome, Router, deposit choice), from the site's public summary
@@ -234,10 +366,23 @@ $("mine").addEventListener("click", (e: Event) => {
   const cp = t.closest("a[data-copy]") as HTMLAnchorElement | null;
   if (cp) { e.preventDefault(); navigator.clipboard?.writeText(cp.dataset.copy!).then(() => toast("Keeper wallet copied."), () => toast(esc(cp.dataset.copy!))); return; }
   const d = t.closest("button[data-dep]") as HTMLButtonElement | null; if (d) { deposit(d.dataset.dep!); return; }
+  const cf = t.closest("button[data-confirm]") as HTMLButtonElement | null; if (cf) { cf.disabled = true; confirmDeposit(cf.dataset.confirm!); return; }
+  const cn = t.closest("button[data-cancel]") as HTMLButtonElement | null; if (cn) { cancelDeposit(cn.dataset.cancel!); return; }
   const a = t.closest("button[data-act]") as HTMLButtonElement | null; if (a) { act(a.dataset.act as any, a.dataset.pool!); return; }
   const r = t.closest("button[data-retry]") as HTMLButtonElement | null;
-  if (r) sign("enroll", r.dataset.retry!).then(() => { toast("Making your keeper wallet (about a minute)."); refresh(); })
-    .catch((e: any) => toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"));
+  if (r) { const pool = r.dataset.retry!; sign("enroll", pool).then((j: any) => watchSetup(pool, j?.keeper))
+    .catch((e: any) => toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err")); }
+});
+// back/forward can bring the page back as it was left: start the amount boxes empty again, with no confirm open
+window.addEventListener("pageshow", (e: PageTransitionEvent) => {
+  if (!e.persisted) return;
+  for (const pool of [...confirmFor.keys()]) cancelDeposit(pool);
+  for (const el of document.querySelectorAll<HTMLInputElement>("#mine .dep input")) el.value = "";
+});
+// typing again clears an old message under the amounts (not a confirm: the boxes are locked while one is open)
+$("mine").addEventListener("input", (e: Event) => {
+  const id = (e.target as HTMLElement).id || "", pool = id.replace(/^(sol|coin)-/, "");
+  if (pool !== id && !confirmFor.has(pool)) cardMsg(pool, null);
 });
 (async () => {
   const q = QS.get("coin") || QS.get("mint"); if (q) { $("coin").value = q; find(); }

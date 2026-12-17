@@ -171,25 +171,145 @@ const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 // plain decimals for the URL (never 1.8e-7)
 const plainQ = (n) => (n >= 1e-6 || n === 0 ? String(n) : n.toFixed(20).replace(/0+$/, "").replace(/\.$/, ""));
 
+/** A plain decimal string in whole base units (lamports at 9, a coin's smallest unit at its decimals); null if it has more decimals than that. */
+export function toUnits(str, decimals) {
+  const m = /^(\d+)(?:\.(\d*))?$/.exec(String(str));
+  if (!m) return null;
+  const frac = (m[2] || "").replace(/0+$/, "");
+  if (frac.length > decimals) return null;
+  return BigInt(m[1] + frac.padEnd(decimals, "0"));
+}
+const u64le = (d, at) => { let v = 0n; for (let i = 7; i >= 0; i--) v = (v << 8n) | BigInt(d[at + i]); return v; };
+/** What a deposit transaction moves: lamports in System transfers, coin units (and decimals) in token transferChecked; other: anything else from those programs. */
+export function depositAmounts(tx) {
+  let lamports = 0n, units = 0n, decimals = null, other = false;
+  for (const ix of tx.instructions) {
+    const p = ix.programId.toBase58(), d = Uint8Array.from(ix.data || []);
+    if (p === SYS) { if (d.length === 12 && d[0] === 2 && !d[1] && !d[2] && !d[3]) lamports += u64le(d, 4); else other = true; }
+    else if (p === TOKEN || p === TOKEN22) {
+      if (d.length === 10 && d[0] === 12) { if (decimals != null && decimals !== d[9]) other = true; units += u64le(d, 1); decimals = d[9]; } else other = true;
+    }
+  }
+  return { lamports, units, decimals, other };
+}
+/** /run: the built deposit moves exactly the SOL and coins confirmed (to the base unit), nothing rounded. Throws a plain reason. */
+export function checkDepositAmounts(tx, { sol = 0, coin = 0 }) {
+  const a = depositAmounts(tx), bad = () => new Error("The deposit built doesn't match the amount you confirmed. Nothing was sent.");
+  if (a.other) throw bad();
+  if (a.lamports !== (sol > 0 ? toUnits(plainQ(sol), 9) : 0n)) throw bad();
+  if (!(coin > 0)) { if (a.units !== 0n) throw bad(); return true; }
+  if (a.decimals == null) throw bad();
+  const want = toUnits(plainQ(coin), a.decimals);
+  if (want == null) throw new Error(`This coin goes down to ${a.decimals} decimal places. Nothing was sent; type fewer decimals.`);
+  if (a.units !== want) throw bad();
+  return true;
+}
+
 /**
  * Send SOL (and coin) from the owner's wallet to their keeper wallet: the site builds an unsigned transfer, this checks
  * it, and the owner's wallet signs it. deps: { Transaction (web3.js), canWalletSend, walletSendOne } from the page.
  * Returns the transaction signature.
  */
-export async function sendDeposit({ provider, owner, pool, sol, coin = 0, fetchFn = fetch, Transaction, canWalletSend, walletSendOne }) {
+export async function sendDeposit({ provider, owner, pool, sol, coin = 0, fetchFn = fetch, Transaction, canWalletSend, walletSendOne, expect = null }) {
   if (!(sol > 0) && !(coin > 0)) throw new Error("Set how much to send.");
-  // the same request /run has always made
-  const r = await fetchFn(`/api/hosted?deposit=1&owner=${owner}&pool=${pool}&sol=${sol}&coin=${plainQ(coin)}`);
+  // the same request /run has always made (plain decimals for both amounts)
+  const r = await fetchFn(`/api/hosted?deposit=1&owner=${owner}&pool=${pool}&sol=${plainQ(sol)}&coin=${plainQ(coin)}`);
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || "couldn't build the deposit");
+  // expect (/run's confirm): the keeper wallet the user was shown, and the amounts must be exactly the ones confirmed
+  if (expect?.keeper && j.keeper !== expect.keeper) throw new Error("The keeper wallet isn't the one you confirmed. Nothing was sent. Reload the page and check it.");
   const tx = Transaction.from(unb64(j.tx));
-  checkDepositTx(tx, { keeper: j.keeper, owner });
+  checkDepositTx(tx, { keeper: expect?.keeper || j.keeper, owner });
+  if (expect?.exact) checkDepositAmounts(tx, { sol, coin });
   if (canWalletSend(provider, owner, [tx])) return walletSendOne(provider, tx); // Phantom signs and sends it itself
   const signed = await provider.signTransaction(tx);
   const s = await fetchFn("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txs: [b64(signed.serialize())] }) });
   const sj = await s.json(); const res = sj.results?.[0];
   if (!s.ok || !res?.ok) throw new Error(sj.error || String(res?.err ?? "send failed"));
   return res.sig;
+}
+
+// ---------------- /run: typed amounts, the confirm line, and waiting for a new keeper wallet ----------------
+// A deposit over this much SOL gets an extra "make sure" line in the confirm (it can still go ahead).
+export const DEPOSIT_SANITY_SOL = 10;
+// SOL a deposit needs on top of the amount: the network fee, plus the keeper wallet's coin account when coins go along
+const COIN_ACCOUNT_SOL = 0.0021;
+const shortAddr = (a) => { const s = String(a || ""); return s.length > 10 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s; };
+
+/**
+ * What the user typed in an amount box, read strictly: plain decimals only ("1", "0.6", ".5"), no signs, letters or
+ * exponents. maxDecimals: 9 for SOL (a lamport), null for coins. Returns { value, error } (value 0 for an empty box).
+ * @param {unknown} raw
+ * @param {{ maxDecimals?: number | null, what?: string }} [opts]
+ * @returns {{ value: number, error: string | null }}
+ */
+export function parseAmount(raw, { maxDecimals = null, what = "SOL" } = {}) {
+  const s = String(raw ?? "").trim();
+  if (s === "") return { value: 0, error: null };
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(s)) return { value: 0, error: `Type the ${what} amount as a plain number, like 1 or 0.6.` };
+  const value = Number(s);
+  if (!Number.isFinite(value)) return { value: 0, error: `That ${what} amount is too big.` };
+  // the typed number written the way the confirm writes it ("007" → "7", ".50" → "0.5")
+  const canon = s.replace(/^0+(?=\d)/, "").replace(/^\./, "0.").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+  const dec = (canon.split(".")[1] || "").length;
+  if (maxDecimals != null && dec > maxDecimals) return { value: 0, error: `${what} goes down to ${maxDecimals} decimal places.` };
+  // the confirm and the request show plainQ(value): refuse anything that wouldn't read back exactly as typed
+  if (plainQ(value) !== canon) return { value: 0, error: `That ${what} amount has too many digits. Use fewer.` };
+  return { value, error: null };
+}
+
+/**
+ * The check before a deposit is built: refuses what the wallet can't cover, and gives the confirm line the card shows
+ * ("Send exactly 1 SOL to keeper G6km…3JmL?"). sol / coin: parsed amounts. keeper: the keeper wallet. mix / status: the
+ * keeper's. balance: GET /api/balance's { sol, token } for the owner, or null when it couldn't be read.
+ * Returns { ok, error, text, warns }.
+ * @param {{ sol?: number, coin?: number, keeper?: string | null, mix?: string | null, status?: string | null, balance?: { sol?: unknown, token?: unknown } | null }} p
+ * @returns {{ ok: boolean, error: string | null, text: string | null, warns: string[] }}
+ */
+export function depositReview({ sol = 0, coin = 0, keeper, mix = null, status = null, balance = null }) {
+  const s = Math.max(0, Number(sol) || 0), c = Math.max(0, Number(coin) || 0);
+  const out = (error) => ({ ok: false, error, text: null, warns: [] });
+  if (!(s > 0) && !(c > 0)) return out(mix === "token" || mix === "both" ? "Set how much to send." : "Set how much SOL to send.");
+  if (!keeper) return out("This keeper has no wallet yet. Wait until it's ready.");
+  const num = (v) => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+  const bSol = num(balance?.sol), bTok = num(balance?.token);
+  const need = s + TX_FEE_SOL + (c > 0 ? COIN_ACCOUNT_SOL : 0);
+  const shown = (x) => plainQ(Math.floor(x * 1e4) / 1e4); // a balance never shown higher than it is
+  if (bSol != null && need > bSol + 1e-12) {
+    return out(s > 0
+      ? `Your wallet has ${shown(bSol)} SOL. That's not enough to send ${plainQ(s)} SOL plus the network fee. Lower the amount.`
+      : `Your wallet has ${shown(bSol)} SOL. That's not enough for the network fee.`);
+  }
+  if (c > 0 && bTok != null && c > bTok) return out(`Your wallet has ${plainQ(bTok)} tokens, fewer than the ${plainQ(c)} typed. Lower the amount.`);
+  const warns = [];
+  if (s > DEPOSIT_SANITY_SOL) warns.push(`That's more than ${DEPOSIT_SANITY_SOL} SOL. Make sure the amount is right.`);
+  if (status === "ready" && mix !== "token" && s > 0 && s < HOSTED_MIN_SOL) warns.push(`Under ${HOSTED_MIN_SOL} SOL may be too little to start: Meteora holds about 0.5 SOL as refundable deposits.`);
+  if (bSol == null) warns.push("Couldn't check your wallet balance. Your wallet shows the amount before you approve.");
+  const parts = [s > 0 ? `${plainQ(s)} SOL` : null, c > 0 ? `${plainQ(c)} tokens` : null].filter(Boolean);
+  return { ok: true, error: null, text: `Send exactly ${parts.join(" and ")} to keeper ${shortAddr(keeper)}?`, warns };
+}
+
+// After Start: how often /run reads the keeper list, and when it stops waiting
+export const SETUP_POLL_MS = 5000;
+export const SETUP_TIMEOUT_MS = 3 * 60_000;
+export const SETUP_WAIT_TEXT = "Setting up your keeper wallet… (about a minute)";
+
+/**
+ * One read of the keeper list while /run waits for a keeper wallet it just asked for. list: GET /api/hosted?owner=
+ * (null when the read failed). The list can lag the request by a little, so "not there yet" is still waiting.
+ * Returns { done, state: "waiting" | "creating" | "ready" | "failed" | "timeout", rec, text }.
+ */
+export function setupStep({ list, pool, startedAt, now = Date.now(), timeoutMs = SETUP_TIMEOUT_MS }) {
+  const rec = keeperFor(list, pool);
+  if (rec?.keeper && (rec.status === "ready" || rec.status === "running"))
+    return { done: true, state: "ready", rec, text: rec.status === "running" ? "Your keeper is running." : "Your keeper wallet is ready. Send SOL to it below to start." };
+  if (rec && rec.status === "failed" && !rec.keeper)
+    return { done: true, state: "failed", rec, text: rec.note || "Morph Guardian couldn't make the keeper wallet. Press Sign again on its card to try again." };
+  // a keeper wallet that already existed (Start never replaces one): its card says what it's doing
+  if (rec?.keeper) return { done: true, state: "ready", rec, text: "You already have a keeper wallet for this pool. Its card is below." };
+  if (now - startedAt >= timeoutMs)
+    return { done: true, state: "timeout", rec, text: "Your keeper wallet is taking longer than usual. Nothing was sent. It shows up under Your keepers once it's ready, so check back in a few minutes." };
+  return { done: false, state: rec ? "creating" : "waiting", rec, text: SETUP_WAIT_TEXT };
 }
 
 const n = (v) => { const x = Number(v); return Number.isFinite(x) ? x : null; };

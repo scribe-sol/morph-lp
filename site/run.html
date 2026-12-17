@@ -28,6 +28,17 @@ main .card{margin:0 0 14px;max-width:760px}
 .profit .pv.good::before{background:var(--good)}.profit .pv.thin::before{background:var(--warn)}.profit .pv.poor::before{background:var(--bad)}
 .profit small{font-size:13px}
 .profit .pwarn{flex-basis:100%;margin-top:6px;color:var(--ink);background:var(--bad-soft);border-left:3px solid var(--bad);border-radius:8px;padding:8px 10px;font-size:14px}
+/* a deposit waits for Confirm in its card: the exact amount and the keeper wallet, in plain numbers */
+.dep-confirm:empty{display:none}.dep-confirm{margin-top:12px;max-width:100%}
+.confirm{padding:12px 14px;border-radius:var(--radius-s);background:var(--card-2);border:1px solid var(--line);border-left:3px solid var(--acc);max-width:100%;box-sizing:border-box;overflow-wrap:anywhere}
+.confirm .cf-q{margin:0;font-weight:600;font-size:15.5px;line-height:1.4;color:var(--ink)}
+.confirm .cf-warn{margin:8px 0 0;font-size:14px;line-height:1.4;color:var(--ink);background:var(--warn-soft);border-radius:8px;padding:6px 10px}
+.confirm .acts{margin-top:12px}
+.cf-msg{margin:0;font-size:14.5px;line-height:1.4;overflow-wrap:anywhere}
+/* after Start: what's happening, right under the button */
+.setup{margin:12px 0 0;font-size:14.5px;line-height:1.4;padding:9px 12px;border-radius:var(--radius-s);background:var(--acc-soft);color:var(--acc-deep);width:fit-content;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere}
+.setup.ready{background:var(--good-soft);color:var(--good)}.setup.failed,.setup.timeout{background:var(--warn-soft);color:var(--ink)}
+main .card.fresh{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-soft),var(--shadow)}
 .steps3{list-style:none;counter-reset:s;margin:16px 0 8px;padding:14px 16px;display:grid;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);max-width:760px}
 .steps3 li{counter-increment:s;display:flex;gap:12px;align-items:flex-start;font-size:15.5px;line-height:1.45}
 .steps3 li::before{content:counter(s);display:inline-grid;place-items:center;flex:none;width:26px;height:26px;border-radius:50%;background:var(--acc-soft);color:var(--acc-deep);font-size:13.5px;font-weight:600}
