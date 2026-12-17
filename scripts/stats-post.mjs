@@ -136,6 +136,9 @@ async function main() {
   const raw = url ? await (await fetch(url)).text() : readFileSync(file && file !== "-" ? file : 0, "utf8");
   const s = JSON.parse(raw);
   if (s.error) throw new Error(s.error);
+  // for the person approving the post, never in the post itself
+  for (const f of s.flags || []) console.error(`note: ${f.stat} is concentrated: one users' keeper is ${Math.round(f.share * 100)}% of it (n = ${f.n})`);
+  if (s.sample?.unverified) console.error(`note: ${s.sample.unverified} report(s) left out as unverified ${JSON.stringify(s.sample.unverifiedReasons || {})}`);
   for (const d of drafts(s, { post: post != null ? Number(post) : undefined })) {
     console.log(`----- post ${d.n} (${d.set}: ${d.stats.join(", ")}) · ${d.text.length} chars -----`);
     console.log(d.text);
