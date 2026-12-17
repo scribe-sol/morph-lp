@@ -3,10 +3,12 @@
 // GET  /api/hosted?owner=<wallet>          this wallet's hosted keepers
 // GET  /api/hosted?find=<coin>             the coin's biggest Meteora coin/SOL pool (to pick a pool)
 // GET  /api/hosted?guardian=1              every hosted keeper (what the guardian works from; nothing secret in it)
-// POST /api/hosted { action, owner, pool, at, sig, genome?, router?, mix?, deposit? }   a request signed by the owner's wallet
+// POST /api/hosted { action, owner, pool, at, sig, genome?, router?, mix?, deposit?, solBelow? }   a request signed by the owner's wallet
 //      genome / router (enroll and resume only): a Shape Genome to start from (Copy-Swarm id or genome file) and the
 //      opt-in Multi-pool Router. mix / deposit: what goes into the pool ("sol" | "token" | "both") and what the owner
-//      puts in ({ sol, coin, price, at }). All are part of the signed message; the guardian checks that signature itself.
+//      puts in ({ sol, coin, price, at }). solBelow: the opt-in SOL-only wall, true / false only (its settings are
+//      fixed in lib/solwall.mjs). A resume on a running keeper changes its settings. All are part of the signed
+//      message; the guardian checks that signature itself.
 // POST /api/hosted { update: {...}, gsig }                   an update signed by the guardian key
 import { getStore } from "@netlify/blobs";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -16,6 +18,7 @@ import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentIn
 import { coinRefusal, TOKEN } from "../lib/token22.mjs";
 import { connection, handle, HttpError, loadPool, withPriority } from "../lib/dlmm.mjs";
 import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
+import { SOL_WALL_NEEDS_SOL, SOL_WALL_NOT_YET, guardianHasSolWall } from "../lib/solwall.mjs";
 import { hostedMessage, guardianMessage, cleanHostedOptions, hostedSettingsSummary, HOSTED_ACTIONS, HOSTED_OPEN, SIGN_WINDOW_MS, STATUSES } from "../lib/hosted.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -26,6 +29,8 @@ const FARMING_REFUSAL = "Pools with farming rewards aren't supported for hosted 
 const hasFarmingRewards = (lb) => (lb?.rewardInfos || []).some((r) => { const m = r?.mint?.toBase58?.(); return !!m && m !== PublicKey.default.toBase58(); });
 const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig), new TextEncoder().encode(msg), bs58.decode(pub)); } catch { return false; } };
 const key = (owner, pool) => `${owner}:${pool}`;
+// whether Morph Guardian (its last signed heartbeat, functions/guardian.mjs) runs a version that knows the SOL-only wall
+const solWallReady = async () => guardianHasSolWall((await getStore({ name: "guardian" }).get("beat", { type: "json" }).catch(() => null))?.version);
 // what anyone may see about a hosted keeper (the Turnkey sub-organization id is kept off the public list)
 const pub = (r) => r && ({ owner: r.owner, pool: r.pool, mintX: r.mintX, mintY: r.mintY, status: r.status, keeper: r.keeper || null,
   createdAt: r.createdAt, updatedAt: r.updatedAt, note: r.note || "", request: r.request || null, settings: r.settings || null });
@@ -68,7 +73,7 @@ export default handle(async (req) => {
       return { pool: p.address, name: p.name, tvl: Number(p.tvl) || 0, binStep: p.pool_config?.bin_step, baseFeePct: p.pool_config?.base_fee_pct, symbol: (p.token_x?.address === find ? p.token_x : p.token_y)?.symbol || "", price,
         // pool activity for the profit estimate on /app (USD, from Meteora's data service; null when it doesn't say)
         volume24Usd: num(p.volume?.["24h"]), fees24Usd: lpFees(num(p.fees?.["24h"]), num(p.protocol_fees?.["24h"])), solUsd: num(solTok?.price),
-        hosted };
+        solWall: await solWallReady(), hosted };
     }
     // an unsigned deposit for the owner's wallet: SOL (and coin) from the owner to their own keeper wallet, nothing else
     if (u.searchParams.get("deposit")) {
@@ -100,7 +105,7 @@ export default handle(async (req) => {
     if (owner) {
       if (!B58.test(owner)) throw new HttpError(400, "bad wallet");
       const { blobs } = await store.list({ prefix: `${owner}:` });
-      return { keepers: (await Promise.all(blobs.map((b) => store.get(b.key, { type: "json" })))).filter(Boolean).map(pub) };
+      return { keepers: (await Promise.all(blobs.map((b) => store.get(b.key, { type: "json" })))).filter(Boolean).map(pub), solWall: await solWallReady() };
     }
     if (u.searchParams.get("guardian")) {
       const { blobs } = await store.list();
@@ -140,7 +145,16 @@ export default handle(async (req) => {
   const { options, error } = action === "withdraw" ? { options: {}, error: null } : cleanHostedOptions(b);
   if (error) throw new HttpError(400, error);
   if (!verify(hostedMessage(action, { owner, pool, at, ...options }), String(sig || ""), owner)) throw new HttpError(401, "The signature doesn't match your wallet.");
+  // the SOL-only wall switch (on or off) only once the guardian checks signatures with its line in them
+  if (options.solBelow !== undefined && !(await solWallReady())) throw new HttpError(409, SOL_WALL_NOT_YET);
   const k = key(owner, pool), cur = await store.get(k, { type: "json" });
+  // a start must be newer than the last request taken for this keeper: a signed request is public (the guardian list)
+  // and good for 10 minutes, so without this anyone could post an older one again and undo a newer choice (e.g. turn
+  // the SOL-only wall back on after its owner turned it off, or replace a withdraw with an old start). A withdraw is
+  // always taken, as before: it only ever sends everything back to the owner.
+  if (action !== "withdraw" && cur?.signed && at <= Number(cur.signed.at)) throw new HttpError(409, "A newer request for this keeper is already in. Nothing was changed.");
+  // the SOL-only wall with what the keeper will run after this request: never on a tokens-only keeper (no SOL to build it)
+  if ((options.solBelow ?? cur?.settings?.solBelow) === true && (options.mix ?? cur?.settings?.mix) === "token") throw new HttpError(400, SOL_WALL_NEEDS_SOL);
   const signed = { action, owner, pool, at, sig, ...options };
   // what the site shows about the chosen options (the guardian keeps its own copy from the signed request)
   const settings = Object.keys(options).length ? { ...(cur?.settings || {}), ...hostedSettingsSummary(options) } : cur?.settings || null;
