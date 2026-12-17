@@ -68,6 +68,7 @@ const nOf = (st: any) => (st?.n == null ? "" : `n = ${fmt(st.n, 0)}`);
 function val(st: any, v: any = st?.value): string {
   if (v == null) return "—";
   if (st.id === "swarmWinRates") return `Scalper ${fmt(v.scalper, 0)}% · Flank ${fmt(v.flank, 0)}% · Backstop ${fmt(v.backstop, 0)}%`;
+  if (st.unit === "USD") return `$${fmt(v, Math.abs(v) >= 100 ? 0 : 2)}`;
   const d = st.unit === "%" ? 2 : st.unit === "SOL" ? 4 : 0;
   const s = SIGNED.has(st.id) ? sgn(v, d) : fmt(v, d);
   const span = (x: string) => (SIGNED.has(st.id) ? `<span class="${cls(v)}">${x}</span>` : x);
@@ -91,6 +92,18 @@ function extraLine(st: any): string {
     case "positionSize": return st.average != null ? `median ${fmt(st.value)} SOL · average ${fmt(st.average)} SOL` : "";
     case "remorphCost24h": return st.avgSol != null ? `${fmt(st.count, 0)} re-morphs · ${fmt(st.avgSol, 5)} SOL each on average` : "";
     case "compoundedSol": return st.compounds ? `${fmt(st.compounds, 0)} times` : "";
+    // pool volume: everyone's trading in the pools Morph's keepers run (Meteora's figures), never "volume through Morph"
+    case "volume24hUsd": case "volume7dUsd": return st.value == null ? "" : [
+      "all traders in these pools, not only Morph",
+      st.valueSol != null ? `${fmt(st.valueSol, 2)} SOL` : "",
+      st.of != null ? `${fmt(st.n, 0)} of ${fmt(st.of, 0)} pools` : "",
+      st.feesUsd != null ? `LP fees traders paid $${fmt(st.feesUsd, 0)}` : "",
+      st.id === "volume7dUsd" ? "days a Morph keeper ran there" : "",
+      st.note ? esc(st.note) : "",
+    ].filter(Boolean).join(" · ");
+    case "newPositions7d": return st.previous7d != null ? `week before: ${fmt(st.previous7d, 0)}` : st.trackedSince ? `since ${esc(st.trackedSince)}` : "";
+    case "newPositions24h": return st.note ? esc(st.note) : "";
+    case "keepers24h": case "keepers7d": return st.wallets != null ? `${fmt(st.wallets, 0)} unique wallet${st.wallets === 1 ? "" : "s"}` : "";
     case "newWallets7d": return st.previous7d != null ? `week before: ${fmt(st.previous7d, 0)}` : st.trackedSince ? `since ${esc(st.trackedSince)}` : "";
     case "retention7d": return st.n ? `${fmt(st.retained, 0)} of ${fmt(st.n, 0)} keepers` : "";
     case "inRange24h": case "inRange7d": case "inRange30d": return st.mean != null ? `median keeper · mean ${fmt(st.mean, 1)}%` : "";
