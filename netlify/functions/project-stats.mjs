@@ -3,9 +3,12 @@
 // Built from the stored signed keeper reports and the other stores (netlify/lib/projectstats.mjs does the math).
 // Cached ~10 minutes at the CDN. Writes nothing but its own on-chain check cache (the "verified-positions" store).
 // Deposits / withdrawals at the time come from the "deposits" store, which the scheduled backfill-deposits function fills.
+// Pool volume comes from Meteora's public data API (netlify/lib/poolvolume.mjs), at most one look per pool per 10 minutes,
+// cached in the "pool-volume" store and read next to the on-chain check; a failure only makes the volume stats notComputable.
 import { getStore } from "@netlify/blobs";
 import { handleCached, loadPool } from "../lib/dlmm.mjs";
-import { computeProjectStats, verificationCandidates, PROJECT } from "../lib/projectstats.mjs";
+import { computeProjectStats, verificationCandidates, volumeCandidates, PROJECT } from "../lib/projectstats.mjs";
+import { poolVolumes, POOL_VOLUME_STORE, POOL_VOLUME_KEY } from "../lib/poolvolume.mjs";
 import { verifyKeepers, VERIFY_STORE, VERIFY_KEY } from "../lib/verifypositions.mjs";
 import { DEPOSITS_STORE, SUMMARY_KEY } from "../lib/backfill.mjs";
 import lp from "../../results/evolution2/lp.json" with { type: "json" };
@@ -55,6 +58,17 @@ export default handleCached(600, async () => {
   // the whole check is bounded from this function's start (startedAt), and a failure in it never fails the endpoint:
   // it just means no users' keeper is counted this run (notCheckedOnchain)
   let verdicts = new Map(), summary = { error: true };
+  // pool volume (Meteora's data API) runs next to the on-chain check, for every vouched keeper's pools; which of them
+  // count is decided in computeProjectStats (verified keepers only). Bounded the same way; a failure = no volume this run.
+  const volumeRun = (async () => {
+    try {
+      // strong reads: a look saved by one run is seen by the next, so concurrent or cache-busting requests don't look again
+      const pstore = getStore({ name: POOL_VOLUME_STORE, consistency: "strong" });
+      return await poolVolumes({ pools: volumeCandidates(base),
+        cache: { load: () => pstore.get(POOL_VOLUME_KEY, { type: "json" }), save: (v) => pstore.setJSON(POOL_VOLUME_KEY, v) },
+        now, opts: { startedAt: now } });
+    } catch { return { volumes: null, summary: { error: true } }; }
+  })();
   try {
     const vstore = getStore({ name: VERIFY_STORE });
     ({ verdicts, summary } = await verifyKeepers({
@@ -64,6 +78,7 @@ export default handleCached(600, async () => {
       now, opts: { startedAt: now },
     }));
   } catch { /* counted as not checked */ }
+  const vol = await volumeRun;
   // deposits and withdrawals read from the chain by the scheduled backfill-deposits function (one blob; none yet = the
   // stats fall back to the Truth Cards, and say so). Bounded: a slow read just means no backfill data this run.
   let timer;
@@ -71,7 +86,8 @@ export default handleCached(600, async () => {
   clearTimeout(timer);
   const out = computeProjectStats({ ...base, dailyKeys, referrals: referrals.filter(Boolean),
     guardianEvents: guardianEvents.filter(Array.isArray), backtests: { lp, coin }, symbols, onchain: verdicts,
-    deposits: dep && typeof dep.entries === "object" ? dep.entries : null });
+    deposits: dep && typeof dep.entries === "object" ? dep.entries : null, poolVolume: vol.volumes });
+  out.sample.poolVolume = vol.summary;
   out.sample.depositBackfill = dep && typeof dep.entries === "object"
     ? { at: dep.at || null, keepers: Object.keys(dep.entries).length, complete: Object.values(dep.entries).filter((e) => e?.complete).length } : null;
   out.sample.onchain = summary;
