@@ -13,6 +13,7 @@ import BN from "bn.js";
 import { withPriority, livePriority, capCompute, snapCompute, snapLimitUp, oneComputeBudget } from "./dlmm.mjs";
 import { pickPdaPositions, openPdaPositionTx } from "./pdapos.mjs";
 import { legsForHeld } from "./mix.mjs";
+import { xSideBelowMinimum, ySideBelowMinimum, activeBinSlippage } from "./minliq.mjs";
 // What a single open (init position + add, up to 69 bins) or withdraw (remove + claim + close) needs at most.
 // Measured on mainnet: 54k to 254k units. The SDK falls back to 1.4M when it can't simulate (the tokens
 // only reach the wallet after the withdraw), and priority fees are charged on that limit.
@@ -251,10 +252,15 @@ export async function buildRebalance({ conn, dlmm, owner, legs, only, slippagePc
   // Coin can only sit above this pool's active bin and SOL below it, wherever the shape is centred.
   const hb = Math.min(0.5, Math.max(0, Number(holdBack) || 0)), use = keep * (1 - hb);
   const opened = [], plan = [];
+  const binStep = dlmm.lbPair?.binStep, slipBins = activeBinSlippage(slippagePct, binStep);
   for (const l of legs) {
     const lo = centre + l.fromOffset, hi = centre + l.toOffset;
-    const amountX = hi < activeBin.binId || xs <= 0 ? 0 : (X * use * l.xValueShare) / xs;
-    const amountY = lo > activeBin.binId || ys <= 0 ? 0 : (Y * use * l.yValueShare) / ys;
+    let amountX = hi < activeBin.binId || xs <= 0 ? 0 : (X * use * l.xValueShare) / xs;
+    let amountY = lo > activeBin.binId || ys <= 0 ? 0 : (Y * use * l.yValueShare) / ys;
+    // dust too thin for DLMM 0.13.1's per-bin minimum stays in the wallet (leftover) instead of failing the open
+    const ml = { decX, decY, price, lo, hi, activeId: activeBin.binId, binStep, slipBins };
+    if (xSideBelowMinimum({ amountX, ...ml })) amountX = 0;
+    if (ySideBelowMinimum({ amountY, ...ml })) amountY = 0;
     if (amountX <= 0 && amountY <= 0) continue;
     plan.push({ lo, hi, amountX, amountY });
     if (withMix) heldLegs.push({ fromOffset: l.fromOffset, toOffset: l.toOffset, xValueShare: l.xValueShare, yValueShare: l.yValueShare, ...(l.mirrored ? { mirrored: true } : {}) });

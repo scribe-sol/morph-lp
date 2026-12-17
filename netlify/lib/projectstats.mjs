@@ -12,6 +12,8 @@
 //   symbols    { <mint>: "TICKER" } (best effort)
 //   deposits   the deposit backfill's ledgers, { "<pool>:<keeper wallet>": entry } (the "deposits" store, summary:v1;
 //              netlify/lib/backfill.mjs): SOL and coin deposited and returned, read from the chain
+//   poolVolume { <pool>: entry } from netlify/lib/poolvolume.mjs (Meteora's data API: rolling 24h volume, LP fees and TVL
+//              in USD, the SOL price, 4-hour volume candles), or null (not read: the volume stats are notComputable)
 //
 // Rules:
 //   - Only verified keepers count: a registered Morph coin (the "coins" registry key <pool>:<owner>) or a hosted keeper.
@@ -49,6 +51,14 @@
 //     holding. A finished backfill entry without these fields (written before them) = not checked yet (row.flows.complete
 //     false: the Arena's "checking history"; counted here as before). Hosted and the project's keepers aren't checked:
 //     Morph Guardian signs hosted reports, and the project's own are trusted.
+//   - Pool volume (volume24hUsd, volume7dUsd) is everyone's trading in the pools verified keepers run, never "volume
+//     through Morph". Only pools of verified rows count (an entry for any other pool is ignored), a users' pool only if
+//     the verified Morph liquidity in it is at least MIN_POOL_SHARE of its TVL (a dust position in a busy pool can't
+//     borrow that pool's volume; that liquidity is the smaller of the on-chain value and the Truth Card's), a users' 2%
+//     pool only if Meteora shows it is the same pair as the main pool (report.backstopPool is self-reported), 24h counts
+//     only the 4-hour candles Morph was there for when it started or stopped within the day, and 7d counts only days a
+//     verified keeper reported there. Pools Meteora couldn't
+//     answer for are left out and the stat says how many (a floor); none at all = notComputable.
 import { createHash } from "node:crypto";
 
 export const PROJECT = {
@@ -234,6 +244,8 @@ export function rowsFrom({ reports = [], coins = [], hosted = [], projectWallets
         ladder: !!r.ladder, ladderMoves: Array.isArray(r.ladder?.moves) ? r.ladder.moves.map((m) => num(m?.at)).filter((x) => x > 0) : [],
         ladderSwitches: r.ladder && num(r.ladder.switches) != null ? { n: Math.max(0, num(r.ladder.switches)), lowerBound: !!r.ladder.switchesLowerBound } : null,
         remorphLife: life, poolsCreated: created,
+        // the 2% pool this report also covers (the pool volume stats count it as a pool Morph manages)
+        backstopPool: B58.test(r.backstopPool || "") && r.backstopPool !== r.pool ? r.backstopPool : null,
         pump: regimes.includes("pump"), dump: regimes.includes("dump"),
         history: Array.isArray(r.history) ? r.history : [],
       });
@@ -285,8 +297,38 @@ export function concentration(values, limit = 0.5) {
 
 const DEFAULTS = { windowDays: 7, freshHours: 2, runningMinutes: 30 };
 
+/** The UTC days each verified keeper reported, from the daily snapshot keys "day:<YYYY-MM-DD>:<pool>:<keeper wallet>". */
+export function daysByKey(dailyKeys, okKeys) {
+  const days = new Map(); // key -> Set(day)
+  for (const k of dailyKeys || []) {
+    const m = /^day:(\d{4}-\d{2}-\d{2}):([^:]+:[^:]+)$/.exec(typeof k === "string" ? k : k?.key || "");
+    if (!m || !okKeys.has(m[2])) continue;
+    if (!days.has(m[2])) days.set(m[2], new Set());
+    days.get(m[2]).add(m[1]);
+  }
+  return days;
+}
+
+// ---------- pool volume (Meteora's numbers for the pools Morph's keepers run; netlify/lib/poolvolume.mjs reads them) ----------
+// A users' pool counts only when the verified Morph liquidity in it is at least this share of the pool's TVL (Meteora's
+// tvl, in SOL at the pool's own SOL price): a keeper with a dust position in a big pool doesn't make that pool's volume
+// "traded in pools Morph manages". The project's own pools always count.
+export const MIN_POOL_SHARE = 0.05;
+
+/**
+ * The pools whose volume the stats may use: the main pool and the 2% pool of every Morph-vouched keeper (a registered
+ * coin or a hosted keeper) that reported in the last `windowDays` days, the project's own first, then by newest report.
+ * Wider than what's counted (no on-chain check here, so it can run next to it): computeProjectStats decides what counts.
+ */
+export function volumeCandidates({ reports = [], coins = [], hosted = [], projectWallets = PROJECT.wallets, now = Date.now(), windowDays = DEFAULTS.windowDays } = {}) {
+  const { rows } = rowsFrom({ reports, coins, hosted, projectWallets, now, onchain: () => ({ ok: true }) });
+  const list = rows.filter((r) => r.age <= windowDays * DAY && r.age >= -10 * 60_000)
+    .sort((a, b) => (a.scope === b.scope ? b.at - a.at : a.scope === "project" ? -1 : 1));
+  return [...new Set(list.flatMap((r) => [r.pool, r.backstopPool].filter(Boolean)))];
+}
+
 export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], hosted = [], referrals = [], guardianEvents = [], backtests = {}, symbols = {},
-  projectWallets = PROJECT.wallets, now = Date.now(), opts = {}, onchain = null, deposits = null } = {}) {
+  projectWallets = PROJECT.wallets, now = Date.now(), opts = {}, onchain = null, deposits = null, poolVolume = null } = {}) {
   const o = { ...DEFAULTS, ...opts };
   const W = o.windowDays * DAY;
   const all = rowsFrom({ reports, coins, hosted, projectWallets, now, onchain, deposits });
@@ -471,6 +513,7 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
   }
 
   // ---- traction ----
+  const keyDays = daysByKey(dailyKeys, new Set(rows.map((r) => r.key)));
   const walletSets = (xs) => ({ users: new Set(xs.filter((r) => r.scope === "users").map((r) => r.owner)), project: new Set(xs.filter((r) => r.scope === "project").map((r) => r.owner)) });
   const walletStat = (xs) => { const s = walletSets(xs); return { value: s.users.size, n: xs.filter((r) => r.scope === "users").length, byScope: { users: { value: s.users.size }, project: { value: s.project.size } } }; };
   add("walletsEver", "traction", "Wallets that ran a Morph keeper", "wallets", "users", walletStat(rows),
@@ -478,8 +521,8 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
   for (const [id, label, ms, w] of [["keepersRunningNow", "Keepers running now", o.runningMinutes * 60_000, `reported in the last ${o.runningMinutes} minutes`],
     ["keepers24h", "Keepers that reported, last 24h", DAY, "reported in the last 24 hours"], ["keepers7d", "Keepers that reported, last 7 days", 7 * DAY, "reported in the last 7 days"]]) {
     const xs = rows.filter((r) => r.age <= ms && r.age >= -10 * 60_000), s = walletSets(xs);
-    add(id, "traction", label, "keepers", "all", { value: xs.length, n: xs.length, byScope: { users: { value: xs.filter((r) => r.scope === "users").length, wallets: s.users.size }, project: { value: xs.filter((r) => r.scope === "project").length, wallets: s.project.size } } },
-      "Keeper positions whose signed report arrived in the window (actually running, not just downloaded). byScope.wallets = unique wallets.", w);
+    add(id, "traction", label, "keepers", "all", { value: xs.length, n: xs.length, wallets: new Set(xs.map((r) => r.owner)).size, byScope: { users: { value: xs.filter((r) => r.scope === "users").length, wallets: s.users.size }, project: { value: xs.filter((r) => r.scope === "project").length, wallets: s.project.size } } },
+      "Keeper positions whose signed report arrived in the window (actually running, not just downloaded). wallets = unique wallets that own them (a hosted keeper counts for its owner); byScope.wallets = the same, users / ours.", w);
   }
   {
     const s = (xs) => new Set(xs.map((r) => r.mint || r.pool));
@@ -502,14 +545,8 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
   }
   // first seen / retention from the daily snapshot keys (day:<YYYY-MM-DD>:<pool>:<keeper wallet>)
   {
-    const okKeys = new Set(rows.map((r) => r.key)), rowBy = new Map(rows.map((r) => [r.key, r]));
-    const days = new Map(); // key -> Set(day)
-    for (const k of dailyKeys || []) {
-      const m = /^day:(\d{4}-\d{2}-\d{2}):([^:]+:[^:]+)$/.exec(typeof k === "string" ? k : k?.key || "");
-      if (!m || !okKeys.has(m[2])) continue;
-      if (!days.has(m[2])) days.set(m[2], new Set());
-      days.get(m[2]).add(m[1]);
-    }
+    const rowBy = new Map(rows.map((r) => [r.key, r]));
+    const days = keyDays;
     const allDays = [...days.values()].flatMap((s) => [...s]).sort();
     const start = allDays[0] || null;
     // a wallet's first day = its earliest keeper's first day; wallets already running on the first tracked day aren't "new"
@@ -530,6 +567,39 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
       { value: tot(last7), n: firstOfWallet.size, previous7d: tot(prev7), perDay },
       `User wallets whose first keeper report (daily snapshots) fell in the last 7 days. Wallets already reporting on the first tracked day (${start || "none yet"}) are never counted as new. perDay: null = before tracking.`,
       `daily snapshots since ${start || "—"}`, { trackedSince: start });
+    // new keeper positions (one per pool and keeper wallet): the UTC day of its first daily snapshot, the same rule as
+    // new wallets (keepers already reporting on the first tracked day are never new). /api/swarm only takes a report
+    // within 10 minutes of its own clock, so that day is the server's, not the keeper's.
+    const firstOfKey = new Map([...days].map(([k, s]) => [k, [...s].sort()[0]]));
+    const newKeys = (from, to, scope) => [...firstOfKey].filter(([k, f]) => start && f > start && f >= from && f <= to && (!scope || rowBy.get(k).scope === scope));
+    const posPerDay = perDay.map(({ day: d }) => ({ day: d, positions: start && d > start ? newKeys(d, d).length : null }));
+    const posTot = (xs) => (xs.every((x) => x.positions == null) ? null : sum(xs.map((x) => x.positions || 0)));
+    const from7 = perDay[perDay.length - 7].day, from14 = perDay[0].day, to14 = perDay[perDay.length - 8].day;
+    const sinceLabel = (from) => (start && start >= from ? `since ${start} (daily tracking began then)` : "last 7 days");
+    add("newPositions7d", "traction", "New Morph LP positions, last 7 days", "positions", "all",
+      { value: posTot(posPerDay.slice(-7)), n: firstOfKey.size, previous7d: posTot(posPerDay.slice(-14, -7)), perDay: posPerDay,
+        byScope: { users: { value: start ? newKeys(from7, today, "users").length : null }, project: { value: start ? newKeys(from7, today, "project").length : null } },
+        previousByScope: { users: start ? newKeys(from14, to14, "users").length : null } },
+      `Verified keeper positions (one per pool and keeper wallet: a keeper that runs a coin's liquidity) whose first report (daily snapshots) fell in the last 7 UTC days, today included. Keepers already reporting on the first tracked day (${start || "none yet"}) are never counted as new. A keeper's own Meteora positions, re-made at every re-morph, aren't counted: this is new keepers, not transactions. perDay: null = before tracking.`,
+      `daily snapshots, ${sinceLabel(from7)}`, { trackedSince: start });
+    {
+      // the last 24 hours: first seen today (UTC) is inside it; first seen yesterday is inside it only if the keeper's own
+      // Truth Card started within the last 24 hours (armor.truth.since); one that doesn't say isn't counted (a floor)
+      const yday = dayOf(now - DAY), since = (k) => { const v = num(rowBy.get(k)?.truth?.since); return v > 0 ? v : null; };
+      const pick = (scope) => {
+        const ks = newKeys(yday, today, scope);
+        // the card's start must fall on that first day (a card started later was reset: when it was first seen isn't known)
+        const onDay = (k) => since(k) != null && dayOf(since(k)) === yday;
+        const inside = ks.filter(([k, f]) => f === today || (onDay(k) && since(k) >= now - DAY));
+        return { value: start ? inside.length : null, unsure: ks.filter(([k, f]) => f === yday && !onDay(k) && !(since(k) != null && since(k) < now - DAY)).length };
+      };
+      const a = pick(), u = pick("users"), pr = pick("project");
+      add("newPositions24h", "traction", "New Morph LP positions, last 24h", "positions", "all",
+        { value: a.value, n: firstOfKey.size, byScope: { users: { value: u.value }, project: { value: pr.value } },
+          note: a.unsure ? `${a.unsure} keeper${a.unsure === 1 ? "" : "s"} first seen yesterday (UTC) ${a.unsure === 1 ? "doesn't" : "don't"} say when ${a.unsure === 1 ? "it" : "they"} started, so ${a.unsure === 1 ? "it isn't" : "they aren't"} counted: this is a floor` : null },
+        "Verified keeper positions first seen in the last 24 hours: first daily snapshot today (UTC), or yesterday with the keeper's Truth Card started within the last 24 hours (armor.truth.since). Same rules as newPositions7d.",
+        `daily snapshots${start ? "" : " (none yet)"}`, { trackedSince: start });
+    }
     // retention: keepers first seen 7+ days ago that still reported 7 or more days after that
     const cohort = [];
     for (const [k, s] of days) {
@@ -543,6 +613,146 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
       { ...ret(cohort.filter((x) => x.scope === "users")), byScope: { all: ret(cohort), project: ret(cohort.filter((x) => x.scope === "project")) } },
       "Of keepers first seen in the daily snapshots at least 7 days ago (n), the share that still reported 7 or more days after their first day. stillRunning24h = of those, reported in the last 24 hours.",
       `daily snapshots since ${start || "—"}`);
+  }
+  // ---- volume traded in the pools Morph manages (everyone's trading, from Meteora; see MIN_POOL_SHARE) ----
+  const volumeFlags = [];
+  {
+    const pv = poolVolume && typeof poolVolume === "object" ? poolVolume : null;
+    // the two token mints of a pool, from Meteora's answer (sorted), or null
+    const pairOf = (p) => { const e = pv?.[p]; return e && typeof e === "object" && e.ok === true && Array.isArray(e.mints) && e.mints.length === 2 && e.mints.every((x) => typeof x === "string") ? [...e.mints].sort().join(":") : null; };
+    // a users' row's 2% pool is self-reported (report.backstopPool) and the on-chain check may not have looked in it, so it
+    // counts only when Meteora says it is the same pair as the row's main pool; the project's own are trusted
+    const bpWhy = (r) => {
+      if (r.scope === "project") return null;
+      const a = pairOf(r.pool), b = pairOf(r.backstopPool);
+      return a && b ? (a === b ? null : "pairMismatch") : "pairUnknown";
+    };
+    // pool -> { scope, sol (verified Morph liquidity in it, SOL), rows, why }: a users' row's value is the smaller of its
+    // on-chain value (all the wallet's positions there, maybe from an older look) and its Truth Card's (what Morph's keeper
+    // runs); a row's value covers its main pool and its 2% pool together (the lenient side). why: set when no row backs the
+    // pool (only rows naming it as an unconfirmed 2% pool)
+    const managed = (list) => {
+      const m = new Map();
+      for (const r of list) for (const [p, isBp] of [[r.pool, false], [r.backstopPool, true]]) {
+        if (!p) continue;
+        const e = m.get(p) || { pool: p, scope: "users", sol: 0, rows: [], why: null, backed: false };
+        const bad = isBp ? bpWhy(r) : null;
+        m.set(p, e);
+        if (bad) { if (!e.backed) e.why = e.why || bad; continue; }
+        e.backed = true; e.why = null;
+        if (r.scope === "project") e.scope = "project";
+        const c = num(r.chain?.sol), t = num(r.truth?.value);
+        const v = r.scope === "users" ? (c != null && t != null ? Math.min(c, t) : c ?? t) : t;
+        if (v != null && v > 0) e.sol += v;
+        e.rows.push(r);
+      }
+      return [...m.values()];
+    };
+    const solUsdOf = (e) => (num(e?.solUsd) > 0 ? num(e.solUsd) : null);
+    // Meteora's entry for a managed pool, or why it's left out
+    const judgePool = (mp) => {
+      if (!mp.backed) return { why: mp.why || "pairUnknown" };
+      const e = pv ? pv[mp.pool] : null;
+      if (!e || typeof e !== "object") return { why: pv ? "notFetched" : "apiNotRead" };
+      if (e.ok !== true) return { why: typeof e.error === "string" && /^[a-zA-Z]{1,24}$/.test(e.error) ? e.error : "apiError" };
+      if (num(e.vol24Usd) == null) return { why: "missingFields" };
+      if (mp.scope === "users") {
+        const su = solUsdOf(e), tvl = num(e.tvlUsd);
+        if (!su || !(tvl > 0)) return { why: "shareUnknown" };
+        if (mp.sol / (tvl / su) < MIN_POOL_SHARE) return { why: "morphShareBelowMin" };
+      }
+      return { e };
+    };
+    const leftOut = (why) => Object.entries(why).map(([k, v]) => `${v} ${k}`).join(", ");
+    const floorNote = (of, n, why) => (of > n ? `${of - n} of ${of} pools left out (${leftOut(why)}), so this is a floor` : null);
+    const oldest = (xs) => (xs.length ? Math.min(...xs.map((x) => num(x.e.at) || now)) : null);
+
+    // when Morph ran in a pool: from the start of its first keeper's first day (daily snapshots; else the day of its latest
+    // report), later if its Truth Card started later that day (armor.truth.since, which can't move it outside that day),
+    // to its newest report
+    const CANDLE = 4 * HOUR;
+    const presence = (mp) => {
+      let start = Infinity, end = 0;
+      for (const r of mp.rows) {
+        const first = [...(keyDays.get(r.key) || [])].sort()[0] || dayOf(r.at), d0 = Date.parse(`${first}T00:00:00Z`);
+        const since = num(r.truth?.since);
+        start = Math.min(start, since > 0 ? Math.min(Math.max(since, d0), d0 + DAY) : d0);
+        end = Math.max(end, r.at);
+      }
+      return { start, end };
+    };
+    // 24h: Meteora's rolling 24h volume of each pool with a verified keeper that reported in the last 24 hours. A pool
+    // Morph started in, or stopped reporting in (no report for freshHours), within those 24 hours counts only the 4-hour
+    // candles that overlap the time Morph was there (whole candles: up to 4 hours more, never the whole day); without
+    // candles such a pool is left out ("partialNoCandles")
+    const agg24 = (pools) => {
+      const why = {}, got = [];
+      for (const mp of pools) {
+        const j = judgePool(mp);
+        if (!j.e) { why[j.why] = (why[j.why] || 0) + 1; continue; }
+        const { start, end } = presence(mp), from = Math.max(now - DAY, start), to = end >= now - o.freshHours * HOUR ? now : Math.min(now, end);
+        if (from <= now - DAY && to === now) { got.push({ mp, e: j.e, vol: num(j.e.vol24Usd), part: false }); continue; }
+        if (!Array.isArray(j.e.candles)) { why.partialNoCandles = (why.partialNoCandles || 0) + 1; continue; }
+        let vol = 0;
+        for (const c of j.e.candles) {
+          const t = num(Array.isArray(c) ? c[0] : null) * 1000, v = num(Array.isArray(c) ? c[1] : null);
+          if (!(t + CANDLE > from) || !(t <= to) || v == null || v < 0) continue;
+          vol += v;
+        }
+        got.push({ mp, e: j.e, vol: Math.min(vol, num(j.e.vol24Usd)), part: true }); // never more than the pool's whole 24h
+      }
+      const usd = got.map((x) => x.vol), fees = got.map((x) => (x.part ? null : num(x.e.fees24Usd)));
+      return { value: got.length ? r2(sum(usd)) : null, n: got.length, of: pools.length, partial: got.filter((x) => x.part).length,
+        valueSol: got.length && got.every((x) => solUsdOf(x.e)) ? r6(sum(got.map((x) => x.vol / solUsdOf(x.e)))) : null,
+        feesUsd: got.length && fees.every((f) => f != null) ? r2(sum(fees)) : null,
+        tvlUsd: got.length && got.every((x) => num(x.e.tvlUsd) != null) ? r2(sum(got.map((x) => num(x.e.tvlUsd)))) : null,
+        leftOut: why, asOf: oldest(got), stale: got.filter((x) => x.e.stale).length, note: floorNote(pools.length, got.length, why), _got: got };
+    };
+    // 7d: Meteora's 4-hour candles of the last 7 days, counted only on UTC days a verified keeper reported in that pool
+    // (daily snapshots, plus the day of each keeper's latest report), so trading from before Morph ran there isn't counted
+    const tracked = [...keyDays.values()].flatMap((x) => [...x]).sort()[0] || null;
+    const from = now - 7 * DAY;
+    const agg7 = (pools) => {
+      const why = {}, got = [];
+      for (const mp of pools) {
+        const j = judgePool(mp);
+        if (!j.e) { why[j.why] = (why[j.why] || 0) + 1; continue; }
+        if (!Array.isArray(j.e.candles)) { why.noCandles = (why.noCandles || 0) + 1; continue; }
+        const on = new Set(mp.rows.flatMap((r) => [...(keyDays.get(r.key) || []), dayOf(r.at)]));
+        let usd = 0, skipped = 0;
+        for (const c of j.e.candles) {
+          const t = num(Array.isArray(c) ? c[0] : null) * 1000, v = num(Array.isArray(c) ? c[1] : null);
+          if (!(t >= from) || t > now || v == null || v < 0) continue;
+          if (on.has(dayOf(t))) usd += v; else skipped += v;
+        }
+        got.push({ mp, e: j.e, usd, skipped });
+      }
+      return { value: got.length ? r2(sum(got.map((x) => x.usd))) : null, n: got.length, of: pools.length,
+        valueSol: got.length && got.every((x) => solUsdOf(x.e)) ? r6(sum(got.map((x) => x.usd / solUsdOf(x.e)))) : null,
+        notCountedUsd: got.length ? r2(sum(got.map((x) => x.skipped))) : null,
+        leftOut: why, asOf: oldest(got), stale: got.filter((x) => x.e.stale).length, note: floorNote(pools.length, got.length, why), _got: got };
+    };
+    const scopedPools = (pools, agg) => {
+      const all = agg(pools), users = agg(pools.filter((p) => p.scope === "users")), project = agg(pools.filter((p) => p.scope === "project"));
+      const c = concentration(users._got.map((x) => ({ x: x.usd ?? x.vol, pool: x.mp.pool })));
+      if (c) users.concentration = c;
+      for (const x of [all, users, project]) delete x._got;
+      return { ...all, byScope: { users, project } };
+    };
+    const def = "Everyone's trading (all traders, not only Morph's, and not volume Morph caused) in the Meteora DLMM pools that verified Morph keepers run: each keeper's main pool and its 2% pool (a users' 2% pool only when Meteora shows it is the same pair as the main pool). Meteora's own figures, in USD (https://dlmm.datapi.meteora.ag/pools/<pool>); valueSol = the same at each pool's SOL price. A users' pool counts only if the verified Morph liquidity in it (the smaller of the on-chain value and the keeper's Truth Card) is at least " + MIN_POOL_SHARE * 100 + "% of the pool's TVL; ours always count. n = pools counted, of = pools Morph's keepers run; leftOut says why the rest aren't in it.";
+    const v24 = scopedPools(managed(day1), agg24);
+    add("volume24hUsd", "traction", "Traded in pools Morph manages (all traders), last 24h", "USD", "all", v24,
+      def + " Last 24h: Meteora's rolling 24-hour volume of each pool with a verified keeper that reported in the last 24 hours; a pool Morph started in, or stopped reporting in, within those 24 hours counts only the 4-hour candles that overlap the time Morph ran there (partial = how many; whole candles, so up to 4 hours more). feesUsd = LP fees traders paid in those pools (to every LP, not only Morph; unknown when any pool is partial), tvlUsd = their total value locked.",
+      "Meteora's rolling 24 hours, pools with a keeper that reported in the last 24 hours");
+    const v7 = scopedPools(managed(inWin), agg7);
+    const since7 = tracked && tracked > dayOf(from) ? tracked : null;
+    add("volume7dUsd", "traction", since7 ? `Traded in pools Morph manages (all traders), since ${since7}` : "Traded in pools Morph manages (all traders), last 7 days", "USD", "all", v7,
+      def + ` Last 7 days: the sum of Meteora's 4-hour candles (/pools/<pool>/ohlcv, timeframe 4h) that started in the last 7 days, counted only on UTC days a verified keeper reported in that pool (daily snapshots, and the day of its latest report), so trading from before Morph ran there isn't in it${since7 ? `; daily tracking began ${since7}, so earlier days aren't known and the window starts then` : ""}. notCountedUsd = the pools' volume on days no keeper reported there.`,
+      since7 ? `4-hour candles since ${since7}, days a keeper reported` : "4-hour candles, last 7 days, days a keeper reported", { since: since7 || dayOf(from), trackedSince: since7, candleHours: 4 });
+    for (const [id, st] of [["volume24hUsd", stats.volume24hUsd], ["volume7dUsd", stats.volume7dUsd]]) {
+      const c = st.byScope?.users?.concentration;
+      if (c) volumeFlags.push({ stat: id, scope: "users", ...c, note: `one users' pool (${c.pool}) is ${Math.round(c.share * 100)}% of this users' total (by size, n = ${c.n})` });
+    }
   }
   {
     const st = {}; for (const h of hosted || []) if (h?.status) st[h.status] = (st[h.status] || 0) + 1;
@@ -681,6 +891,7 @@ export function computeProjectStats({ reports = [], dailyKeys = [], coins = [], 
     flags.push({ stat: id, scope: "users", ...c, note: `one users' keeper (pool ${c.pool}) is ${Math.round(c.share * 100)}% of this users' total (by size, n = ${c.n})` });
   }
 
+  flags.push(...volumeFlags);
   const positions = pos.sort((a, b) => b.valueSol - a.valueSol);
   return {
     v: 1, at: now,
@@ -711,7 +922,12 @@ export const NOT_COMPUTABLE = [
   { id: "feeLadderSwitchesTotal", label: "Fee Ladder switches per coin (total)", reason: "Only newer keepers publish a lifetime count (ladder.switches); none in the sample does yet.", needs: "Keepers running the current keeper version (download it again)." },
   { id: "fees2pctVs1pct", label: "2% pool vs 1% pool fee revenue", reason: "LP fees are reported per agent and in total, not per pool.", needs: "Split feesTotal by pool (main vs backstopPool) in the report." },
   { id: "holderCount", label: "Holder count of managed coins", reason: "No store holds holder counts; it needs an on-chain or indexer lookup per coin.", needs: "A cached per-mint holder count (e.g. daily, from the coin reader /api/coin)." },
-  { id: "volumeThroughMorph", label: "Volume through Morph-managed pools", reason: "Pool volume is everyone's volume, not Morph's; how much of it filled against Morph positions isn't measured.", needs: "Per-position swap fill accounting (fees earned ÷ fee rate gives an estimate, which these stats won't publish as volume)." },
+  { id: "volumeThroughMorph", label: "Volume that filled against Morph's positions", reason: "volume24hUsd / volume7dUsd are everyone's trading in the pools Morph manages; how much of it filled against Morph's own positions isn't measured.", needs: "Per-position swap fill accounting (fees earned ÷ fee rate gives an estimate, which these stats won't publish as volume)." },
+  { id: "volume24hUsd", label: "Traded in pools Morph manages (all traders), last 24h", reason: "Meteora's pool data (dlmm.datapi.meteora.ag) couldn't be read for any pool Morph's verified keepers run this run (API down or slow, or an answer without volume), or no verified keeper reported in the last 24 hours.", needs: "Meteora's data API answering; it is retried every few minutes." },
+  { id: "volume7dUsd", label: "Traded in pools Morph manages (all traders), last 7 days", reason: "Meteora's 4-hour candles (dlmm.datapi.meteora.ag/pools/<pool>/ohlcv) couldn't be read for any pool Morph's verified keepers run this run, or no verified keeper reported in the last 7 days.", needs: "Meteora's data API answering; it is retried every few minutes." },
+  { id: "morphFeeShare", label: "Morph's share of the LP fees paid in those pools", reason: "Keepers report LP fees since each Truth Card started (feesSol) and a 24h figure that adds fees still unclaimed from before (remorph.feesSol24h); neither lines up with Meteora's rolling 24h pool fees (volume24hUsd.feesUsd), so a share would be a guess.", needs: "Keepers reporting LP fees earned per rolling 24h and 7d, per pool." },
+  { id: "newPositions7d", label: "New Morph LP positions, last 7 days", reason: "No daily snapshot of a verified keeper is stored yet, so no keeper's first day is known.", needs: "Keepers reporting (each report writes the day's snapshot)." },
+  { id: "newPositions24h", label: "New Morph LP positions, last 24h", reason: "No daily snapshot of a verified keeper is stored yet, so no keeper's first day is known.", needs: "Keepers reporting (each report writes the day's snapshot)." },
   { id: "creatorFeesToDev", label: "Creator fees to the community vs the dev", reason: "Keepers put every creator fee they claim into the pool (creatorFeesSol is that side). Creator fees a dev claims outside the keeper aren't seen.", needs: "Read each coin's creator-fee claims on-chain and compare with what keepers put in." },
   { id: "solReturned", label: "SOL returned to users (claims + refunds)", reason: "Withdrawals aren't in the keeper reports; they're read from the chain by the deposit backfill, which hasn't finished any keeper in the sample yet. Until then only the fee-split owner share is reported (see ownerShareSol).", needs: "The scheduled backfill-deposits function to finish its first pass." },
   { id: "evolvedVsPreset", label: "Evolved shape vs best Meteora preset (Spot / Curve / Bid-Ask) across N coins", reason: "`morph evolve` compares against the presets per run, but no batch over many coins has been published.", needs: "Run it over the coin set and publish the results JSON (like results/evolution2), then read it here." },

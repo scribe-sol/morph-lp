@@ -7,6 +7,7 @@ import BN from "bn.js";
 import { StrategyType, withPriority, livePriority, capCompute, snapCompute, oneComputeBudget } from "./dlmm.mjs";
 import { fitCompute } from "./rebalance.mjs";
 import { pickPdaPositions, openPdaPositionTx } from "./pdapos.mjs";
+import { xSideBelowMinimum, ySideBelowMinimum, activeBinSlippage } from "./minliq.mjs";
 
 const toUnits = (v, d) => new BN(BigInt(Math.floor(v * 10 ** d)).toString());
 const CB = ComputeBudgetProgram.programId;
@@ -32,7 +33,12 @@ export async function buildDeposit({ conn, dlmm, user, legs, slippage, keys = nu
   const txs = [], positions = [], legIndex = [], guardianLater = [], pda = [];
   const wantGuardian = !!guardian;
   // a leg entirely above price holds only X; entirely below holds only Y
-  const plan = legs.map((l) => ({ l, amountX: l.toOffset < 0 ? 0 : l.amountX, amountY: l.fromOffset > 0 ? 0 : l.amountY }));
+  // dust too thin for DLMM 0.13.1's per-bin minimum (minliq.mjs) isn't deposited: it would fail the whole open
+  const binStep = dlmm.lbPair?.binStep, slipBins = activeBinSlippage(slippage, binStep);
+  const ml = (l) => ({ decX, decY, price: active.pricePerToken, lo: active.binId + l.fromOffset, hi: active.binId + l.toOffset, activeId: active.binId, binStep, slipBins });
+  const thinX = (l) => xSideBelowMinimum({ amountX: l.amountX, ...ml(l) });
+  const thinY = (l) => ySideBelowMinimum({ amountY: l.amountY, ...ml(l) });
+  const plan = legs.map((l) => ({ l, amountX: l.toOffset < 0 || thinX(l) ? 0 : l.amountX, amountY: l.fromOffset > 0 || thinY(l) ? 0 : l.amountY }));
   // pdaPositions: pick a free program address per leg up front (one account lookup for all of them)
   let picks = null;
   if (pdaPositions) {
