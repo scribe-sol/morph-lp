@@ -1,5 +1,5 @@
-// /api/discover (netlify/lib/discover.mjs) and the /discover page, with mocked Meteora, DexScreener and Solana RPC
-// answers. No network.
+// /api/discover (netlify/lib/discover.mjs) and the /discover page, with mocked Jupiter, Meteora, DexScreener and Solana
+// RPC answers. No network.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -9,9 +9,19 @@ import { pathToFileURL } from "node:url";
 import { buildSync } from "esbuild";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import {
-  SOL, METEORA_API, DEX_API, DEFAULTS, CANDIDATES, pickCandidates, summarizeDex, readMint, topHolders, checksFor, scoreOf,
-  rank, readRaw, makeRpc, parseThresholds, clean, safeIcon, usd, meteoraUrl, dexUrls,
+  SOL, METEORA_API, DEX_API, JUP_API, DEFAULTS, QUALITY, CANDIDATES, BOARD, pickCandidates, readMint, topHolders, checksFor, scoreOf,
+  rank, readRaw as readRawLib, readDex, makeRpc, parseThresholds, clean, safeIcon, usd, meteoraUrl, dexUrls,
+  readJupiter, readJupToken, qualityFail, filterJupiter, trendScore, poolLookupUrls, jupUrls,
 } from "../netlify/lib/discover.mjs";
+
+// no real waiting between Jupiter calls in tests
+const readRaw = (o) => readRawLib({ gapMs: 0, ...o });
+/** What the function does: the heavy read, then DexScreener, then the board. */
+async function board(fetchFn, t = DEFAULTS) {
+  const raw = await readRaw({ fetchFn, rpcUrls: [SECRET_RPC] });
+  const d = await readDex(fetchFn, raw.candidates.map((c) => c.mint));
+  return { raw, dex: d, coins: rank({ ...raw, dex: d.byMint, solUsd: raw.solUsd ?? d.solUsd }, t, { now: NOW }) };
+}
 
 const key = () => Keypair.generate().publicKey.toBase58();
 const pda = (seed) => PublicKey.findProgramAddressSync([Buffer.from(seed)], new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"))[0].toBase58();
@@ -87,17 +97,76 @@ holders(C.address, [[key(), 0.4, key()], ...Array.from({ length: 9 }, () => [key
 // D: an incinerator holding is left out
 holders(D.address, [[key(), 0.5, "1nc1nerator11111111111111111111111111111111"], ...Array.from({ length: 10 }, () => [key(), 0.01, key()])]);
 
+// ---- Jupiter tokens, in the shape the live API returns ----
+function jt(coin, o = {}) {
+  return {
+    id: coin.address, name: coin.name, symbol: coin.symbol, icon: o.icon ?? `https://ipfs.example/${coin.symbol}.png`, decimals: 6,
+    dev: key(), circSupply: 1e9, totalSupply: 1e9, tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    mintAuthority: o.mintAuthority ?? null, freezeAuthority: o.freezeAuthority ?? null,
+    holderCount: o.holders ?? 5000, fdv: o.mcap ?? 2_000_000, mcap: o.mcap ?? 2_000_000, usdPrice: o.usdPrice ?? 0.002, priceBlockId: 1,
+    liquidity: o.liq ?? 200_000,
+    stats5m: {}, stats6h: {}, stats24h: { priceChange: o.ch24 ?? 10 },
+    stats1h: { priceChange: o.ch1 ?? 5, holderChange: 1, liquidityChange: 0, volumeChange: 10, buyVolume: 90_000, sellVolume: 80_000,
+      buyOrganicVolume: o.buyOrg ?? 30_000, sellOrganicVolume: o.sellOrg ?? 20_000, numBuys: 900, numSells: 800, numTraders: 700,
+      numOrganicBuyers: 300, numNetBuyers: o.nnb ?? 120 },
+    firstPool: { id: key(), createdAt: new Date(o.created ?? NOW - 30 * 86400e3).toISOString() },
+    audit: { topHoldersPercentage: o.top ?? 18, devMints: 1, mintAuthorityDisabled: true, freezeAuthorityDisabled: true, devBalancePercentage: 0, devMigrations: 0, ...(o.sus ? { isSus: true } : {}) },
+    organicScore: o.org ?? 80, organicScoreLabel: "high", isVerified: false, tags: o.tags ?? ["community"],
+    createdAt: new Date(NOW - 40 * 86400e3).toISOString(), updatedAt: new Date(NOW).toISOString(),
+  };
+}
+const E = tok(key(), "NOPOOL"), Z = tok(key(), "SANK");
+const poolZ = pool({ coin: Z, fees: 5_000 });
+const dropped = {
+  SUS: jt(tok(key(), "SUS"), { sus: true }),
+  STABLE: jt(tok(key(), "STBL"), { tags: ["verified", "stable"] }),
+  BOT: jt(tok(key(), "BOT"), { org: 20 }),
+  FAKE: jt(tok(key(), "FAKE"), { mcap: 10_000_000, liq: 20_000 }),
+  PRICEY: jt(tok(key(), "WBTC"), { usdPrice: 60_000 }),
+  TINY: jt(tok(key(), "TINY"), { mcap: 10_000, liq: 10_000 }),
+  FEW: jt(tok(key(), "FEW"), { holders: 100 }),
+  QUIET: jt(tok(key(), "QUIET"), { buyOrg: 300, sellOrg: 200 }),
+  THIN: jt(tok(key(), "THIN"), { liq: 5_000, mcap: 100_000 }),
+};
+// GOOD has the most real buying for its size; the others trail it
+const JUP_LISTS_FIX = {
+  toptrending: [jt(A, { buyOrg: 60_000, sellOrg: 40_000, nnb: 200, ch1: 20 }), jt(B), jt(C), dropped.SUS, dropped.STABLE, dropped.BOT],
+  toptraded: [jt(A), jt(D, { created: NOW - 5 * 3600e3 }), jt(E), dropped.FAKE, dropped.PRICEY, dropped.TINY],
+  toporganicscore: [jt(Z, { mcap: 50_000, liq: 30_000 }), dropped.FEW, dropped.QUIET, dropped.THIN, { id: "not-a-mint" }, null],
+};
+METEORA.data.push(poolZ);
+DEX_PAIRS[Z.address] = [pair(Z, { mc: 15_000 })]; // fell under $20K since Jupiter's read
+MINTS[Z.address] = mintAcc();
+holders(Z.address, Array.from({ length: 10 }, () => [key(), 0.01, key()]));
+
 function rpcAnswer(c) {
   if (c.method === "getMultipleAccounts") return { context: { slot: 1 }, value: c.params[0].map((a) => MINTS[a] ?? (owners[a] ? { data: { parsed: { type: "account", info: { owner: owners[a] } } } } : null)) };
   if (c.method === "getTokenLargestAccounts") return holderRows[c.params[0]] ? { context: { slot: 1 }, value: holderRows[c.params[0]] } : null;
   return null;
 }
 const jsonRes = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
-function world({ meteora = true, dex = true, rpc = "batch" } = {}) {
-  const log = { meteora: 0, dex: 0, rpcPosts: 0, rpcCalls: 0, urls: [] };
+function world({ meteora = true, search = true, dex = true, rpc = "batch", jup = "ok" } = {}) {
+  const log = { meteora: 0, search: 0, jup: 0, dex: 0, rpcPosts: 0, rpcCalls: 0, urls: [] };
   const fetchFn = async (url, init = {}) => {
     log.urls.push(url);
-    if (url.startsWith(`${METEORA_API}/pools`)) { log.meteora++; return meteora ? jsonRes(METEORA) : jsonRes({ error: "down" }, 503); }
+    if (url.startsWith(JUP_API)) {
+      log.jup++;
+      const k = url.slice(JUP_API.length + 1).split("/")[0];
+      if (jup === "down" || (jup === "partial" && k !== "toptrending")) return jsonRes({ error: "rate limited" }, 429);
+      return jsonRes(JUP_LISTS_FIX[k] ?? []);
+    }
+    if (url.startsWith(`${METEORA_API}/pools`)) {
+      const f = new URL(url).searchParams.get("filter_by") || "";
+      const m = f.match(/token_(x|y)=\[([^\]]*)\]/);
+      if (m && m[2].includes("|")) { log.search++; return jsonRes({ data: [], total: 0 }); } // what Meteora really does with [a|b]
+      if (m) { // the per-coin search: token_x=[a|b] && token_y=SOL, or the mirror
+        log.search++;
+        if (!search || !meteora) return jsonRes({ error: "bad filter" }, 400);
+        const side = m[1], want = new Set(m[2].split(","));
+        return jsonRes({ data: METEORA.data.filter((p) => want.has(p[`token_${side}`]?.address) && p[`token_${side === "x" ? "y" : "x"}`]?.address === SOL) });
+      }
+      log.meteora++; return meteora ? jsonRes(METEORA) : jsonRes({ error: "down" }, 503);
+    }
     if (url.startsWith(`${DEX_API}/tokens/v1/solana/`)) {
       log.dex++;
       if (!dex) return jsonRes({}, 429);
@@ -126,7 +195,7 @@ function world({ meteora = true, dex = true, rpc = "batch" } = {}) {
 test("Meteora list → one coin/SOL pool per coin (the one with the most LP fees); stables, blacklisted and non-SOL pools left out", () => {
   const { candidates, solUsd } = pickCandidates(METEORA);
   assert.equal(solUsd, SOL_USD);
-  assert.deepEqual(candidates.map((c) => c.symbol), ["GOOD", "PRINT", "WHALE", "TAX"]);
+  assert.deepEqual(candidates.map((c) => c.symbol), ["GOOD", "PRINT", "WHALE", "TAX", "SANK"]);
   const a = candidates[0];
   assert.equal(a.pool, poolA.address);
   assert.equal(a.fees24hUsd, 30_000 - 1_500); // protocol cut taken off
@@ -150,115 +219,243 @@ test("the Meteora query asks for busy, unblocked pools sorted by 24h volume", ()
   assert.equal(urls[0].split("/").pop().split(",").length, 30);
 });
 
-test("full read: checks pass and fail for the right reasons, coins that pass everything come first", async () => {
+test("Jupiter: three lists a little apart, merged by mint; lists that fail are skipped", async () => {
   const { fetchFn, log } = world();
-  const raw = await readRaw({ fetchFn, rpcUrls: [SECRET_RPC] });
-  const coins = rank(raw, DEFAULTS, { now: NOW });
+  const gaps = [];
+  const j = await readJupiter(fetchFn, { gapMs: 1200, sleep: async (ms) => { gaps.push(ms); } });
+  assert.equal(log.jup, 3);
+  assert.deepEqual(gaps, [1200, 1200]);
+  assert.equal(j.lists, 3);
+  const ids = j.tokens.map((t) => t.id);
+  assert.equal(new Set(ids).size, ids.length); // GOOD is in two lists, kept once
+  assert.ok(!ids.includes("not-a-mint"));
+  assert.deepEqual(jupUrls(), [
+    "https://lite-api.jup.ag/tokens/v2/toptrending/1h?limit=100",
+    "https://lite-api.jup.ag/tokens/v2/toptraded/1h?limit=100",
+    "https://lite-api.jup.ag/tokens/v2/toporganicscore/1h?limit=100",
+  ]);
+  const p = await readJupiter(world({ jup: "partial" }).fetchFn, { gapMs: 0 });
+  assert.equal(p.lists, 1);
+});
+
+test("quality filter: each rule drops the coin it should, and nothing else", () => {
+  const why = (t) => qualityFail(readJupToken(t));
+  assert.equal(why(jt(A)), null);
+  assert.equal(why(dropped.SUS), "flagged suspicious");
+  assert.equal(why(dropped.STABLE), "not a memecoin");
+  assert.equal(why(jt(tok(key(), "LSTX"), { tags: ["LST"] })), "not a memecoin");
+  for (const tag of ["rwa", "stocks", "prestocks", "pre-ipo", "equities", "xstocks", "commodities", "defi", "stable", "lst"])
+    assert.equal(why(jt(tok(key(), "T"), { tags: ["verified", tag] })), "not a memecoin", tag);
+  for (const tag of ["community", "moonshot-verified", "verified", "token-2022", "community-assist", "birdeye-trending", "strict", "launchpad", "meme", "backpack", "unknown", "tessera"])
+    assert.equal(why(jt(tok(key(), "T"), { tags: [tag] })), null, tag);
+  assert.equal(why(jt(tok(USDC, "USDC"))), "not a memecoin");
+  assert.equal(why(dropped.BOT), "organic score under 40");
+  assert.equal(why(dropped.FAKE), "market cap over 300× liquidity");
+  assert.equal(why(dropped.PRICEY), "over $5 a coin");
+  assert.equal(why(dropped.TINY), "market cap under $20K");
+  assert.equal(why(dropped.FEW), "under 300 holders");
+  assert.equal(why(dropped.QUIET), "under $1K of real trading in the last hour");
+  assert.equal(why(dropped.THIN), "liquidity under $10K");
+  // missing Jupiter data isn't listed
+  assert.equal(why({ id: A.address }), "market cap under $20K");
+  assert.equal(qualityFail(null), "no data");
+  // audit.*AuthorityDisabled wins over the top-level fields; with neither, the field decides (address = live, null = revoked)
+  const au = (audit, top) => readJupToken({ ...jt(A), ...top, audit: { topHoldersPercentage: 5, ...audit } });
+  assert.equal(au({ mintAuthorityDisabled: true }, { mintAuthority: key() }).mintAuthority, false);
+  assert.equal(au({ mintAuthorityDisabled: false }, { mintAuthority: null }).mintAuthority, true);
+  assert.equal(au({ freezeAuthorityDisabled: false }, {}).freezeAuthority, true);
+  assert.equal(au({}, { mintAuthority: key() }).mintAuthority, true);
+  assert.equal(au({}, { mintAuthority: null }).mintAuthority, false);
+  const none = jt(A); delete none.mintAuthority;
+  assert.equal(readJupToken({ ...none, audit: {} }).mintAuthority, null);
+  // isSus missing counts as not flagged; audit missing entirely is fine too
+  const noAudit = jt(A); delete noAudit.audit;
+  assert.equal(why(noAudit), null);
+  const { kept, dropped: d } = filterJupiter([jt(A), ...Object.values(dropped), null, 7]);
+  assert.deepEqual(kept.map((k) => k.symbol), ["GOOD"]);
+  assert.equal(Object.values(d).reduce((x, y) => x + y, 0), Object.keys(dropped).length + 2);
+});
+
+test("score: organic 1h volume ÷ √(max(mcap, $20K)) × price-change boost × new-buyer boost, with the clamps", () => {
+  const s = (o) => trendScore({ organic1h: 10_000, mcap: 1_000_000, priceChange1h: 0, netBuyers1h: 0, ...o });
+  assert.equal(s({}), 10_000 / 1000);
+  assert.equal(s({ mcap: 5_000 }), 10_000 / Math.sqrt(20_000));       // market cap counts as at least $20K
+  assert.equal(s({ priceChange1h: 50 }), 10 * 1.5);
+  assert.equal(s({ priceChange1h: 900 }), 10 * 3);                     // capped at +200%
+  assert.equal(s({ priceChange1h: -90 }), 10 * 0.4);                   // floored at −60%
+  assert.equal(s({ netBuyers1h: 100 }), 10 * 2);
+  assert.equal(s({ netBuyers1h: 2000 }), 10 * 6);                      // capped at 500
+  assert.equal(s({ netBuyers1h: -50 }), 10);                           // floored at 0
+  assert.equal(trendScore({ organic1h: 0, mcap: 1e6 }), 0);
+  const t = readJupToken(jt(A, { buyOrg: 7_000, sellOrg: 3_000, ch1: 10, nnb: 50, mcap: 400_000 }));
+  assert.equal(t.organic1h, 10_000);
+  assert.ok(Math.abs(trendScore(t) - (10_000 / Math.sqrt(400_000)) * 1.1 * 1.5) < 1e-9);
+});
+
+test("Meteora lookup: two filter_by queries (coin as X, coin as Y, against SOL), at most 30 coins each", () => {
+  const mints = Array.from({ length: 2 }, key);
+  const [ux, uy] = poolLookupUrls(mints).map((u) => new URL(u));
+  assert.equal(ux.origin + ux.pathname, "https://dlmm.datapi.meteora.ag/pools");
+  // comma-separated list (the [a|b] form silently returns no pools on the live API)
+  assert.equal(ux.searchParams.get("filter_by"), `is_blacklisted=false && token_x=[${mints[0]},${mints[1]}] && token_y=${SOL}`);
+  assert.equal(uy.searchParams.get("filter_by"), `is_blacklisted=false && token_y=[${mints[0]},${mints[1]}] && token_x=${SOL}`);
+  assert.ok(!ux.searchParams.get("filter_by").includes("|"));
+  assert.equal(Number(ux.searchParams.get("page_size")), 1000);
+});
+
+test("full board: trending coins with a pool, the right checks, GOOD first, the sunk and pool-less coins gone", async () => {
+  const { fetchFn, log } = world();
+  const { raw, coins } = await board(fetchFn);
   const by = Object.fromEntries(coins.map((c) => [c.symbol, c]));
-  const st = (c, id) => c.checks.find((k) => k.id === id).status;
+  const st = (c, id) => c.checks.find((k) => k.id === id)?.status;
+  assert.equal(raw.mode, "trending");
+  assert.equal(raw.stats.jupiterLists, 3);
+  assert.equal(raw.stats.passedQuality, 6);      // GOOD PRINT WHALE TAX NOPOOL SANK
+  assert.equal(raw.stats.withPool, 5);           // NOPOOL has no Meteora pool
+  assert.ok(!by.NOPOOL, "no pool, no listing");
+  assert.ok(!by.SANK, "DexScreener says it's under $20K now");
+  for (const k of Object.keys(dropped)) assert.ok(!coins.some((c) => c.symbol === dropped[k].symbol), k);
 
   assert.equal(coins[0].symbol, "GOOD");
-  assert.equal(by.GOOD.allPassed, true, JSON.stringify(by.GOOD.checks));
-  assert.equal(by.GOOD.total, 9);
-  assert.equal(by.GOOD.top10Pct, 20); // pool reserve and the program-owned curve left out
-  assert.equal(by.GOOD.marketCapUsd, 2_000_000);
-  assert.equal(by.GOOD.priceChange24hPct, 12); // from the most liquid pair, not the tiny one
+  assert.equal(by.GOOD.allPassed, true, JSON.stringify(by.GOOD.checks.filter((k) => k.status !== "pass")));
+  assert.equal(by.GOOD.total, 14);
+  assert.equal(by.GOOD.score, 100);              // the best coin this round
+  assert.equal(by.GOOD.realBuying1hUsd, 100_000);
+  assert.equal(by.GOOD.netBuyers1h, 200);
+  assert.equal(by.GOOD.organicScore, 80);
+  assert.equal(by.GOOD.holderCount, 5000);
+  assert.equal(by.GOOD.top10Pct, 20);            // on-chain, pool reserve and program-owned curve left out
+  assert.equal(by.GOOD.marketCapUsd, 2_000_000); // DexScreener's re-check
   assert.equal(by.GOOD.icon, `https://dd.dexscreener.com/ds-data/tokens/solana/${A.address}.png`);
-  assert.equal(by.GOOD.trending, true); // 250k in the last hour vs 3M/24h → 2× pace
-  assert.equal(by.GOOD.feeAprPct, Math.round((28_500 / 100_000) * 365 * 100 * 100) / 100);
+  assert.equal(by.GOOD.pool, poolA.address);     // the pool with the most LP fees, not the quiet one
+  for (const id of ["sus", "organic", "buying", "holdercount", "liq", "mcliq"]) assert.equal(st(by.GOOD, id), "pass", id);
+  assert.match(by.GOOD.checks.find((k) => k.id === "organic").reason, /80 out of 100/);
+  assert.equal(by.GOOD.checks.find((k) => k.id === "organic").label, "Real buyers, not bots");
 
   assert.equal(st(by.PRINT, "mint"), "fail");
-  assert.match(by.PRINT.checks.find((k) => k.id === "mint").reason, /more of this coin can be made/);
   assert.equal(st(by.WHALE, "holders"), "fail");
-  assert.equal(by.WHALE.icon, null); // javascript: icon refused
+  assert.equal(by.WHALE.icon, `https://ipfs.example/WHALE.png`); // DexScreener's was refused; Jupiter's https icon used
   assert.equal(st(by.TAX, "extras"), "fail");
-  assert.match(by.TAX.checks.find((k) => k.id === "extras").reason, /permanent delegate/);
-  assert.match(by.TAX.checks.find((k) => k.id === "extras").reason, /5% transfer tax/);
-  assert.equal(st(by.TAX, "age"), "fail");  // 5 hours old
-  assert.equal(st(by.TAX, "dump"), "fail"); // −75% today
-  assert.equal(st(by.TAX, "holders"), "pass"); // incinerator left out → 10%
-
-  for (const c of coins.slice(1)) assert.ok(c.failed > 0 && c.score < coins[0].score);
-  // every coin carries a 1 SOL estimate from profit.mjs, with the impermanent loss line
-  for (const c of coins) {
-    assert.ok(["good", "thin", "poor", "unknown"].includes(c.profit.verdict));
-    assert.ok(c.profit.reasons.some((r) => /impermanent loss/.test(r)));
-  }
-  // GOOD: 1 SOL into a 500 SOL pool that paid 142.5 SOL of fees → ~0.284 SOL/day
+  assert.equal(st(by.TAX, "age"), "fail");
+  for (const c of coins.slice(1)) assert.ok(c.failed > 0);
+  for (const c of coins) assert.ok(c.profit.reasons.some((r) => /impermanent loss/.test(r)));
   assert.ok(Math.abs(by.GOOD.profit.feesPerDaySol - (28_500 / SOL_USD) * (1 / 501)) < 1e-6);
-  assert.equal(by.GOOD.profit.verdict, "good");
 
-  // modest fan-out: 1 Meteora, 1 DexScreener, a handful of RPC posts
-  assert.equal(log.meteora, 1);
+  // modest fan-out: 3 Jupiter, 2 Meteora searches, 1 DexScreener, a few RPC posts; the busiest-pools list isn't needed
+  assert.equal(log.jup, 3);
+  assert.equal(log.search, 2);
+  assert.equal(log.meteora, 0);
   assert.equal(log.dex, 1);
   assert.ok(log.rpcPosts <= 3, `rpc posts ${log.rpcPosts}`);
-  // the RPC URL (with its key) never reaches the answer
   assert.ok(!JSON.stringify({ coins, notes: raw.notes }).includes("SECRET123"));
   assert.deepEqual(raw.notes, []);
 });
 
 test("thresholds come from the query, clamped; raising the market cap bar fails the check", async () => {
-  const t = parseThresholds(new URLSearchParams("minMc=5000000&minVol=abc&maxTop10=500&minAgeH=-3"));
+  const t = parseThresholds(new URLSearchParams("minMc=5000000&maxTop10=500&minAgeH=-3&minTvl=abc"));
   assert.equal(t.minMc, 5_000_000);
-  assert.equal(t.minVol, DEFAULTS.minVol);
+  assert.equal(t.minTvl, DEFAULTS.minTvl);
   assert.equal(t.maxTop10, 100);
   assert.equal(t.minAgeH, 0);
-  const { fetchFn } = world();
-  const raw = await readRaw({ fetchFn, rpcUrls: [SECRET_RPC] });
-  const good = rank(raw, t, { now: NOW }).find((c) => c.symbol === "GOOD");
+  assert.equal(parseThresholds(new URLSearchParams("minMc=5")).minMc, QUALITY.minMc); // never under the $20K floor
+  assert.equal(parseThresholds(new URLSearchParams("")).minMc, 20_000);
+  const { coins } = await board(world().fetchFn, t);
+  const good = coins.find((c) => c.symbol === "GOOD");
   assert.equal(good.checks.find((k) => k.id === "mc").status, "fail");
   assert.equal(good.checks.find((k) => k.id === "mc").label, "Market cap $5.00M+");
 });
 
-test("DexScreener down: market cap from Meteora, price change unknown, a note says so", async () => {
-  const { fetchFn } = world({ dex: false });
-  const raw = await readRaw({ fetchFn, rpcUrls: [SECRET_RPC] });
-  const good = rank(raw, DEFAULTS, { now: NOW }).find((c) => c.symbol === "GOOD");
-  assert.equal(good.marketCapUsd, 1_000_000);
-  assert.equal(good.checks.find((k) => k.id === "dump").status, "unknown");
-  assert.equal(good.checks.find((k) => k.id === "age").status, "pass"); // falls back to the pool's age
-  assert.equal(good.icon, null);
-  assert.ok(raw.notes.some((n) => /DexScreener/.test(n)));
+test("Jupiter down: falls back to Meteora's busiest pools (v1) and says so", async () => {
+  const { fetchFn, log } = world({ jup: "down" });
+  const { raw, coins } = await board(fetchFn);
+  assert.equal(raw.mode, "volume");
+  assert.ok(raw.notes.some((n) => /Jupiter/.test(n) && /busiest/.test(n)));
+  assert.equal(log.meteora, 1);
+  const good = coins.find((c) => c.symbol === "GOOD");
+  assert.equal(good.allPassed, true, JSON.stringify(good.checks.filter((k) => k.status !== "pass")));
+  assert.equal(good.total, 8);                    // no Jupiter checks without Jupiter data
+  assert.equal(good.realBuying1hUsd, null);
+  assert.ok(coins.length <= BOARD);
 });
 
-test("an RPC that refuses batches still works one call at a time; a dead RPC makes the chain checks unknown", async () => {
+test("one Jupiter list failing still builds the board, with a note", async () => {
+  const { raw, coins } = await board(world({ jup: "partial" }).fetchFn);
+  assert.equal(raw.mode, "trending");
+  assert.ok(raw.notes.some((n) => /1 of Jupiter's 3/.test(n)));
+  assert.ok(coins.some((c) => c.symbol === "GOOD"));
+  assert.ok(!coins.some((c) => c.symbol === "TAX")); // it was only on a list that failed
+});
+
+test("Meteora's per-coin search failing falls back to the busiest-pools list; Meteora fully down is a plain error", async () => {
+  const w = world({ search: false });
+  const { raw, coins } = await board(w.fetchFn);
+  assert.equal(w.log.meteora, 1);
+  assert.ok(raw.notes.some((n) => /pool search/.test(n)));
+  assert.equal(coins[0].symbol, "GOOD");
+  await assert.rejects(readRaw({ fetchFn: world({ meteora: false }).fetchFn, rpcUrls: [SECRET_RPC] }), /Couldn't read Meteora/);
+  await assert.rejects(readRaw({ fetchFn: world({ meteora: false, jup: "down" }).fetchFn, rpcUrls: [SECRET_RPC] }), /Couldn't read Meteora/);
+});
+
+test("DexScreener down: market cap from Jupiter, a note says so, nothing dropped for it", async () => {
+  const { coins, dex } = await board(world({ dex: false }).fetchFn);
+  const good = coins.find((c) => c.symbol === "GOOD");
+  assert.equal(good.marketCapUsd, 2_000_000);
+  assert.equal(good.checks.find((k) => k.id === "dump").status, "pass"); // Jupiter's 24h change
+  assert.equal(good.checks.find((k) => k.id === "age").status, "pass");  // Jupiter's first pool date
+  assert.equal(good.icon, `https://ipfs.example/GOOD.png`);
+  assert.ok(dex.notes.some((n) => /DexScreener/.test(n)));
+  assert.ok(coins.some((c) => c.symbol === "SANK")); // no fresh market cap to drop it on
+});
+
+test("an RPC that refuses batches still works one call at a time; a dead RPC falls back to Jupiter's copy", async () => {
   const s = world({ rpc: "singles" });
-  const raw = await readRaw({ fetchFn: s.fetchFn, rpcUrls: [SECRET_RPC] });
-  const good = rank(raw, DEFAULTS, { now: NOW }).find((c) => c.symbol === "GOOD");
-  assert.equal(good.allPassed, true);
+  const { coins } = await board(s.fetchFn);
+  assert.equal(coins.find((c) => c.symbol === "GOOD").allPassed, true);
   assert.ok(s.log.rpcCalls > 0);
 
-  const d = world({ rpc: "down" });
-  const raw2 = await readRaw({ fetchFn: d.fetchFn, rpcUrls: [SECRET_RPC] });
-  const coins = rank(raw2, DEFAULTS, { now: NOW });
-  const g = coins.find((c) => c.symbol === "GOOD");
-  assert.equal(g.checks.find((k) => k.id === "mint").status, "unknown");
-  assert.equal(g.checks.find((k) => k.id === "holders").status, "unknown");
-  assert.equal(g.checks.find((k) => k.id === "freeze").status, "pass"); // Meteora's freeze_authority_disabled
+  const { raw, coins: c2 } = await board(world({ rpc: "down" }).fetchFn);
+  const g = c2.find((c) => c.symbol === "GOOD");
+  assert.equal(g.checks.find((k) => k.id === "mint").status, "pass");    // Jupiter: no mint authority
+  assert.match(g.checks.find((k) => k.id === "mint").reason, /per Jupiter/);
+  assert.equal(g.checks.find((k) => k.id === "extras").status, "unknown");
+  assert.equal(g.checks.find((k) => k.id === "holders").status, "pass"); // Jupiter's topHoldersPercentage 18%
+  assert.match(g.checks.find((k) => k.id === "holders").reason, /per Jupiter/);
   assert.equal(g.allPassed, false);
-  assert.ok(raw2.notes.length > 0);
-  assert.ok(!JSON.stringify(raw2.notes).includes("SECRET123"));
+  assert.ok(raw.notes.length > 0);
+  assert.ok(!JSON.stringify(raw.notes).includes("SECRET123"));
 });
 
-test("Meteora down: a plain error, no partial nonsense", async () => {
-  const { fetchFn } = world({ meteora: false });
-  await assert.rejects(readRaw({ fetchFn, rpcUrls: [SECRET_RPC] }), /Couldn't read Meteora/);
-});
-
-test("fan-out stays modest with a full page of candidates", async () => {
-  const many = Array.from({ length: 80 }, (_, i) => pool({ coin: tok(key(), `C${i}`), fees: 1000 + i }));
+test("fan-out stays modest with full Jupiter lists", async () => {
+  const coinsJ = Array.from({ length: 100 }, (_, i) => tok(key(), `C${i}`));
+  const lists = { toptrending: coinsJ.map((c) => jt(c)), toptraded: coinsJ.map((c) => jt(c)), toporganicscore: coinsJ.map((c) => jt(c)) };
+  const pools = coinsJ.map((c, i) => pool({ coin: c, fees: 1000 + i }));
   const { fetchFn: base } = world();
-  let rpcPosts = 0, dex = 0;
+  let rpcPosts = 0, dex = 0, met = 0;
   const fetchFn = async (url, init) => {
-    if (url.startsWith(`${METEORA_API}/pools`)) return jsonRes({ data: many });
+    if (url.startsWith(JUP_API)) return jsonRes(lists[url.slice(JUP_API.length + 1).split("/")[0]]);
+    if (url.startsWith(`${METEORA_API}/pools`)) { met++; return jsonRes({ data: pools }); }
     if (url.startsWith(DEX_API)) { dex++; return jsonRes([]); }
     if (url.startsWith("https://rpc.test")) rpcPosts++;
     return base(url, init);
   };
   const raw = await readRaw({ fetchFn, rpcUrls: [SECRET_RPC] });
+  assert.equal(raw.stats.jupiterCoins, 100);
   assert.equal(raw.candidates.length, CANDIDATES);
-  assert.equal(dex, 2);
-  assert.ok(rpcPosts <= 1 + 4 + 5, `rpc posts ${rpcPosts}`);
+  assert.equal(met, 4);                 // 60 coins looked up, 30 a query, both sides
+  await readDex(fetchFn, raw.candidates.map((c) => c.mint));
+  assert.equal(dex, 1);
+  assert.ok(rpcPosts <= 1 + 3 + 3, `rpc posts ${rpcPosts}`);
+  const coins = rank({ ...raw, dex: new Map() }, DEFAULTS, { now: NOW });
+  assert.equal(coins.length, BOARD);
+});
+
+test("v1 Meteora list helpers still work (used for the fallback)", () => {
+  const u = new URL(meteoraUrl());
+  assert.equal(u.searchParams.get("sort_by"), "volume_24h:desc");
+  assert.match(u.searchParams.get("filter_by"), /is_blacklisted=false/);
+  const urls = dexUrls(Array.from({ length: 40 }, key));
+  assert.equal(urls.length, 2);
+  assert.equal(urls[0].split("/").pop().split(",").length, 30);
 });
 
 test("mint reading: authorities and risky Token-2022 settings", () => {
@@ -282,7 +479,9 @@ test("score: a failed check halves it", () => {
   assert.equal(scoreOf(c, pass), 100);
   assert.equal(scoreOf(c, [...pass.slice(1), { status: "fail" }]), Math.round((100 - 30 / 9) * 0.5));
   const t = checksFor({ tvlUsd: 1, fees24hUsd: 0, volume24hUsd: 0, marketCapUsd: null, ageHours: null, priceChange24hPct: null }, DEFAULTS);
-  assert.equal(t.length, 9);
+  assert.equal(t.length, 8);
+  const tj = checksFor({ tvlUsd: 1, marketCapUsd: null, ageHours: null, priceChange24hPct: null, jup: readJupToken(jt(A)) }, DEFAULTS);
+  assert.equal(tj.length, 14);
 });
 
 test("outside text is cleaned; icons only from DexScreener over https; plain money", () => {
@@ -311,6 +510,13 @@ test("makeRpc: errors never quote the URL; falls through to the next URL", async
   assert.ok(seen.some((u) => u.startsWith("https://b.test")));
 });
 
+test("makeRpc: past its deadline, a failed batch isn't retried one at a time or on the next URL", async () => {
+  let posts = 0;
+  const rpc = makeRpc(["https://a.test", "https://b.test"], async () => { posts++; throw new Error("slow"); }, { deadline: Date.now() - 1 });
+  assert.deepEqual(await rpc([{ method: "x", params: [] }, { method: "y", params: [] }]), [null, null]);
+  assert.equal(posts, 1);
+});
+
 // ---- the page ------------------------------------------------------------------------------------------------------
 const html = readFileSync(new URL("../site/discover.html", import.meta.url), "utf8");
 const ts = readFileSync(new URL("../site/discover.ts", import.meta.url), "utf8");
@@ -322,7 +528,12 @@ test("page: registered in the build and routed, has the disclaimer, picks, filte
   assert.match(html, /Best picks today/);
   assert.match(html, /href="\/styles.css"/);
   assert.match(html, /<script src="\/discover.js"><\/script>/);
-  for (const id of ["f-mc", "f-vol", "f-hide", "refresh", "upd", "grid", "picks"]) assert.ok(html.includes(`id="${id}"`), id);
+  for (const id of ["f-mc", "f-hide", "refresh", "upd", "grid", "picks"]) assert.ok(html.includes(`id="${id}"`), id);
+  assert.ok(!html.includes('id="f-vol"'), "volume chips replaced by the trending method");
+  assert.deepEqual([...html.matchAll(/data-mc="(\d+)"/g)].map((m) => Number(m[1])), [20_000, 100_000, 1_000_000]);
+  assert.match(html, /data-mc="20000" aria-pressed="true"/);
+  assert.match(html, /Jupiter/);
+  assert.match(html, /organic score under 40/);
   assert.ok(!/\bsafe\b(?! a coin)/i.test(html.replace("doesn't make a coin safe", "")), "no 'safe' claims");
   assert.ok(!/audited/i.test(html + ts));
 });
@@ -351,8 +562,9 @@ test("page logic: best picks are the top 3 that pass every check, never padded; 
     assert.deepEqual(m.bestPicks(coins).map((c) => c.score), [80, 70, 50]);
     assert.deepEqual(m.bestPicks([coin(90, 8, 1), coin(30, 9)]).map((c) => c.score), [30]); // only one passes: one pick
     assert.deepEqual(m.bestPicks([coin(90, 8, 1)]), []);
-    assert.equal(m.whyPicked({ feeAprPct: 730, trending: true, volume24hUsd: 5e6, total: 9 }), "High fees for its pool size · trading picking up · all 9 checks passed");
-    assert.equal(m.whyPicked({ feeAprPct: 10, trending: false, volume24hUsd: 2e5, total: 9 }), "Steady fees · all 9 checks passed");
+    assert.equal(m.whyPicked({ realBuying1hUsd: 100_000, marketCapUsd: 1_000_000, netBuyers1h: 120, feeAprPct: 730, total: 14 }), "Lots of real buying for its size · 120 net new buyers this hour · all 14 checks passed");
+    assert.equal(m.whyPicked({ realBuying1hUsd: 2_000, marketCapUsd: 1_000_000, netBuyers1h: 3, feeAprPct: 730, total: 14 }), "Real buyers stepping in · high fees for its pool size · all 14 checks passed");
+    assert.equal(m.whyPicked({ feeAprPct: 10, trending: false, volume24hUsd: 2e5, total: 8 }), "Steady fees · all 8 checks passed");
     assert.equal(m.sol(0.000000123), "0.000000123");
     assert.equal(m.sol(0.01234), "0.0123");
     assert.equal(m.usd(2_500_000), "$2.50M");
