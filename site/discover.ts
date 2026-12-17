@@ -1,6 +1,7 @@
 // Discover (/discover): trending coins (Jupiter's 1h lists, quality-filtered) with a coin/SOL Meteora pool, their checks, a 1 SOL fee estimate, and a one-tap
 // "Add liquidity" into /app. Reads /api/discover (netlify/functions/discover.mjs). Everything from the API is data:
 // it is escaped before it touches the page, and links are built here from addresses that are checked first.
+import { riskChip } from "./arena-view.mjs";
 const $ = (id: string) => document.getElementById(id)!;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -108,7 +109,7 @@ function card(c: any, i: number) {
     <button class="ckbtn ${tone}" type="button" aria-expanded="false" aria-controls="ck-${i}">${esc(pillText)}<span class="more">Details ${CHEV}</span></button>
     <div class="ckbox" id="ck-${i}" hidden>
       <ul class="checks">${checks}</ul>
-      <div class="radar"><button class="linkbtn" type="button" data-radar="${pool}">Who holds this pool's liquidity? (Rug Radar)</button></div>
+      <div class="radar"><button class="linkbtn" type="button" data-radar="${pool}" data-mint="${mint}">Who holds this pool's liquidity? (Rug Radar)</button></div>
     </div>
     <dl class="stats">
       <div><dt>Market cap</dt><dd>${esc(usd(c.marketCapUsd))}</dd></div>
@@ -229,6 +230,26 @@ async function onGridClick(e: Event) {
       <ul class="checks" style="margin-top:8px">${flags.map((f) => `<li class="fail"><span class="m">✕</span><div><span>${esc(f)}</span></div></li>`).join("")}${notes.map((f) => `<li class="unknown"><span class="m">i</span><div><span>${esc(f)}</span></div></li>`).join("")}</ul>${top}`;
   } catch (err: any) {
     box.innerHTML = `<span class="mute">Rug Radar couldn't read this pool just now (${esc(err?.message ?? err)}). It also runs when you open the coin in the app.</span>`;
+  }
+  riskInto(box, pool, addr(rb.dataset.mint));
+}
+
+// the Pool Risk Score under Rug Radar (/api/risk; it reads Rug Radar's cached answer, so it comes after it)
+const RISK_PILL: Record<string, string> = { fewer: "pill-info", some: "pill-warn", high: "pill-bad", veryhigh: "pill-bad" };
+async function riskInto(box: HTMLElement, pool: string, mint: string) {
+  const el = document.createElement("div");
+  el.className = "risk"; el.style.marginTop = "10px";
+  el.innerHTML = `<span class="mute">Working out the risk score…</span>`;
+  box.append(el);
+  try {
+    const r = await fetch(`/api/risk?pool=${pool}${mint ? `&mint=${mint}` : ""}`); const d = await r.json();
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    const c = riskChip(d), parts: any[] = Array.isArray(d.parts) ? d.parts : [];
+    el.innerHTML = `<b>Risk score</b> <span class="pill ${RISK_PILL[c.cls] || ""}" title="${esc(c.title || "")}">${esc(c.text)}</span> <span class="mute">${esc(d.band?.label || "")} · higher means riskier</span>
+      <ul class="checks" style="margin-top:8px">${parts.map((p) => `<li class="unknown"><span class="m">${esc(Math.round(Number(p.points) || 0))}</span><div><b>${esc(p.label)} (up to ${esc(p.max)})</b><span>${esc(p.detail)}</span></div></li>`).join("")}</ul>
+      <p class="mute" style="margin:6px 0 0">${esc(d.disclaimer || "")} <a href="/arena#risk">How the score works</a></p>`;
+  } catch (err: any) {
+    el.innerHTML = `<span class="mute">Couldn't work out the risk score just now (${esc(err?.message ?? err)}).</span>`;
   }
 }
 

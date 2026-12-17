@@ -1,4 +1,5 @@
 // Copy-Swarm board (/genomes): every live Swarm's Shape Genome, ranked, with download / use / run / copy-id actions.
+import { genomeRef, GENOME_REF } from "../netlify/lib/genomeref.mjs";
 const $ = (id: string) => document.getElementById(id)!;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 // plain decimals, never scientific notation
@@ -9,6 +10,7 @@ const NAMES: Record<string, string> = { scalper: "Scalper", flank: "Flank", back
 const slug = (s: string) => (s || "genome").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "genome";
 let board: any[] = [];
 let lastOk = 0;
+let followed = false; // scroll to a ?g= card once, not on every refresh
 
 function shape(g: any) {
   return `<div class="shape">${["scalper", "flank", "backstop"].map((id) => {
@@ -53,6 +55,11 @@ async function load() {
       : `<div class="empty"><b>No genomes on the board yet.</b><p class="mute">A genome shows up here once a keeper running the Swarm publishes its signed report with a Shape Genome. Swarms that haven't reported for 3 days drop off.</p><a href="/keeper">Set up a keeper →</a></div>`;
     lastOk = Date.now();
     if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
+    // /genomes?g=<ref> (the Arena's "Follow this genome"): the card whose id has that short reference, no address in the URL
+    const want = new URLSearchParams(location.search).get("g");
+    const hit = want && GENOME_REF.test(want) ? board.find((e) => genomeRef(e.id) === want) : null;
+    const el = hit ? document.getElementById(`g-${hit.id}`) : null;
+    if (el) { el.classList.add("hl"); if (!followed) { followed = true; el.scrollIntoView({ block: "center" }); } }
   } catch (e: any) {
     if (!lastOk) $("grid").innerHTML = `<p class="mute">Couldn't load the board just now (${esc(e?.message ?? e)}). Retrying…</p>`;
   }

@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arena · Truth Card Leaderboard · Morph liquidity</title>
+<meta name="description" content="Every verified Morph keeper, ranked by what it really made against simply holding. 4-week seasons with badges. Skill only: no entry fee, nothing to buy.">
+<link rel="icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+/* Arena: uses the shared design system (styles.css); only page layout and the board live here */
+.ahead{margin:28px 0 4px}
+.ahead h1{margin:0 0 8px}
+.ahead .lead{font-size:clamp(17px,2.2vw,20px);max-width:720px;margin:0}
+.sech{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px;margin:0 0 14px}
+.sech h2{font-size:clamp(24px,3vw,32px)}
+.sech p{margin:0}
+section{margin:0 0 34px}
+/* season */
+.season{background:var(--card);border:1px solid color-mix(in srgb,var(--acc) 28%,var(--line));border-radius:var(--radius);box-shadow:var(--shadow-lift);padding:18px;margin:22px 0 14px}
+.season .st{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:0 0 6px}
+.season .st h2{font-size:clamp(22px,2.8vw,30px)}
+.season .when{color:var(--mute);font-size:15px;margin:0 0 14px}
+.badges{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}
+.badge{border-radius:var(--radius-s);background:var(--card-2);border:1px solid var(--line);padding:14px;display:flex;flex-direction:column;gap:4px}
+.badge .bt{display:flex;align-items:center;gap:8px;font:600 15px var(--font)}
+.badge .bi{display:inline-grid;place-items:center;flex:none;width:30px;height:30px;border-radius:50%;background:var(--acc-soft);color:var(--acc-deep)}
+.badge .bd{color:var(--mute);font-size:13.5px;line-height:1.4}
+.badge .bw{font:600 18px/1.3 var(--font);margin-top:4px;overflow-wrap:anywhere}
+.badge .bv{font-size:14.5px;font-variant-numeric:tabular-nums}
+#fair{margin:0 0 30px}
+.last{margin-top:14px;border-top:1px solid var(--line);padding-top:12px;font-size:14.5px}
+.last h3{font-size:16px;margin:0 0 6px}
+.last ul{margin:0;padding-left:18px}
+/* board rows */
+.board{display:grid;gap:10px}
+.row{background:var(--card);border:1px solid var(--line);border-radius:var(--radius-s);padding:14px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px 12px;align-items:center}
+.row .rk{font:600 15px var(--font);color:var(--acc-deep);background:var(--acc-soft);border-radius:999px;min-width:36px;height:30px;padding:0 8px;display:inline-grid;place-items:center;font-variant-numeric:tabular-nums}
+.who{min-width:0}
+.who .nm{font:600 17.5px/1.25 var(--font);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.who .sub{color:var(--mute);font-size:13.5px;display:flex;flex-wrap:wrap;gap:2px 10px}
+.tag{font:600 12px/1 var(--font);padding:4px 8px;border-radius:999px;background:var(--card-2);border:1px solid var(--line);color:var(--mute);white-space:nowrap}
+.tag.team{background:var(--acc-soft);border-color:transparent;color:var(--acc-deep)}
+.tag.warn{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+.nums{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 10px;margin:0}
+.nums>div{display:flex;flex-direction:column}
+.nums dt{color:var(--mute);font-size:12.5px;line-height:1.3}
+.nums dd{margin:0;font:600 16px var(--font);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.nums dd small{display:block;font:500 12.5px var(--font);color:var(--mute)}
+.up{color:var(--good)}.dn{color:var(--bad)}
+.gen{grid-column:1/-1;font-size:13.5px;color:var(--mute);display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center}
+.gen a{color:var(--acc-deep);font-weight:500;min-height:32px;display:inline-flex;align-items:center}
+.rchip{min-width:96px;font:600 13px/1 var(--font);padding:7px 11px;border-radius:999px;border:1px solid var(--line);background:var(--card-2);color:var(--ink);cursor:pointer;white-space:nowrap;min-height:32px}
+.rchip.fewer{background:var(--acc-soft);color:var(--acc-deep);border-color:transparent}
+.rchip.some{background:var(--warn-soft);color:var(--warn);border-color:transparent}
+.rchip.high,.rchip.veryhigh{background:var(--bad-soft);color:var(--bad);border-color:transparent}
+.rchip[disabled]{cursor:default;opacity:.7}
+.rbox{grid-column:1/-1;border-top:1px solid var(--line);padding-top:10px;font-size:14px}
+.parts{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.parts li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px}
+.parts b{font-weight:600}.parts span{color:var(--mute);grid-column:1/-1;line-height:1.4}
+.parts i{font-style:normal;font-variant-numeric:tabular-nums;color:var(--mute)}
+.bar{height:6px;border-radius:999px;background:var(--card-2);border:1px solid var(--line);overflow:hidden;grid-column:1/-1}
+.bar em{display:block;height:100%;background:var(--acc)}
+@media(min-width:900px){
+  .row{grid-template-columns:48px minmax(0,1.5fr) auto minmax(0,2.2fr);padding:14px 18px}
+  .rchip{justify-self:start}
+  .nums{grid-column:auto}
+  .gen{grid-column:2/-1;margin-top:-4px}
+}
+.rookies .row{padding:12px 14px}
+.empty{background:var(--card);border:1px dashed var(--line);border-radius:var(--radius);padding:24px 20px;text-align:center}
+.empty p{margin:4px 0}
+.notes{font-size:14px;color:var(--mute);margin:0 0 12px}
+.how{font-size:15px}
+.how li{margin:4px 0}
+.skel{height:96px;border-radius:var(--radius-s);background:linear-gradient(90deg,var(--card) 30%,var(--card-2) 50%,var(--card) 70%);background-size:200% 100%;border:1px solid var(--line);animation:sh 1.4s linear infinite}
+@keyframes sh{to{background-position:-200% 0}}
+details.fx summary{cursor:pointer;color:var(--acc-deep);font-weight:500;min-height:40px;display:inline-flex;align-items:center}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <div><a class="btn primary" href="/app">Start</a><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
+</nav></header>
+<main class="wrap">
+  <div class="ahead">
+    <h1>Arena</h1>
+    <p class="lead mute">Every verified Morph keeper, ranked by what it really made against simply holding the coin. Fees, price moves and network costs are all in the number.</p>
+  </div>
+
+  <div class="season" id="season" aria-live="polite"><div class="skel"></div></div>
+  <p class="notice notice-info" id="fair"><b>Skill only.</b> There's no entry fee, nothing to buy, and no prize tied to buying any coin. Badges are just badges. LP positions can lose money, and past results on one coin say little about the next.</p>
+
+  <section id="standings-sec" hidden aria-labelledby="standings-h">
+    <div class="sech"><h2 id="standings-h">This season</h2><p class="mute small">What each keeper added vs holding during the season only.</p></div>
+    <div class="board" id="standings"></div>
+  </section>
+
+  <section aria-labelledby="board-h">
+    <div class="sech"><h2 id="board-h">All-time board</h2><p class="mute small" id="board-sub">Keepers with 7+ days on their Truth Card and at least 0.1 SOL in their positions, checked on-chain.</p></div>
+    <div class="notes" id="notes" hidden></div>
+    <div class="board" id="board" aria-live="polite"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
+  </section>
+
+  <section class="rookies" aria-labelledby="rookies-h">
+    <div class="sech"><h2 id="rookies-h">Rookies</h2><p class="mute small">Under 7 days on their Truth Card. Early numbers swing a lot.</p></div>
+    <div class="board" id="rookies"></div>
+  </section>
+
+  <section aria-labelledby="how-h">
+    <div class="sech"><h2 id="how-h">How it works</h2></div>
+    <ul class="how mute" id="rules">
+      <li>Only keepers Morph can vouch for: a Morph coin or a hosted keeper whose wallet really holds the positions it reports, checked on Solana.</li>
+      <li><b>Vs holding</b> is the keeper's signed Truth Card: value now plus what it sent out, minus network fees, against holding everything that went in.</li>
+      <li><b>Fees per SOL</b> is the LP fees earned for each 1 SOL held, over the whole Truth Card.</li>
+      <li><b>Reported by the keeper</b> (signed, so we know who sent it, but not proof on its own): value now, everything put in, LP fees, what was sent out, network fees, days on the Truth Card, time in range, and the in-range reports behind the streak.</li>
+      <li><b>Checked on Solana by Morph:</b> that the wallet holds the positions; what they're worth (the 0.1 SOL minimum uses this, and the reported value can't be far above it); what a self-run keeper deposited, claimed in LP fees and took out, read from the wallet's transaction history (the "put in" used here is never lower than what went in, valued at today's price; its LP fees count only as far as the fees it claimed since its Truth Card started plus the fees still waiting in its positions; a hosted keeper is run by Morph Guardian, which signs its reports, so its own numbers are used); and whether the price is inside the positions, about once an hour per keeper. The streak breaks if any of those hourly looks finds the price outside. A trip outside shorter than the gap between two looks can be missed on-chain, but the keeper's own signed report still breaks the streak. Morph team keepers are trusted and use their own reported numbers (they can't win a badge).</li>
+      <li><b>Seen by Morph itself:</b> when each report arrived and the day Morph first saw the keeper. Badge age rules use these, not the card's own dates.</li>
+      <li><b>Checking history</b> means the wallet's history is still being read from the chain: the row is shown with its own "put in" for now, is ranked below every fully checked keeper, and can't win a badge yet. <b>Under review</b> means a number the checks can't back: a result far above what its LP fees explain; a value well above what its positions are worth on-chain (for a keeper that stopped reporting, compared with Morph's first look after its last report); a "put in" well under its deposits; or, for a self-run keeper, LP fees or money sent out more than 25% above what its wallet's transactions show. It is shown after the ranked rows, without a rank, and can't win a badge.</li>
+      <li>Seasons last 4 weeks. Season 1 starts Monday Dec 21 at 00:00 UTC. Three badges: best vs holding this season, longest in-range streak, and best newcomer. A badge needs a report in the season's last 24 hours (a keeper that stops at its peak doesn't keep it), the on-chain checks above, and no review flag. Morph team keepers are on the board but can't win a badge.</li>
+      <li>No wallet addresses are shown here: coin, pool, hosted or self-run, and the genome's name. A keeper that shares its genome on the <a href="/genomes">Copy-Swarm board</a> is listed there with its wallet, and "Follow this genome" goes to that card.</li>
+    </ul>
+    <details class="fx" id="risk"><summary>How the risk score works</summary>
+      <p class="small mute">One number from 0 to 100 per pool. <b>Higher means riskier.</b> A low number only means fewer warning signs were found; it never means a pool is safe.</p>
+      <ul class="small mute" id="formula"><li>Coin checks, up to 40 points.</li><li>Who holds the liquidity (Rug Radar), up to 25.</li><li>Real trading (Jupiter's organic score), up to 15.</li><li>Toxic flow (Instinct), up to 20.</li><li>A part that can't be read counts half.</li></ul>
+    </details>
+  </section>
+</main>
+<footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/genomes">Genomes</a> · <a href="/stats">Stats</a> · <a href="/docs">Docs</a></span></div></footer>
+<script src="/arena.js"></script>
+<script src="/menu.js" defer></script>
+</body>
+</html>
