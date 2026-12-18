@@ -6,6 +6,9 @@
 <title>My positions · Morph liquidity</title>
 <meta name="description" content="See every Morph and Meteora DLMM position your wallet holds, claim fees, rebalance or close them.">
 <link rel="icon" href="/logo.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0b0a0f">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
@@ -60,6 +63,25 @@ table.proof{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0 18p
 .gev{margin:10px 0 0;padding-left:18px}.gev li{margin:4px 0}
 .guard .warn{color:#ff8a80}
 dialog select,.guard select{font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.alerts{background:var(--card);border:1px solid var(--line);border-radius:14px;margin:0 0 18px}
+.alerts>summary{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:12px 16px;cursor:pointer;min-height:48px;list-style:none}
+.alerts>summary::-webkit-details-marker{display:none}
+.alerts>summary::after{content:"";margin-left:auto;width:8px;height:8px;border-right:2px solid var(--mute);border-bottom:2px solid var(--mute);transform:rotate(45deg);transition:transform .15s}
+.alerts[open]>summary::after{transform:rotate(-135deg)}
+.al-pill{font-size:13px;font-weight:600;padding:2px 10px;border-radius:999px;background:var(--card-2);color:var(--mute)}
+.al-pill.on{background:var(--acc-soft);color:var(--acc-deep)}
+.al-body{padding:0 16px 16px}
+.al-lbl{display:block;font-weight:500;margin:14px 0 6px}
+.al-set{border:0;padding:0;margin:4px 0 14px;display:grid;gap:10px}
+.al-set legend{font-weight:500;margin-bottom:8px;padding:0}
+.al-set>label{display:grid;grid-template-columns:auto 1fr;align-items:start;gap:10px;font-size:16px;line-height:1.4;color:var(--ink);cursor:pointer}
+.al-set>label input{margin-top:1px}
+.al-pts{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding-left:28px}
+.al-pts label{display:inline}
+.al-pts select{width:auto;min-height:40px;font-size:15px}
+.al-act{display:flex;flex-wrap:wrap;gap:8px}
+.al-status{margin:12px 0 0;min-height:1.6em;font-size:15.5px}
+@media(max-width:600px){.al-sum{flex-basis:100%;order:3}.al-act .btn{flex:1 1 100%}}
 .empty{background:var(--card);border:1px dashed var(--line);border-radius:14px;padding:22px;margin:16px 0 40px}
 </style>
 </head>
@@ -72,6 +94,7 @@ dialog select,.guard select{font:inherit;padding:6px 8px;border-radius:8px;borde
   <div class="livehead"><h1>My positions</h1></div>
   <p class="mute">Everything your wallet has in Meteora DLMM pools, Morph or not. Claim fees, put a shape back in range, close it, or keep it running 24/7. Nothing moves until you approve it in your wallet.</p>
   <div class="linkrow"><input id="w" placeholder="Your Solana wallet address (or connect)" aria-label="Wallet address"><button class="btn" id="go">Show</button><button class="btn primary" id="conn">Connect wallet</button></div>
+  <details class="alerts" id="alerts"></details>
   <div id="out"></div>
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs#positions">Docs</a></span></div></footer>

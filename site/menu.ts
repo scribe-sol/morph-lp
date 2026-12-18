@@ -3,6 +3,12 @@
 //  - on wide screens adds the main links to the header and turns .menu-btn into a "More" dropdown;
 //  - on phones turns .menu-btn into a hamburger that opens a sheet with the main links, then "More pages".
 // Styles live in styles.css (.mnav, #morph-drawer).
+// It also registers the service worker, adds "Install app" when the browser offers an install (Phase 9), and runs the
+// app alerts poller (site/alerts.ts) on every page, which does nothing unless alerts were turned on at /me#alerts.
+import { setupPwa, installMode, promptInstall, INSTALL_EVENT } from "./pwa";
+import { startAlerts } from "./alerts";
+setupPwa();
+startAlerts();
 
 type Item = [href: string, name: string, sub: string];
 const ICONS: Record<string, string> = {
@@ -21,6 +27,7 @@ const MORE: [string, Item[]][] = [
   ["Your coin", [
     ["/launch", "Launch a coin", "pump.fun, Raydium LaunchLab and more"],
     ["/me", "My positions", "Claim, rebalance, close, PNL card"],
+    ["/me#alerts", "App alerts", "Out of range, Guardian pulls, Truth Card"],
     ["/run", "Run it here", "The keeper on our server, no download"],
     ["/keeper", "Download the keeper", "Run Morph on your own computer"],
     ["/bond", "Liquidity Bond", "Lock liquidity until a date you choose"],
@@ -87,8 +94,20 @@ function build() {
     + `<ul class="dmain">` + MAIN.map(([h, n, s]) => `<li><a class="it big" href="${h}"${cur(h)}><span class="ic">${svg(ICONS[h])}</span><span><b>${esc(n)}</b><small>${esc(s)}</small></span></a></li>`).join("") + `</ul>`
     + `<button class="dmore-t" type="button" aria-expanded="${moreHasCurrent}" aria-controls="morph-more">More pages${svg(`<path d="M6 9l6 6 6-6"/>`)}</button>`
     + `<div class="dmore${moreHasCurrent ? " open" : ""}" id="morph-more">` + MORE.map(([g, items]) => `<p class="dg">${esc(g)}</p><ul>` + items.map(([h, n, s]) => `<li><a class="it" href="${h}"${cur(h)}><b>${esc(n)}</b><small>${esc(s)}</small></a></li>`).join("") + `</ul>`).join("") + `</div>`
+    + `<div class="dapp" hidden><button class="it" type="button" id="morph-install"><b>Install app</b><small>Morph on your home screen or dock</small></button>`
+    + `<p class="dios" id="morph-ios" hidden>On iPhone or iPad: tap Share, then <b>Add to Home Screen</b>.</p></div>`
     + `<div class="df"><a href="https://x.com/morphliquidity" target="_blank" rel="noopener">Morph on X</a><a href="https://github.com/scribe-sol/morph-lp" target="_blank" rel="noopener">Code on GitHub</a></div>`;
   document.body.append(scrim, d);
+
+  // "Install app": shown only when the browser offers an install, or as a Share hint on iPhone and iPad
+  const app = d.querySelector(".dapp") as HTMLElement, inst = d.querySelector("#morph-install") as HTMLButtonElement, ios = d.querySelector("#morph-ios") as HTMLElement;
+  const showInstall = () => { const m = installMode(); app.hidden = !m; inst.querySelector("small")!.textContent = m === "ios" ? "Add Morph to your Home Screen" : "Morph on your home screen or dock"; if (!m) ios.hidden = true; };
+  showInstall();
+  window.addEventListener(INSTALL_EVENT, showInstall);
+  inst.addEventListener("click", async () => {
+    if (installMode() === "ios") { ios.hidden = !ios.hidden; return; }
+    await promptInstall(); showInstall();
+  });
 
   const isOpen = () => document.body.classList.contains("menu-open");
   let last: HTMLElement | null = null;

@@ -3,6 +3,7 @@ import { connectWallet, findProvider, toast, canWalletSend, walletSendOne, b64To
 import { openPnl, pnlCss } from "./pnl-card";
 import bs58 from "bs58";
 import { settingsMessage, DROPS, WINDOWS } from "../netlify/lib/guardian.mjs";
+import { mountAlertsPanel } from "./alerts-panel";
 document.head.insertAdjacentHTML("beforeend", `<style>${pnlCss}</style>`);
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id) as any;
@@ -392,6 +393,7 @@ async function connect() {
 }
 
 $("go").addEventListener("click", () => show($("w").value));
+mountAlertsPanel($("alerts"), () => wallet?.address || shown || "");
 $("w").addEventListener("keydown", (e: KeyboardEvent) => { if (e.key === "Enter") show($("w").value); });
 $("conn").addEventListener("click", connect);
 $("out").addEventListener("click", (e: Event) => {

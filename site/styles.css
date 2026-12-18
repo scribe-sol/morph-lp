@@ -182,6 +182,13 @@ body.menu-open #morph-drawer{transform:none;visibility:visible;transition:transf
 #morph-drawer .dmore{display:none;padding:0 12px 8px}
 #morph-drawer .dmore.open{display:block}
 #morph-drawer .dg{margin:12px 14px 2px;font-size:13.5px;font-weight:600;color:var(--mute)}
+#morph-drawer .dapp{padding:0 12px 6px}
+#morph-drawer .dapp[hidden]{display:none}
+#morph-drawer button.it{display:block;width:100%;text-align:left;padding:10px 14px;border:1px dashed var(--line);border-radius:14px;min-height:44px;background:none;color:var(--ink);font:inherit;cursor:pointer}
+#morph-drawer button.it b{display:block;font:500 16px/1.3 var(--font)}
+#morph-drawer button.it small{display:block;color:var(--mute);font-size:13.5px;line-height:1.35;margin-top:2px}
+#morph-drawer button.it:hover{background:var(--card)}
+#morph-drawer .dios{margin:8px 14px 4px;font-size:14px;color:var(--mute)}
 #morph-drawer .df{margin-top:auto;padding:16px 26px 22px;display:flex;flex-wrap:wrap;gap:6px 20px;font-size:14.5px;color:var(--mute)}
 #morph-drawer .df a{display:inline-flex;align-items:center;min-height:44px}
 @media(max-width:999px){body.menu-open{overflow:hidden}}
@@ -195,6 +202,8 @@ body.menu-open #morph-drawer{transform:none;visibility:visible;transition:transf
   #morph-drawer .dmore ul{display:contents}
   #morph-drawer .dg{grid-column:1/-1;margin:10px 14px 2px}
   #morph-drawer a.it:hover{background:var(--card-2)}
+  #morph-drawer .dapp{padding:8px 0 0}
+  #morph-drawer button.it:hover{background:var(--card-2)}
   #morph-drawer .df{padding:12px 14px 4px;margin-top:6px;border-top:1px solid var(--line)}
 }
 @media (prefers-reduced-motion:reduce){#morph-drawer,#morph-scrim{transition:none}}
