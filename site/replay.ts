@@ -1,6 +1,6 @@
 // Re-morph replay: pick any recent re-morph and watch the liquidity move from the old shape to the new one.
 // Every shape is rebuilt from the Solana transactions that opened it (/api/replay).
-// /replay            → $MORPH
+// /replay            → Morph
 // /replay?coin=MINT  → any coin deployed with Morph
 const $ = (id: string) => document.getElementById(id)!;
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -25,8 +25,8 @@ async function setup() {
   dev = coin.creator;
   const meta = await fetch(`/api/meta/${COIN}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   sym = meta?.symbol || "coin";
-  $("title").textContent = `$${sym} · Re-morph replay`;
-  document.title = `$${sym} re-morph replay · Morph liquidity`;
+  $("title").textContent = `${sym} · Re-morph replay`;
+  document.title = `${sym} re-morph replay · Morph`;
   if (!mainPool) {
     const cp = await j("/api/create-pool", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: dev, mintX: COIN, mintY: SOL, binStep: 100, feeBps: 100, price: coin.priceSol || 1e-9 }) });
     if (!cp.exists) throw new Error("This coin has no Morph pool yet.");

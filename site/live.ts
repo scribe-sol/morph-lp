@@ -1,7 +1,8 @@
 // Public live view of a coin's Morph liquidity, read from Solana.
 import { normalizeGenome } from "../netlify/lib/genome.mjs";
 import { shapeHtml, downloadGenome, ensureGenomeCss } from "./genome-ui";
-import { normalizeHookState, truthCard, rangeBars, coinPriceAtTick, feeLabel, lockStatus, tapeLabel, txLink, addrLink, isAddr, shortAddr, mergeChains, fmtNum, referenceGap, betaLabel, ticksToPct } from "./evm-hook-lib.mjs";
+import { normalizeHookState, truthCard, rangeBars, coinPriceAtTick, feeLabel, lockStatus, tapeLabel, txLink, addrLink, isAddr, shortAddr, mergeChains, fmtNum, referenceGap, betaLabel, ticksToPct, liveUrl } from "./evm-hook-lib.mjs";
+import { liveShareUrl } from "../netlify/lib/share.mjs";
 // /live            → MORPH
 // /live?coin=MINT  → any coin deployed with Morph (its dev wallet's positions in its coin/SOL pool)
 const $ = (id: string) => document.getElementById(id)!;
@@ -362,8 +363,9 @@ function armor(a: any) {
       ${it("Value now", `${fmt(t.valueSol)} SOL`)}${it("Holding instead", `${fmt(H.hold)} SOL`)}${it("LP fees earned", `${fmt(t.feesSol)} SOL`)}
       ${it("Taken out", `${fmt(t.outSol)} SOL`)}${it("Put in since", `${fmt(t.putInSol)} SOL${t.putInCoin ? ` + ${fmt(t.putInCoin)} ${esc(sym)}` : ""}`)}${it("Creator fees added", `${fmt(t.creatorFeesSol)} SOL`)}
       ${it("Fees compounded", `${fmt(t.compoundedSol)} SOL in ${t.compounds}`)}${t.networkFeesSol != null ? it("Network fees paid", `${fmt(t.networkFeesSol)} SOL (already taken off)`) : ""}${t.dustSol || t.dustCoin ? it("Waiting in wallet", `${fmt(t.dustSol)} SOL${t.dustCoin ? ` + ${fmt(t.dustCoin)} ${esc(sym)}` : ""} (re-morph leftovers, counted in value)`) : ""}${t.burnedFromWallet?.coin ? it("Burned from wallet", `${fmt(t.burnedFromWallet.coin)} ${esc(sym)} by Last Stand (not part of the result)`) : ""}${it("Price since start", t.priceChangePct == null ? "—" : `${sgn(t.priceChangePct, 2)}%`)}${it("Time in range (24h)", pc(rg.pct24h))}</div>
-      <div class="tact"><button class="btn" id="tdl">Download card</button></div>`;
+      <div class="tact"><button class="btn" id="tdl">Download card</button><button class="btn" id="tshare" type="button">Copy share link</button></div>`;
     $("tdl").addEventListener("click", () => cardImage(t, rg));
+    $("tshare").addEventListener("click", () => copyShare("armor"));
   }
   const ev = (a.events || []).slice().reverse();
   $("alerts").innerHTML = ev.length ? ev.map((e: any) => `<tr><td style="white-space:nowrap" class="mute">${since(e.at)}</td><td>${esc(e.text)}</td></tr>`).join("") : `<tr><td class="mute">Nothing yet.</td></tr>`;
@@ -421,6 +423,31 @@ if (HOOK) hookLive();
 else setInterval(() => { $("s-upd").textContent = lastOk ? `${Math.round((Date.now() - lastOk) / 1000)}s ago` : "—"; }, 1000);
 if (!HOOK) setup().then(() => { tick(); swarm().then(history); radar(); setInterval(tick, 15000); setInterval(history, 60000); setInterval(swarm, 30000); setInterval(radar, 300000); addEventListener("resize", () => tick()); })
   .catch((e) => { $("sub").textContent = String(e?.message ?? e); $("live").className = "dot off"; });
+
+// ---- share link: a clean URL whose preview card shows this pool's numbers (netlify/lib/share.mjs, /api/og) ----
+function shareUrl(hash = "") {
+  if (HOOK) {
+    const ts = Number(q.get("ts") || 0);
+    return `${location.origin}${liveUrl({ chain: q.get("chain")!.replace(/[^\w-]/g, ""), hook: q.get("hook")!, coin: q.get("coin")!, tickSpacing: Number.isInteger(ts) && ts > 0 ? ts : undefined })}${hash ? `#${hash}` : ""}`;
+  }
+  // the wallet the page shows (the dev's, a Guardian-hosted keeper's or the link's owner), so the card shows its report
+  const ownerQ = q.get("owner") || "";
+  const owner = isB58(dev) ? dev : isB58(ownerQ) ? ownerQ : "";
+  return liveShareUrl({ coin: COIN, pool: isB58(poolAddr) ? poolAddr : "", owner }, location.origin, hash);
+}
+function shareToast(text: string) {
+  document.getElementById("sharetoast")?.remove();
+  const t = document.createElement("div");
+  t.id = "sharetoast"; t.className = "toast"; t.setAttribute("role", "status"); t.textContent = text;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 2400);
+}
+async function copyShare(hash = "") {
+  const url = shareUrl(hash);
+  try { await navigator.clipboard.writeText(url); shareToast("Share link copied."); }
+  catch { window.prompt("Copy this link", url); }
+}
+document.getElementById("sharelink")?.addEventListener("click", () => copyShare());
 
 // ---- badge for the coin's community ----
 {

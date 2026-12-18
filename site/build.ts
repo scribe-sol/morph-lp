@@ -38,6 +38,9 @@ if (SW_OFF) console.log("service worker: OFF (MORPH_SW_OFF=1), /sw.js unregister
 // the public JS client (site/sdk/morph.mjs), served as-is at /sdk/morph.mjs
 mkdirSync(`${out}/sdk`, { recursive: true });
 for (const f of readdirSync("site/sdk")) if (f.endsWith(".mjs")) copyFileSync(`site/sdk/${f}`, `${out}/sdk/${f}`);
+// link-preview cards (og:image on every page; made by scripts/og-images.py), served as-is at /og/<page>.png
+mkdirSync(`${out}/og`, { recursive: true });
+for (const f of readdirSync("site/og")) if (f.endsWith(".png")) copyFileSync(`site/og/${f}`, `${out}/og/${f}`);
 // the published backtest results, served as-is for /metrics
 mkdirSync(`${out}/metrics`, { recursive: true });
 for (const f of readdirSync("results/evolution2")) if (f.endsWith(".json")) copyFileSync(`results/evolution2/${f}`, `${out}/metrics/${f}`);

@@ -5,6 +5,16 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Live · Morph liquidity</title>
 <meta name="description" content="Watch a coin's Morph liquidity live on-chain: its shape around the price, positions, holdings and fees.">
+<meta property="og:site_name" content="Morph">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Live · Morph liquidity">
+<meta property="og:description" content="A coin's Morph liquidity, read straight from Solana: its shape, positions and fees.">
+<meta property="og:url" content="https://morphliquidity.fun/live">
+<meta property="og:image" content="https://morphliquidity.fun/og/live.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Live · Morph liquidity">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/logo.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -62,7 +72,9 @@ table.pos th{color:var(--mute);font-weight:500}
 .tcard small{display:block;color:var(--mute);font-size:13px}.tcard span.v{font:500 18px Geist,sans-serif;font-variant-numeric:tabular-nums}
 .tcard .pos{color:var(--acc)}.tcard .neg{color:var(--bad)}
 .tcard .h50{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:10px 0}.tcard .h50 b{font:500 24px Geist,sans-serif;font-variant-numeric:tabular-nums}.tcard .h50 span{font-size:14px}
-.tact{display:flex;gap:10px;margin-top:12px}
+.tact{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.sharebtn{min-height:38px;padding:0 16px;font-size:14px;margin-left:auto}
+@media(max-width:560px){.sharebtn{margin-left:0}}
 .hnote{border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:10px;padding:12px 14px;margin:14px 0;font-size:14px;background:var(--card)}
 #hchart{width:100%;height:260px;display:block}
 .hnote.warn{border-left-color:var(--bad);color:var(--bad)}
@@ -77,6 +89,7 @@ table.pos th{color:var(--mute);font-weight:500}
   <div class="livehead">
     <h1 id="title">Morph liquidity</h1>
     <span class="dot" id="live"><i></i>LIVE</span>
+    <button class="btn sharebtn" id="sharelink" type="button">Copy share link</button>
   </div>
   <p class="mute" id="sub">Read straight from Solana every 15 seconds. This is the coin's real Meteora liquidity, deployed and kept in shape by Morph.</p>
   <section id="hookview" hidden>
