@@ -177,13 +177,13 @@ test("no signAllTransactions: a versioned launch batch (/launch) is signed in fu
   }
 });
 
-test("the pages sign batches through signAll (no first-only or parallel-prompt fallback left)", async () => {
+test("the pages sign batches through signAll or signEachInOrder (no first-only or parallel-prompt fallback left)", async () => {
   const { readFileSync } = await import("node:fs");
   for (const page of ["app", "bond", "launch", "me"]) {
     const src = readFileSync(new URL(`../site/${page}.ts`, import.meta.url), "utf8");
     assert.doesNotMatch(src, /signTransaction\(txs\[0\]\)/, `${page}.ts signs only the first transaction somewhere`);
     assert.doesNotMatch(src, /Promise\.all\([^)]*signTransaction/, `${page}.ts opens several wallet prompts at once`);
     assert.doesNotMatch(src, /\.signAllTransactions\(/, `${page}.ts calls signAllTransactions directly instead of signAll`);
-    assert.match(src, /await signAll\(/, `${page}.ts doesn't use signAll`);
+    assert.match(src, /await signAll\(|signEachInOrder\(/, `${page}.ts doesn't use signAll or signEachInOrder`);
   }
 });
