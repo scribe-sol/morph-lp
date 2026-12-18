@@ -8,10 +8,11 @@ import bs58 from "bs58";
 import { createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction, createApproveInstruction, createSetAuthorityInstruction, createCloseAccountInstruction, createSyncNativeInstruction, getAssociatedTokenAddressSync, AuthorityType, NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import {
   TOOLS, toolList, callTool, handleMessage, handleHttp, makeLimiter, validateArgs, scrub, looksSecret, inspectTx, checkUnsignedTx,
-  isAddress, b58decode, b58encode, siteBase, SITE, SOL, LIMITS, depositLegs, wsolAccountOf, riskSummary, plainText,
+  isAddress, b58decode, b58encode, siteBase, SITE, SOL, LIMITS, depositLegs, wsolAccountOf, riskSummary, plainText, DLMM_ALLOWED, newBinArrays,
 } from "../netlify/lib/mcp.mjs";
 import { cleanErrorText } from "../netlify/lib/errtext.mjs";
 import { genomePlan } from "../site/genome-shape.mjs";
+import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
 
 const DLMM = new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
 const OWNER = Keypair.generate().publicKey.toBase58();
@@ -28,13 +29,29 @@ const FAKE_SIG = bs58.encode(Buffer.alloc(64, 7));
 const GENOME = { kind: "morph-genome", v: 1, name: "Test genome", widths: { scalper: 10, flank: 20, backstop: 20 }, weights: { scalper: 0.5, flank: 0.3, backstop: 0.2 } };
 const GID = `${POOL}:${OWNER}`;
 
-/** An unsigned legacy deposit-like transaction (owner pays and is the only signer), base64. */
+// Meteora DLMM instructions shaped like the SDK's (IDL account order, real discriminators)
+const RESERVE_X = Keypair.generate().publicKey.toBase58(), RESERVE_Y = Keypair.generate().publicKey.toBase58();
+const MEMO = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
+const EVENT_AUTHORITY = PublicKey.findProgramAddressSync([Buffer.from("__event_authority")], DLMM)[0].toBase58();
+const DISC = (name) => Buffer.from(dlmmPkg.IDL.instructions.find((i) => i.name === name).discriminator);
+const meta = (p, w = false, s = false) => ({ pubkey: new PublicKey(p), isSigner: s, isWritable: w });
+const ataFor = (owner, mint) => getAssociatedTokenAddressSync(new PublicKey(mint), new PublicKey(owner), true).toBase58();
+/** claim_fee2: [lb_pair, position, sender, reserve_x, reserve_y, user_token_x, user_token_y, mint_x, mint_y, token programs, memo, event authority, program] */
+function claimFeeIx({ pool = POOL, sender = OWNER, toX = ataFor(sender, MINT), toY = ataFor(sender, SOL), extra = [], program = DLMM } = {}) {
+  return new TransactionInstruction({ programId: program, data: Buffer.concat([DISC("claim_fee2"), Buffer.alloc(12)]), keys: [
+    meta(pool, true), meta(POS, true), meta(sender, false, true), meta(RESERVE_X, true), meta(RESERVE_Y, true), meta(toX, true), meta(toY, true),
+    meta(MINT), meta(SOL), meta(TOKEN_PROGRAM_ID), meta(TOKEN_PROGRAM_ID), meta(MEMO), meta(EVENT_AUTHORITY), meta(DLMM), ...extra] });
+}
+/** close_position2: [position, sender, rent_receiver, event authority, program] (no pool account) */
+const closePosition2Ix = ({ sender = OWNER, rentReceiver = OWNER } = {}) => new TransactionInstruction({ programId: DLMM, data: DISC("close_position2"),
+  keys: [meta(POS, true), meta(sender, false, true), meta(rentReceiver, true), meta(EVENT_AUTHORITY), meta(DLMM)] });
+
+/** An unsigned legacy transaction (owner pays and is the only signer; a claim_fee2 on the pool), base64. */
 function unsignedTx({ payer = OWNER, extraSigner = null, program = DLMM, sign = null, pool = POOL, pre = [], post = [] } = {}) {
-  const keys = [{ pubkey: new PublicKey(payer), isSigner: true, isWritable: true }, { pubkey: new PublicKey(POS), isSigner: false, isWritable: true }, { pubkey: new PublicKey(pool), isSigner: false, isWritable: true }];
-  if (extraSigner) keys.push({ pubkey: extraSigner.publicKey, isSigner: true, isWritable: false });
+  const extra = extraSigner ? [{ pubkey: extraSigner.publicKey, isSigner: true, isWritable: false }] : [];
   const tx = new Transaction({ feePayer: new PublicKey(payer), recentBlockhash: BLOCKHASH });
   tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }), ...pre);
-  tx.add(new TransactionInstruction({ programId: program, keys, data: Buffer.from([1, 2, 3]) }), ...post);
+  tx.add(claimFeeIx({ pool, sender: payer, extra, program }), ...post);
   if (sign) tx.partialSign(sign);
   return tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
 }
@@ -417,7 +434,7 @@ test("inspectTx reads legacy and v0 transactions; checkUnsignedTx only passes ow
   const ok = checkUnsignedTx(unsignedTx(), OWNER);
   assert.equal(ok.ok, true); assert.equal(ok.info.version, "legacy"); assert.equal(ok.info.blockhash, BLOCKHASH);
   assert.equal(checkUnsignedTx(unsignedTx(), POS).ok, false);
-  const msg = new TransactionMessage({ payerKey: new PublicKey(OWNER), recentBlockhash: BLOCKHASH, instructions: [new TransactionInstruction({ programId: DLMM, keys: [{ pubkey: new PublicKey(POS), isSigner: false, isWritable: true }], data: Buffer.from([9]) })] }).compileToV0Message();
+  const msg = new TransactionMessage({ payerKey: new PublicKey(OWNER), recentBlockhash: BLOCKHASH, instructions: [closePosition2Ix()] }).compileToV0Message();
   const v0 = Buffer.from(new VersionedTransaction(msg).serialize()).toString("base64");
   const c = checkUnsignedTx(v0, OWNER);
   assert.equal(c.ok, true); assert.equal(c.info.version, 0); assert.deepEqual(c.info.programs, [DLMM.toBase58()]);
@@ -465,63 +482,239 @@ test("stdio entry answers JSON-RPC lines", async () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The real deposit builder (netlify/lib/deposit.mjs, as /api/build runs it with pdaPositions) on an offline pool: what it
-// serializes passes the MCP check; the old position-key path (a server-made key signs) never does.
+// The real builders on an offline pool: Morph's deposit builder (netlify/lib/deposit.mjs, as /api/build runs it with
+// pdaPositions) and claim / close builder (netlify/lib/manage.mjs, as /api/manage runs it), both driving a real
+// @meteora-ag/dlmm DLMM instance whose RPC answers are canned (no bin arrays or token accounts yet, a stored position).
+// What they serialize must pass the MCP check; the old position-key path (a server-made key signs) never does.
+async function offlinePool({ positionOwner = OWNER } = {}) {
+  const { Connection } = await import("@solana/web3.js");
+  const BN = (await import("bn.js")).default;
+  const conn = new Connection("http://127.0.0.1:1");
+  const stored = new Map();
+  conn.getAccountInfo = async (k) => stored.get(new PublicKey(k).toBase58()) ?? null;
+  conn.getMultipleAccountsInfo = async (ks) => ks.map((k) => stored.get(new PublicKey(k).toBase58()) ?? null);
+  conn.simulateTransaction = async () => ({ value: { err: null, unitsConsumed: 120_000, logs: [] } });
+  conn.getLatestBlockhash = async () => ({ blockhash: BLOCKHASH, lastValidBlockHeight: 99 });
+  conn.getRecentPrioritizationFees = async () => [];
+  const program = dlmmPkg.createProgram(conn);
+  const pair = new PublicKey(POOL), mintX = new PublicKey(MINT);
+  const lbPair = { binStep: 100, activeId: 1000, reserveX: new PublicKey(RESERVE_X), reserveY: new PublicKey(RESERVE_Y), tokenXMint: mintX, tokenYMint: NATIVE_MINT,
+    rewardInfos: [{ mint: PublicKey.default }, { mint: PublicKey.default }] };
+  const tokenX = { publicKey: mintX, owner: TOKEN_PROGRAM_ID, mint: { decimals: 6 }, transferHookAccountMetas: [] };
+  const tokenY = { publicKey: NATIVE_MINT, owner: TOKEN_PROGRAM_ID, mint: { decimals: 9 }, transferHookAccountMetas: [] };
+  const DLMMClass = dlmmPkg.default ?? dlmmPkg; // the SDK's CJS build exports the DLMM class itself, with the helpers on it
+  const dlmm = new DLMMClass(pair, program, lbPair, null, tokenX, tokenY, [], null, undefined);
+  dlmm.getActiveBin = async () => ({ binId: 1000, pricePerToken: "0.000001" }); // an RPC read, not part of building
+  // a stored position (bins 990..1009) with liquidity and fees, and an empty one, both owned by positionOwner
+  const lower = 990, width = 20, zero = new BN(0);
+  const mkPosition = (key, full) => {
+    const state = {
+      lbPair: pair, owner: new PublicKey(positionOwner),
+      liquidityShares: Array.from({ length: 70 }, (_, i) => (full && i < width ? new BN(1_000_000) : zero)),
+      rewardInfos: Array.from({ length: 70 }, () => ({ rewardPerTokenCompletes: [zero, zero], rewardPendings: [zero, zero] })),
+      feeInfos: Array.from({ length: 70 }, (_, i) => ({ feeXPerTokenComplete: zero, feeYPerTokenComplete: zero, feeXPending: full && i < width ? new BN(5) : zero, feeYPending: full && i < width ? new BN(7) : zero })),
+      lowerBinId: lower, upperBinId: lower + width - 1, lastUpdatedAt: zero, totalClaimedFeeXAmount: zero, totalClaimedFeeYAmount: zero, totalClaimedRewards: [zero, zero],
+      operator: PublicKey.default, lockReleasePoint: zero, padding0: 0, feeOwner: PublicKey.default, version: 0, permissionlessOperationBits: 0, reserved: Array(85).fill(0),
+    };
+    const { layout } = program.coder.accounts.accountLayouts.get("positionV2"); // (the coder's own encode() has a 1,000-byte buffer)
+    const body = Buffer.alloc(layout.span), n = layout.encode(state, body);
+    stored.set(key.toBase58(), { data: Buffer.concat([Buffer.from(dlmmPkg.getAccountDiscriminator("positionV2")), body.subarray(0, n)]), owner: DLMM, lamports: 1, executable: false });
+    const bins = Array.from({ length: width }, (_, i) => ({ binId: lower + i, binLiquidity: full ? "1000000" : "0", positionFeeXAmount: full ? "5" : "0", positionFeeYAmount: full ? "7" : "0", positionRewardAmount: ["0", "0"] }));
+    return { publicKey: key, positionData: { lowerBinId: lower, upperBinId: lower + width - 1, totalXAmount: full ? "100" : "0", totalYAmount: full ? "100" : "0",
+      feeX: new BN(full ? 5 : 0), feeY: new BN(full ? 7 : 0), rewardOne: zero, rewardTwo: zero, feeOwner: PublicKey.default, positionBinData: bins } };
+  };
+  const positions = [mkPosition(Keypair.generate().publicKey, true), mkPosition(Keypair.generate().publicKey, false)];
+  dlmm.getPositionsByUserAndLbPair = async () => ({ activeBin: { binId: 1000 }, userPositions: positions }); // an RPC read too
+  return { conn, dlmm, program, positions };
+}
+const serial = (txs) => txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"));
+const dlmmNames = (b64) => inspectTx(b64).instructions.filter((ix) => ix.program === DLMM.toBase58()).map((ix) => DLMM_ALLOWED[ix.data.subarray(0, 8).toString("hex")]?.name ?? "unknown");
+
 test("real buildDeposit output: wallet-only PDA transactions pass; a server-signed position key is refused", async () => {
-  const { Connection, SYSVAR_RENT_PUBKEY } = await import("@solana/web3.js");
-  const dlmmPkg = (await import("../netlify/lib/dlmm-sdk.cjs")).default;
   const { buildDeposit } = await import("../netlify/lib/deposit.mjs");
-  const program = dlmmPkg.createProgram(new Connection("http://127.0.0.1:1"));
-  const ADD = Buffer.from(dlmmPkg.IDL.instructions.find((i) => i.name === "add_liquidity_by_strategy2").discriminator);
-  const user = new PublicKey(OWNER), pair = new PublicKey(POOL);
-  const { wrapSOLInstruction, unwrapSOLInstruction } = dlmmPkg;
-  const dlmm = {
-    pubkey: pair, program,
-    tokenX: { publicKey: new PublicKey(MINT), mint: { decimals: 6 } }, tokenY: { publicKey: new PublicKey(SOL), mint: { decimals: 9 } },
-    lbPair: { binStep: 100, vParameters: { volatilityAccumulator: 0 }, parameters: { maxVolatilityAccumulator: 0 } },
-    async getActiveBin() { return { binId: 1000, pricePerToken: "0.000001" }; },
-    async initializePositionAndAddLiquidityByStrategy({ positionPubKey, user: u, strategy, totalYAmount }) {
-      const init = await program.methods.initializePosition(strategy.minBinId, strategy.maxBinId - strategy.minBinId + 1)
-        .accountsPartial({ payer: u, position: positionPubKey, lbPair: pair, owner: u, rent: SYSVAR_RENT_PUBKEY }).instruction();
-      const add = new TransactionInstruction({ programId: DLMM, data: Buffer.concat([ADD, Buffer.alloc(16)]), keys: [
-        { pubkey: positionPubKey, isSigner: false, isWritable: true }, { pubkey: pair, isSigner: false, isWritable: true }, { pubkey: u, isSigner: true, isWritable: false }] });
-      // what the real SDK puts around a deposit: the owner's token accounts, SOL wrapped with the SDK's own helper
-      // (System transfer + SyncNative), and the wrapped-SOL account closed back to the owner after
-      const coinAta = getAssociatedTokenAddressSync(new PublicKey(MINT), u, true), solAta = getAssociatedTokenAddressSync(NATIVE_MINT, u, true);
-      const pre = [createAssociatedTokenAccountIdempotentInstruction(u, coinAta, u, new PublicKey(MINT)), createAssociatedTokenAccountIdempotentInstruction(u, solAta, u, NATIVE_MINT)];
-      const lamports = BigInt(totalYAmount.toString());
-      if (lamports > 0n) pre.push(...wrapSOLInstruction(u, solAta, lamports));
-      return new Transaction({ blockhash: BLOCKHASH, lastValidBlockHeight: 1, feePayer: u })
-        .add(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ...pre, init, add, ...(lamports > 0n ? [unwrapSOLInstruction(u)] : []));
-    },
-  };
-  const conn = {
-    async getRecentPrioritizationFees() { return []; },
-    async getLatestBlockhash() { return { blockhash: BLOCKHASH, lastValidBlockHeight: 99 }; },
-    async simulateTransaction() { return { value: { err: null, unitsConsumed: 120_000, logs: [] } }; },
-    async getMultipleAccountsInfo(keys) { return keys.map(() => null); },
-  };
-  const serial = (r) => r.txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"));
-  const site = fakeSite({ "/api/build": async (_u, body) => {
+  const { conn, dlmm } = await offlinePool();
+  const user = new PublicKey(OWNER);
+  // /api/pool's honest count for this offline pool: no bin array exists yet, so every one the deposit's range covers is missing
+  const poolInfo = fakeSite().fetchFn;
+  const pool = async (u) => (u.searchParams.has("from")
+    ? { activeBinId: 1000, missingBinArrays: Math.floor((1000 + Number(u.searchParams.get("to"))) / 70) - Math.floor((1000 + Number(u.searchParams.get("from"))) / 70) + 1 }
+    : (await poolInfo(u.toString())).json());
+  const deposit = async (_u, body) => {
     const r = await buildDeposit({ conn, dlmm, user, legs: body.legs, slippage: body.slippagePct, pdaPositions: body.pdaPositions });
-    return { activeBinId: r.activeBinId, txs: serial(r), positions: r.positions, legIndex: r.legIndex, guardianLater: r.guardianLater, pda: r.pda };
-  } });
+    return { activeBinId: r.activeBinId, txs: serial(r.txs), positions: r.positions, legIndex: r.legIndex, guardianLater: r.guardianLater, pda: r.pda };
+  };
+  const site = fakeSite({ "/api/build": deposit, "/api/pool": pool });
   const ok = await call("build_deposit", { owner: OWNER, mint: MINT, solAmount: 1, coinAmount: 500 }, site);
   assert.equal(ok.isError, false, ok.content[0].text);
-  assert.ok(ok.structuredContent.unsignedTxs.length >= 2);
-  assert.ok(ok.structuredContent.unsignedTxs.some((t) => t.programs.includes("System") && t.programs.includes("SPL Token")), "SOL wrapping passes");
+  const txs = ok.structuredContent.unsignedTxs;
+  assert.ok(txs.length >= 2);
+  assert.ok(txs.some((t) => t.programs.includes("System") && t.programs.includes("SPL Token")), "SOL wrapping passes");
+  // what the SDK built, as the check read it: a new bin array, the wallet's own PDA position, a strategy deposit into it
+  for (const t of txs) {
+    const names = dlmmNames(t.base64);
+    assert.ok(!names.includes("unknown"), names.join(","));
+    assert.equal(names.filter((n) => n === "initialize_position_pda").length, 1);
+    assert.equal(names.at(-1), "add_liquidity_by_strategy2");
+  }
+  assert.ok(txs.some((t) => dlmmNames(t.base64).includes("initialize_bin_array")));
+  for (const t of txs) assert.ok(dlmmNames(t.base64).filter((x) => x === "initialize_bin_array").length <= 2);
+  assert.equal(ok.structuredContent.costs.newBinArrays, newBinArrays(txs.map((t) => t.base64)));
   assertClean(ok);
+  // the same deposit when the pool said fewer bin arrays were missing than the transactions create: not handed out
+  const fewer = await call("build_deposit", { owner: OWNER, mint: MINT, solAmount: 1, coinAmount: 500 }, fakeSite({ "/api/build": deposit, "/api/pool": async (u) => {
+    const r = await pool(u); return u.searchParams.has("from") ? { ...r, missingBinArrays: r.missingBinArrays - 1 } : r;
+  } }));
+  assert.equal(fewer.isError, true); assert.match(fewer.content[0].text, /would create \d+ new bin arrays? but the pool showed \d+ missing/);
   const old = fakeSite({ "/api/build": async (_u, body) => {
     const r = await buildDeposit({ conn, dlmm, user, legs: body.legs, slippage: body.slippagePct }); // no pdaPositions, no keys
-    return { activeBinId: r.activeBinId, txs: serial(r), positions: r.positions };
+    return { activeBinId: r.activeBinId, txs: serial(r.txs), positions: r.positions };
   } });
   const no = await call("build_deposit", { owner: OWNER, mint: MINT, solAmount: 1 }, old);
   assert.equal(no.isError, true); assert.match(no.content[0].text, /already carries a signature/);
 });
 
+test("real /api/manage output (netlify/lib/manage.mjs + the SDK): claim and close pass the DLMM allowlist", async () => {
+  const { buildManage } = await import("../netlify/lib/manage.mjs");
+  const owner = new PublicKey(OWNER);
+  for (const action of ["claim", "close"]) {
+    const { conn, dlmm, positions } = await offlinePool();
+    const r = await buildManage({ conn, dlmm, owner, action });
+    const txs = serial(r.txs);
+    const names = txs.flatMap(dlmmNames);
+    if (action === "claim") assert.deepEqual(names, ["claim_fee2"]);
+    else assert.deepEqual(names, ["remove_liquidity_by_range2", "claim_fee2", "close_position_if_empty", "close_position2"]);
+    for (const b64 of txs) { const c = checkUnsignedTx(b64, OWNER); assert.equal(c.ok, true, `${action}: ${c.problem}`); }
+    const site = fakeSite({ "/api/manage": () => ({ action, positions: positions.map((p) => p.publicKey.toBase58()), txs }) });
+    const res = await call("build_withdraw", { owner: OWNER, pool: POOL, action }, site);
+    assert.equal(res.isError, false, res.content[0].text);
+    assertClean(res);
+    // the same transactions are someone else's money for any other wallet
+    for (const b64 of txs) assert.equal(checkUnsignedTx(b64, POS).ok, false);
+  }
+  // a position whose stored owner is another wallet: the SDK sends the withdrawal to that wallet's token accounts
+  const other = Keypair.generate().publicKey.toBase58();
+  const { conn, dlmm } = await offlinePool({ positionOwner: other });
+  const r = await buildManage({ conn, dlmm, owner, action: "close" });
+  const c = checkUnsignedTx(serial(r.txs)[0], OWNER);
+  assert.equal(c.ok, false); assert.match(c.problem, /someone other than you|isn't your own/);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+test("Meteora DLMM allowlist: discriminators are sha256('global:<name>') and match the SDK's IDL", async () => {
+  const { createHash } = await import("node:crypto");
+  assert.equal(dlmmPkg.IDL.address, DLMM.toBase58());
+  const names = Object.values(DLMM_ALLOWED).map((r) => r.name).sort();
+  assert.deepEqual(names, ["add_liquidity_by_strategy2", "claim_fee2", "claim_reward2", "close_position2", "close_position_if_empty", "initialize_bin_array", "initialize_position_pda", "remove_liquidity_by_range2"]);
+  for (const [hex, rule] of Object.entries(DLMM_ALLOWED)) {
+    assert.equal(createHash("sha256").update(`global:${rule.name}`).digest().subarray(0, 8).toString("hex"), hex, rule.name);
+    const idl = dlmmPkg.IDL.instructions.find((i) => i.name === rule.name);
+    assert.equal(Buffer.from(idl.discriminator).toString("hex"), hex, rule.name);
+    assert.equal(idl.accounts.length, rule.accounts, `${rule.name} account count`);
+    const slot = (n) => idl.accounts.findIndex((a) => a.name === n);
+    for (const k of rule.wallet) assert.ok(["payer", "base", "owner", "funder", "sender", "rent_receiver"].includes(idl.accounts[k].name), `${rule.name} wallet slot ${idl.accounts[k].name}`);
+    if (rule.lbPair != null) assert.equal(rule.lbPair, slot("lb_pair"), rule.name);
+    if (rule.opens != null || rule.position != null) assert.equal(rule.opens ?? rule.position, slot("position"), rule.name);
+    for (const [acct, mint, prog] of rule.ata || []) {
+      assert.match(idl.accounts[acct].name, /^user_token/, rule.name);
+      assert.match(idl.accounts[mint].name, /mint$/, rule.name);
+      assert.match(idl.accounts[prog].name, /program/, rule.name);
+    }
+  }
+});
+
+test("Meteora DLMM allowlist: operator-made, foreign-owned, unknown and admin instructions are refused", async () => {
+  const { Connection, SYSVAR_RENT_PUBKEY } = await import("@solana/web3.js");
+  const BN = (await import("bn.js")).default;
+  const program = dlmmPkg.createProgram(new Connection("http://127.0.0.1:1"));
+  const owner = new PublicKey(OWNER), pair = new PublicKey(POOL), thief = Keypair.generate().publicKey;
+  const { initPositionPdaIx, positionPda } = await import("../netlify/lib/pdapos.mjs");
+  const check = (ixs, opts = { pool: POOL }) => checkUnsignedTx(b64Of([ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }), ...ixs]), OWNER, opts);
+  // the wallet's own PDA position passes (alone, and with the SDK's deposit right after it)
+  const mine = initPositionPdaIx({ programId: DLMM, lbPair: pair, user: owner, lowerBinId: 990, width: 20 });
+  assert.equal(check([mine]).ok, true, check([mine]).problem);
+  // initialize_position_by_operator: a position the wallet pays for but someone else owns (the reviewer's case)
+  const byOperator = await program.methods.initializePositionByOperator(990, 20, thief, new BN(0)).accountsPartial({
+    payer: owner, base: owner, position: positionPda(pair, owner, 990, 20, DLMM), lbPair: pair, owner: thief, operator: owner,
+    operatorTokenX: getAssociatedTokenAddressSync(new PublicKey(MINT), owner, true), ownerTokenX: getAssociatedTokenAddressSync(new PublicKey(MINT), thief, true),
+  }).instruction();
+  let r = check([byOperator]);
+  assert.equal(r.ok, false); assert.match(r.problem, /opens a position for another wallet/);
+  // the wallet's PDA position initialised with another owner (slot 4) or base (slot 1)
+  for (const k of [1, 4]) {
+    const ix = initPositionPdaIx({ programId: DLMM, lbPair: pair, user: owner, lowerBinId: 990, width: 20 });
+    ix.keys[k] = { ...ix.keys[k], pubkey: thief, isSigner: false };
+    r = check([ix]);
+    assert.equal(r.ok, false, `slot ${k}`); assert.match(r.problem, /opens a position owned by someone other than you/);
+  }
+  // the older position-key opens (a second signer) and an operator change
+  const keyed = await program.methods.initializePosition(990, 20).accountsPartial({ payer: owner, position: owner, lbPair: pair, owner, rent: SYSVAR_RENT_PUBKEY }).instruction();
+  assert.match(check([keyed]).problem, /needs a second signer/);
+  const operator = await program.methods.updatePositionOperator(thief).accountsPartial({ position: new PublicKey(POS), owner }).instruction();
+  assert.match(check([operator], {}).problem, /changes a position's operator/);
+  // an unknown discriminator, a too-short one, and real DLMM calls Morph never builds (a swap, an admin call)
+  const unknown = new TransactionInstruction({ programId: DLMM, keys: [meta(POOL, true), meta(OWNER, false, true)], data: Buffer.from("0102030405060708", "hex") });
+  assert.match(check([unknown]).problem, /Meteora DLMM call Morph doesn't build/);
+  assert.match(check([new TransactionInstruction({ programId: DLMM, keys: [meta(POOL, true)], data: Buffer.from([7]) })]).problem, /Meteora DLMM call Morph doesn't build/);
+  for (const name of ["swap2", "set_pair_status_permissionless", "close_position", "claim_fee", "remove_all_liquidity", "add_liquidity_by_strategy"]) {
+    const ix = new TransactionInstruction({ programId: DLMM, keys: [meta(POOL, true), meta(OWNER, false, true)], data: Buffer.concat([DISC(name), Buffer.alloc(32)]) });
+    assert.match(check([ix]).problem, /Meteora DLMM call Morph doesn't build/, name);
+  }
+  // fees or a withdrawal into someone else's token account; rent to someone else; another pool
+  assert.match(check([claimFeeIx({ toX: ataFor(thief.toBase58(), MINT) })]).problem, /account that isn't your own/);
+  assert.match(check([claimFeeIx({ toY: thief.toBase58() })]).problem, /account that isn't your own/);
+  assert.match(check([closePosition2Ix({ rentReceiver: thief.toBase58() })], {}).problem, /rent going to someone other than you/);
+  const otherPool = Keypair.generate().publicKey.toBase58();
+  assert.match(check([claimFeeIx(), claimFeeIx({ pool: otherPool })]).problem, /isn't on the pool you asked for/);
+  // a deposit into a position this transaction didn't open for the wallet (someone else's, where the wallet is operator)
+  const { conn, dlmm } = await offlinePool();
+  const built = await dlmm.initializePositionAndAddLiquidityByStrategy({ positionPubKey: positionPda(pair, owner, 990, 20, DLMM), user: owner,
+    totalXAmount: new BN(0), totalYAmount: new BN(1_000_000), strategy: { minBinId: 990, maxBinId: 1009, strategyType: dlmmPkg.StrategyType.Spot }, slippage: 5 });
+  void conn;
+  const add = built.instructions.find((ix) => ix.programId.equals(DLMM) && Buffer.from(ix.data).subarray(0, 8).equals(DISC("add_liquidity_by_strategy2")));
+  assert.equal(check([add]).ok, false); assert.match(check([add]).problem, /adds liquidity to a position this transaction doesn't open for you/);
+  assert.equal(check([mine, add]).ok, true, check([mine, add]).problem);
+});
+
+test("Meteora DLMM allowlist: bin arrays (rent that never comes back) only where the transaction's new positions need them", async () => {
+  const { Connection } = await import("@solana/web3.js");
+  const BN = (await import("bn.js")).default;
+  const program = dlmmPkg.createProgram(new Connection("http://127.0.0.1:1"));
+  const owner = new PublicKey(OWNER), pair = new PublicKey(POOL);
+  const { initPositionPdaIx, positionPda } = await import("../netlify/lib/pdapos.mjs");
+  const check = (ixs) => checkUnsignedTx(b64Of([ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }), ...ixs]), OWNER, { pool: POOL });
+  const binArray = (index, lbPair = pair) => program.methods.initializeBinArray(new BN(index)).accountsPartial({ lbPair, binArray: dlmmPkg.deriveBinArray(lbPair, new BN(index), DLMM)[0], funder: owner }).instruction();
+  // bins 1360..1429 (70 wide) cover bin arrays 19 and 20; -75..-6 cover -2 and -1 (negative ids floor, as the SDK's index does)
+  const pos = initPositionPdaIx({ programId: DLMM, lbPair: pair, user: owner, lowerBinId: 1360, width: 70 });
+  let r = check([pos, await binArray(19), await binArray(20)]);
+  assert.equal(r.ok, true, r.problem);
+  const neg = initPositionPdaIx({ programId: DLMM, lbPair: pair, user: owner, lowerBinId: -75, width: 70 });
+  r = check([neg, await binArray(-2), await binArray(-1)]);
+  assert.equal(r.ok, true, r.problem);
+  // the reviewer's rent sink: 11 bin arrays next to a claim (no position opened), and a third array for one position
+  const eleven = await Promise.all(Array.from({ length: 11 }, (_, i) => binArray(40 + i)));
+  r = check([...eleven, claimFeeIx()]);
+  assert.equal(r.ok, false); assert.match(r.problem, /bin array no position in it needs/);
+  r = check([pos, await binArray(19), await binArray(20), await binArray(21)]);
+  assert.equal(r.ok, false); assert.match(r.problem, /bin array no position in it needs/);
+  assert.match(check([pos, await binArray(19), await binArray(19)]).problem, /same bin array twice/);
+  assert.match(check([await binArray(19), pos]).problem, /bin array no position in it needs/); // before the position that needs it
+  // a bin array on another pool, or at an address its index doesn't derive
+  const otherPool = Keypair.generate().publicKey;
+  assert.equal(check([pos, await binArray(19, otherPool)]).ok, false);
+  const wrongAddr = await binArray(19);
+  wrongAddr.keys[1] = { ...wrongAddr.keys[1], pubkey: dlmmPkg.deriveBinArray(pair, new BN(20), DLMM)[0] };
+  assert.match(check([pos, wrongAddr]).problem, /doesn't match its index/);
+  // initialize_position_pda: the position must be the address its own data derives, at most 70 bins wide
+  const moved = initPositionPdaIx({ programId: DLMM, lbPair: pair, user: owner, lowerBinId: 1360, width: 70 });
+  moved.keys[2] = { ...moved.keys[2], pubkey: positionPda(pair, owner, 1361, 69, DLMM) };
+  assert.match(check([moved]).problem, /address that doesn't match its own range/);
+  const wide = initPositionPdaIx({ programId: DLMM, lbPair: pair, user: owner, lowerBinId: 1360, width: 71 });
+  assert.match(check([wide]).problem, /wider than Morph builds/);
+});
+
 // ---------------------------------------------------------------------------------------------------------------------
 const b64Of = (ixs, payer = OWNER) => new Transaction({ feePayer: new PublicKey(payer), recentBlockhash: BLOCKHASH }).add(...ixs).serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
-const dlmmIx = (pool = POOL) => new TransactionInstruction({ programId: DLMM, keys: [{ pubkey: new PublicKey(POS), isSigner: false, isWritable: true }, { pubkey: new PublicKey(pool), isSigner: false, isWritable: true }, { pubkey: new PublicKey(OWNER), isSigner: true, isWritable: false }], data: Buffer.from([7]) });
+const dlmmIx = (pool = POOL) => claimFeeIx({ pool });
 
 test("reviewer's drain transaction (a plain SOL transfer to someone else) is refused", () => {
   const thief = Keypair.generate().publicKey;
