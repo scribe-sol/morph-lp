@@ -180,3 +180,86 @@ export async function selftest({ dir, cfg, say = console.log }) {
   say(pass ? `self-test passed: ${results.length} of ${results.length}. Hosted keepers can start.` : `self-test FAILED: hosted keepers stay off. ${results.filter((r) => !r.ok).length} case(s) wrong.`);
   return out;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Limit orders (the Sniper, beta). Only for keeper wallets made with limitOrders: true; the policy every other wallet
+// gets, and the self-test above, are unchanged. Run on its own (node morph-guardian.mjs turnkey-selftest-limit-orders):
+// its result is kept in a separate file and never decides whether hosted keepers run.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** The fingerprint of the limit-order policy's rules: its self-test is only valid for these. */
+export function limitOrderPolicyVersion() {
+  const k = "11111111111111111111111111111112";
+  const kp = "So11111111111111111111111111111111111111112";
+  return createHash("sha256").update(condition(addresses({ keeper: kp, owner: k, pool: POOL, mintX: MORPH, mintY: SOL_MINT, limitOrders: true })))
+    .update(condition(addresses({ keeper: kp, owner: k, pool: T22_POOL, mintX: T22_COIN, mintY: SOL_MINT, coinProgram: P.TOKEN22, limitOrders: true }))).digest("hex").slice(0, 16);
+}
+export const selftestLimitOrdersFile = (dir) => join(dir, "turnkey-selftest-limit-orders.json");
+
+/**
+ * The limit-order cases: [name, must be signed?, transaction, extra signers]. Pure (no network): the offline test
+ * (test/guardian-limitorders.test.mjs) checks the same cases against the policy text. keeper / owner: base58;
+ * order, order2: Keypairs standing for fresh limit-order accounts.
+ */
+export function limitOrderCases({ keeper, owner, pool = POOL, otherPool = OTHER_POOL, coin = MORPH, bh = "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi", order = Keypair.generate(), stranger = Keypair.generate().publicKey }) {
+  const a = addresses({ keeper, owner, pool, mintX: coin, mintY: SOL_MINT, limitOrders: true });
+  const K = new PublicKey(keeper), X = stranger, mint = new PublicKey(coin), SOLM = new PublicKey(SOL_MINT);
+  const wsol = new PublicKey(a.keeperWsol), kCoin = new PublicKey(a.keeperX);
+  const xCoin = getAssociatedTokenAddressSync(mint, X, true), xWsol = getAssociatedTokenAddressSync(SOLM, X, true);
+  const tx = (...ixs) => { const t = new Transaction(); t.add(...ixs); t.recentBlockhash = bh; t.feePayer = K; return t; };
+  const place = ({ ask = false, poolKey = pool, owner: o = K, payer = K, sender = K, user = ask ? kCoin : wsol } = {}) => dlmmIx("place_limit_order",
+    { params: { isAskSide: ask, padding: new Array(16).fill(0), relativeBin: null, bins: [{ id: ask ? 12 : -12, amount: new BN(1000) }] }, remainingAccountsInfo: { slices: [] } },
+    { lb_pair: new PublicKey(poolKey), reserve: Keypair.generate().publicKey, token_mint: ask ? mint : SOLM, limit_order: order.publicKey, payer, owner: o, user_token: user, sender });
+  const cancel = ({ x = kCoin, y = wsol, o = K } = {}) => dlmmIx("cancel_limit_order", { bins: [-12], remainingAccountsInfo: { slices: [] } },
+    { lb_pair: new PublicKey(pool), reserve_x: Keypair.generate().publicKey, reserve_y: Keypair.generate().publicKey, token_x_mint: mint, token_y_mint: SOLM, limit_order: order.publicKey, owner_token_x: x, owner_token_y: y, owner: o });
+  const closeLo = (rent = K) => dlmmIx("close_limit_order_if_empty", {}, { limit_order: order.publicKey, owner: K, rent_receiver: rent });
+  const wrap = () => [createAssociatedTokenAccountIdempotentInstruction(K, wsol, K, SOLM), SystemProgram.transfer({ fromPubkey: K, toPubkey: wsol, lamports: 1000 }), createSyncNativeInstruction(wsol)];
+  const S = [order];
+  return [
+    ["limit orders: place a dip order (SOL) from the keeper's wrapped SOL", true, tx(...wrap(), place(), createCloseAccountInstruction(wsol, K, K)), S],
+    ["limit orders: place a take-profit (coin) from the keeper's coin account", true, tx(place({ ask: true })), S],
+    ["limit orders: cancel an order back into the keeper's accounts and close it", true, tx(createAssociatedTokenAccountIdempotentInstruction(K, kCoin, K, mint),
+      createAssociatedTokenAccountIdempotentInstruction(K, wsol, K, SOLM), cancel(), createCloseAccountInstruction(wsol, K, K), closeLo()), []],
+    ["limit orders: an order owned by someone else", false, tx(...wrap(), place({ owner: X }), createCloseAccountInstruction(wsol, K, K)), S],
+    ["limit orders: an order paid from someone else's token account", false, tx(place({ ask: true, user: xCoin })), S],
+    ["limit orders: an order in another pool", false, tx(...wrap(), place({ poolKey: otherPool }), createCloseAccountInstruction(wsol, K, K)), S],
+    ["limit orders: cancel into someone else's token accounts", false, tx(cancel({ x: xCoin, y: xWsol })), []],
+    ["limit orders: close an order with the rent to someone else", false, tx(closeLo(X)), []],
+    ["limit orders: a dip order with a theft tacked on", false, tx(...wrap(), place(), createCloseAccountInstruction(wsol, K, K), SystemProgram.transfer({ fromPubkey: K, toPubkey: X, lamports: 1000 })), S],
+    ["limit orders: make someone else a position's operator (still refused)", false, tx(dlmmIx("update_position_operator", { operator: X }, { position: Keypair.generate().publicKey, owner: K })), []],
+  ];
+}
+
+/** The limit-order self-test on Turnkey: a throwaway wallet made with limitOrders: true, signing only (nothing is sent). */
+export async function selftestLimitOrders({ dir, cfg, say = console.log }) {
+  const key = loadTurnkeyKey(tkKeyFile(dir));
+  const owner = Keypair.generate().publicKey.toBase58(); // throwaway, never stored
+  say(`limit-order self-test: making a throwaway test keeper wallet with limit orders (owner ${owner.slice(0, 4)}…, pool ${POOL.slice(0, 4)}…)`);
+  const w = await createKeeperWallet({ key, orgId: cfg.turnkeyOrgId, owner, pool: POOL, mintX: MORPH, mintY: SOL_MINT, limitOrders: true });
+  const bh = await new Connection(cfg.rpc).getLatestBlockhash().then((r) => r.blockhash).catch(() => "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi");
+  const results = [];
+  for (const [name, want, t, signers] of limitOrderCases({ keeper: w.keeper, owner, bh })) {
+    for (const s of signers) if (t.instructions.some((i) => i.keys.some((k) => k.isSigner && k.pubkey.equals(s.publicKey)))) t.partialSign(s);
+    let got, bad = "", err = "";
+    try {
+      const signed = await signTx({ key, subOrgId: w.subOrgId, keeper: w.keeper, tx: t.serialize({ requireAllSignatures: false, verifySignatures: false }) });
+      got = true;
+      let back = null; try { back = Transaction.from(signed); } catch {}
+      const ks = back?.signatures.find((s) => s.publicKey.toBase58() === w.keeper);
+      if (!ks?.signature || !back.verifySignatures(false)) bad = "it was signed, but the signed bytes don't decode or verify";
+    } catch (e) {
+      err = String(e.message || e).slice(0, 160);
+      if (e?.turnkeySigned) { got = true; bad = err; }
+      else if (refusedByTurnkey(e)) got = false;
+      else { got = null; bad = `couldn't check: ${err}`; }
+    }
+    const ok = got === want && !bad;
+    results.push({ name, want: want ? "signed" : "refused", got: got === null ? "unknown" : got ? "signed" : "refused", ok, err: ok ? "" : bad || err });
+    say(`${ok ? "PASS" : "FAIL"}  ${want ? "allow " : "refuse"}  ${name}${ok ? "" : `  (${bad || (got ? "it was SIGNED" : `refused: ${err}`)})`}`);
+  }
+  const pass = results.every((r) => r.ok);
+  const out = { pass, at: Date.now(), policyVersion: limitOrderPolicyVersion(), testWallet: w.keeper, testSubOrg: w.subOrgId, results };
+  writeFileSync(selftestLimitOrdersFile(dir), JSON.stringify(out, null, 2), { mode: 0o600 });
+  say(pass ? `limit-order self-test passed: ${results.length} of ${results.length}. (Hosted Sniper still needs the rest of its wiring before it can be offered.)` : `limit-order self-test FAILED: ${results.filter((r) => !r.ok).length} case(s) wrong.`);
+  return out;
+}

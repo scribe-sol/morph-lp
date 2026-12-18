@@ -23,7 +23,7 @@ import { OP_OFFSET, DEFAULTS, cleanSettings } from "../netlify/lib/guardian.mjs"
 import { sides, addSample, dropPct, decide } from "./rules.mjs";
 import { hostedEnabled, startHosted } from "./hosted.mjs";
 import { initTurnkeyKey } from "./turnkey.mjs";
-import { selftest } from "./selftest.mjs";
+import { selftest, selftestLimitOrders } from "./selftest.mjs";
 
 // 1.3.0: hosted keepers take the SOL-only wall switch (netlify/lib/solwall.mjs SOL_WALL_GUARDIAN; the site waits for it)
 // 1.3.1: a hosted withdrawal waits for a settled balance before sending the SOL home, and retries a transfer that comes up a few lamports short
@@ -264,6 +264,12 @@ else if (cmd === "turnkey-selftest") {
   const cfg = loadConfig();
   if (!cfg.turnkeyOrgId) { console.error("Set the Turnkey organization id first: node morph-guardian.mjs turnkey-org <id>"); process.exit(1); }
   selftest({ dir: DIR, cfg }).then((r) => process.exit(r.pass ? 0 : 2)).catch((e) => { console.error(`self-test stopped: ${e.message}`); process.exit(1); });
+}
+else if (cmd === "turnkey-selftest-limit-orders") {
+  // the Sniper's limit orders (beta): a separate self-test of the limit-order policy; it never turns hosted keepers on or off
+  const cfg = loadConfig();
+  if (!cfg.turnkeyOrgId) { console.error("Set the Turnkey organization id first: node morph-guardian.mjs turnkey-org <id>"); process.exit(1); }
+  selftestLimitOrders({ dir: DIR, cfg }).then((r) => process.exit(r.pass ? 0 : 2)).catch((e) => { console.error(`limit-order self-test stopped: ${e.message}`); process.exit(1); });
 }
 else if (cmd === "turnkey-diag") {
   // Builds the hosted keeper's first deposit the way the keeper does, has Turnkey sign it, and checks the result

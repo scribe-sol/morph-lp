@@ -13,6 +13,9 @@
 //   - Token accounts: wrap/unwrap SOL, close accounts back into the keeper wallet; nothing that changes who controls one.
 //   - Creating token accounts only for the keeper wallet or the user's Phantom wallet.
 //   - The compute budget (priority fee) instructions, only at the listed limits and fees.
+//   - Only for a wallet made with limitOrders: true (the Sniper, beta; off by default, and then the policy text is
+//     exactly what it was before): Meteora limit orders in the user's own pool, owned, paid and sent by the keeper
+//     wallet, paid from and cancelled back into its own token accounts, closed with the rent back to it.
 // Address lookup tables are refused (their addresses can't be checked).
 import { PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
@@ -39,6 +42,8 @@ export const DLMM_OK = ["initialize_position", "initialize_bin_array", "add_liqu
 const WITH_PAIR = ["initialize_position", "initialize_bin_array", "add_liquidity_by_strategy2", "remove_liquidity_by_range2", "claim_fee2"];
 const MOVES_TOKENS = ["add_liquidity_by_strategy2", "remove_liquidity_by_range2", "claim_fee2"];
 const CLOSES = ["close_position_if_empty", "close_position2"];
+// Meteora limit orders (keeper-src/sniper.mjs, netlify/lib/sniper-tx.mjs): only in a policy made with limitOrders: true
+export const DLMM_LIMIT_ORDERS = ["place_limit_order", "cancel_limit_order", "close_limit_order_if_empty"];
 
 // Field names in Turnkey's Solana policy language. Kept in one place: the live tests (test/turnkey-policy.mjs) check them.
 export const F = { prog: "program_key", data: "instruction_data_hex", accts: "accounts", key: "account_key", parsed: "parsed_instruction_data" };
@@ -48,7 +53,7 @@ const list = (a) => `[${a.map(q).join(", ")}]`;
 const names = (a) => `[${a.map((n) => `'${n.replace(/[^a-z0-9_]/g, "")}'`).join(", ")}]`;
 
 /** Every address the policy names, worked out from the inputs. coinProgram: the coin's token program (classic or Token-2022). */
-export function addresses({ keeper, owner, pool, mintX, mintY, coinProgram = P.TOKEN }) {
+export function addresses({ keeper, owner, pool, mintX, mintY, coinProgram = P.TOKEN, limitOrders = false }) {
   for (const [k, v] of Object.entries({ keeper, owner, pool, mintX, mintY })) new PublicKey(v); // throws on a bad address
   if (keeper === owner) throw new Error("the keeper wallet must be a separate wallet from the owner's");
   if (coinProgram !== P.TOKEN && coinProgram !== P.TOKEN22) throw new Error("unknown token program for the coin");
@@ -61,6 +66,8 @@ export function addresses({ keeper, owner, pool, mintX, mintY, coinProgram = P.T
     keeperX: ata(mintX, keeper), keeperY: ata(mintY, keeper),
     keeperWsol: ata(SOL_MINT, keeper),
     ownerCoin: ata(coin, owner),
+    // (only named when on, so a wallet without it gets exactly the policy it always had)
+    ...(limitOrders === true ? { limitOrders: true } : {}),
   };
 }
 
@@ -72,6 +79,7 @@ export function condition(a) {
   const nm = (v) => `${v}.${parsed}.instruction_name`;
   const na = (v, n) => `${v}.${parsed}.named_accounts['${n}']`;
   const toks = list([...new Set([P.TOKEN, a.coinProgram])]); // token programs: classic, plus Token-2022 for such a coin
+  const lo = a.limitOrders === true; // the Sniper's limit orders (beta): off unless the wallet was made with them
   const parts = [
     `activity.kind == 'SIGN_TRANSACTION'`,
     `wallet_account.address == ${q(a.keeper)}`,
@@ -95,9 +103,9 @@ export function condition(a) {
     // and never a transaction that is only a priority fee
     `${ix}.filter(i, i.${prog} != ${q(P.BUDGET)}).count() > 0`,
     // Meteora: only these instructions
-    `${dl}.all(i, ${nm("i")} in ${names(DLMM_OK)})`,
+    `${dl}.all(i, ${nm("i")} in ${names(lo ? [...DLMM_OK, ...DLMM_LIMIT_ORDERS] : DLMM_OK)})`,
     // ...in the owner's pool
-    `${dl}.filter(i, ${nm("i")} in ${names(WITH_PAIR)}).all(i, ${na("i", "lb_pair")} == ${q(a.pool)})`,
+    `${dl}.filter(i, ${nm("i")} in ${names(lo ? [...WITH_PAIR, "place_limit_order", "cancel_limit_order"] : WITH_PAIR)}).all(i, ${na("i", "lb_pair")} == ${q(a.pool)})`,
     // positions are owned and paid for by the keeper
     `${dl}.filter(i, ${nm("i")} == 'initialize_position').all(i, ${na("i", "owner")} == ${q(a.keeper)} && ${na("i", "payer")} == ${q(a.keeper)})`,
     `${dl}.filter(i, ${nm("i")} == 'initialize_bin_array').all(i, ${na("i", "funder")} == ${q(a.keeper)})`,
@@ -110,6 +118,14 @@ export function condition(a) {
     `${dl}.filter(i, ${nm("i")} == 'add_liquidity_by_strategy2').all(i, ${ix}.any(j, j.${prog} == ${q(P.DLMM)} && ${nm("j")} == 'initialize_position' && ${na("j", "position")} == ${na("i", "position")}))`,
     // closing a position sends its rent back to the keeper
     `${dl}.filter(i, ${nm("i")} in ${names(CLOSES)}).all(i, ${na("i", "sender")} == ${q(a.keeper)} && ${na("i", "rent_receiver")} == ${q(a.keeper)})`,
+    ...(lo ? [
+      // limit orders: owned, paid and sent by the keeper, paid from its own token account for this pool's coin or SOL
+      `${dl}.filter(i, ${nm("i")} == 'place_limit_order').all(i, ${na("i", "owner")} == ${q(a.keeper)} && ${na("i", "payer")} == ${q(a.keeper)} && ${na("i", "sender")} == ${q(a.keeper)} && ${na("i", "user_token")} in ${list([a.keeperX, a.keeperY])})`,
+      // cancelled only by the keeper, back into its own token accounts
+      `${dl}.filter(i, ${nm("i")} == 'cancel_limit_order').all(i, ${na("i", "owner")} == ${q(a.keeper)} && ${na("i", "owner_token_x")} == ${q(a.keeperX)} && ${na("i", "owner_token_y")} == ${q(a.keeperY)})`,
+      // an empty order closed by the keeper, its rent back to the keeper
+      `${dl}.filter(i, ${nm("i")} == 'close_limit_order_if_empty').all(i, ${na("i", "owner")} == ${q(a.keeper)} && ${na("i", "rent_receiver")} == ${q(a.keeper)})`,
+    ] : []),
   ];
   // every rule in its own brackets: a rule with || inside must never swallow the rules around it
   return parts.map((r) => `(${r})`).join(" && ");
