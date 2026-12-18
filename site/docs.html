@@ -6,6 +6,9 @@
 <title>Morph docs</title>
 <meta name="description" content="How to use Morph: launch a coin, add Morph liquidity, run the keeper, and how the Swarm, Jarvis and the extras work.">
 <link rel="icon" href="/logo.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0b0a0f">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
@@ -32,7 +35,7 @@
 </nav></header>
 <main class="wrap doc">
   <nav aria-label="Docs sections">
-    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#keeper">3. Run it 24/7</a><a href="#hosted">Run it here</a><a href="#settings">Keeper settings</a><a href="#sol-wall">SOL-only wall (beta)</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#genome">Shape Genome</a><a href="#inherit">Inherited newborns</a><a href="#copy-swarm">Copy-Swarm</a><a href="#router">Multi-pool Router</a><a href="#api">API and webhooks</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#discover">Discover</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#hook">Morph Hook (beta)</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#proofs">Proofs</a><a href="#cli">CLI</a>
+    <a href="#start">Quick start</a><a href="#launch">1. Launch a coin</a><a href="#deploy">2. Add liquidity</a><a href="#positions">My positions</a><a href="#guardian">Guardian</a><a href="#app">Install the app and alerts</a><a href="#keeper">3. Run it 24/7</a><a href="#hosted">Run it here</a><a href="#settings">Keeper settings</a><a href="#sol-wall">SOL-only wall (beta)</a><a href="#swarm">The Swarm</a><a href="#engine">Website engine</a><a href="#jarvis">Jarvis</a><a href="#memory">Memory, quiet and sleep</a><a href="#armor">Armor</a><a href="#instinct">Instinct</a><a href="#genome">Shape Genome</a><a href="#inherit">Inherited newborns</a><a href="#copy-swarm">Copy-Swarm</a><a href="#router">Multi-pool Router</a><a href="#api">API and webhooks</a><a href="#extras">Extras</a><a href="#lp">Anyone can LP</a><a href="#discover">Discover</a><a href="#referrals">Referrals</a><a href="#stats">Stats and proof</a><a href="#dashboard">Your coin's dashboard</a><a href="#evm">EVM chains</a><a href="#hook">Morph Hook (beta)</a><a href="#shapes">How shapes are picked</a><a href="#safety">Safety and limits</a><a href="#proofs">Proofs</a><a href="#cli">CLI</a>
   </nav>
   <article>
     <h2 id="start">Quick start</h2>
@@ -309,6 +312,21 @@ await addWebhook(signer, { owner: window.solana.publicKey.toBase58(), url: "http
       <li><b>With a keeper</b>: a pool your keeper runs is left to the keeper, which has its own protection (Armor and Last Stand) and would put liquidity straight back.</li>
     </ul>
     <p>Guardian is in beta. It reacts in seconds, not instantly, and it can't stop a price from falling: it only stops your position from buying more of the fall.</p>
+
+    <h2 id="app">Install the app and alerts</h2>
+    <p>Morph can be installed as an app. On a computer or Android phone, open the menu and press <b>Install app</b> (it only shows when your browser offers it). On iPhone or iPad, open Morph in Safari, tap <b>Share</b>, then <b>Add to Home Screen</b>. The app is the same site in its own window, with the same wallet steps.</p>
+    <p><b>App alerts</b> (on <a href="/me#alerts">My positions</a>): pick a wallet to watch and Morph shows a notification when:</p>
+    <ul>
+      <li>a position goes out of range (at most once every 30 minutes per pool),</li>
+      <li>Guardian pulls liquidity, or a hosted keeper withdraws,</li>
+      <li>a Truth Card's result vs holding moves by the number of points you choose (1, 2, 5 or 10), or goes from ahead of holding to behind it (or back).</li>
+    </ul>
+    <ul>
+      <li><b>Only while it's open</b>: alerts work while Morph is open in a tab or as the installed app. There is no server push yet, so closing it stops them. It checks about every 2 minutes, every 5 in the background. On phones, it only checks while Morph is on screen.</li>
+      <li><b>Read-only</b>: it uses the public wallet address only, to read your positions, Guardian events and Truth Cards. No keys and no signing. Your settings stay in your browser.</li>
+      <li><b>iPhone and iPad</b>: notifications only work in the Home Screen app, on iOS 16.4 or later.</li>
+      <li>The first check only notes where things stand; you get alerts for changes after that.</li>
+    </ul>
 
     <h2 id="referrals">Referrals</h2>
     <p>Anyone can earn from bringing people to Morph. Get your link at <a href="/refer">/refer</a>: any Morph page with <code>?ref=</code> and your wallet. The first link a visitor opens is remembered in their browser for 60 days.</p>
