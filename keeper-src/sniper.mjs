@@ -327,7 +327,7 @@ export function planSniper(ledger, m, o) {
       if (!(per > 0)) continue;
       actions.push({ type: "place", side: "ask", rung: j, bins: bins.map((id) => ({ id, amount: per })), total: r9(per * bins.length), ref: m.price, floor: floorPx,
         priceLo: binPrice(m, bins[0]), priceHi: binPrice(m, bins[bins.length - 1]),
-        why: `take-profit +${o.tpPcts[j]}% over the bought coin's average cost (${avg.toPrecision(6)} SOL per coin)` });
+        why: `take-profit +${o.tpPcts[j]}% over the bought coin's average cost (${plain(avg)} SOL per coin)` });
       bins.forEach((b) => used.add(b)); slots--; solLeft -= rent;
     }
   } else if (L.coin > 0 && sellable <= 0) why.push("bought coin isn't proven to be in the wallet yet: no take-profit");
@@ -359,7 +359,7 @@ export function planSniper(ledger, m, o) {
       if (!(per > 0)) continue;
       const total = r9(per * bins.length);
       actions.push({ type: "place", side: "bid", rung: i, bins: bins.map((id) => ({ id, amount: per })), total, ref: m.price,
-        priceLo: binPrice(m, bins[0]), priceHi: binPrice(m, bins[bins.length - 1]), why: `buy the dip: -${o.dipPcts[i]}% from ${m.price.toPrecision(6)}` });
+        priceLo: binPrice(m, bins[0]), priceHi: binPrice(m, bins[bins.length - 1]), why: `buy the dip: -${o.dipPcts[i]}% from ${plain(m.price)}` });
       bins.forEach((b) => used.add(b)); slots--; room -= total; solLeft -= total + rent;
     }
   }
@@ -367,6 +367,8 @@ export function planSniper(ledger, m, o) {
   return { actions, why };
 }
 const range = (from, n) => Array.from({ length: n }, (_, k) => from + k);
+/** A number for a log line: plain decimals, never scientific notation (0.00000018, not 1.8e-7), 6 significant digits. */
+export const plain = (x) => (Number.isFinite(x) ? x.toLocaleString("en-US", { maximumSignificantDigits: 6, useGrouping: false }) : String(x));
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Readings and commits (all pure: each returns a new ledger)

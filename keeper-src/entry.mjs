@@ -30,6 +30,9 @@ import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDu
 import { policyOpts, policyStep, policyRemorphed, policyReport, describePolicy } from "./policy.mjs";
 import { remorphOpts, initRemorph, seedLifetime, remorphGate, gateWithRescue, remorphWiden, recordRemorph, recordFailed, recordBlocked, tickOut, batchCost, shapeGeometry, anchorFrom, remorphReport, describeRemorph } from "./remorph.mjs";
 import { legsForHeld } from "../netlify/lib/mix.mjs";
+import { sniperKeeperOpts, describeSniperKeeper, sniperRound, withBackoff } from "./sniperrun.mjs";
+import { sniperReport } from "./sniper.mjs";
+import { dlmmProKeeperOpts, describeDlmmPro, dlmmProRound, dlmmProReport } from "./dlmmprorun.mjs";
 import { solBelowOpts, initLedger, absorb, offerPlan, commitOpen, commitFailed, walletCoin as sbWalletCoin, park, reconcile, sendLegs, solOnlyLegs, wallOf, chaseOf, spentWall, say as sbSay, solBelowReport, describeSolBelow, proveWallet, strictWallet } from "./solbelow.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
@@ -176,6 +179,9 @@ async function main() {
   const rtOpt = routerOpts(cfg); // Multi-pool Router: off unless router.enabled is true
   // SOL-only wall (keeper-src/solbelow.mjs, settings policy.solBelow / policy.reoffer): off = everything as before
   const sbOpt = solBelowOpts(cfg);
+  // Atlas (beta, off by default): the Sniper's limit orders (keeper-src/sniperrun.mjs, settings sniper.enabled) and DLMM
+  // Pro (keeper-src/dlmmprorun.mjs, settings dlmmPro.enabled). Off: nothing of theirs runs, reads, sends or logs.
+  const snOpt = sniperKeeperOpts(cfg), dpOpt = dlmmProKeeperOpts(cfg);
   // Deposit mix (settings "mix": "sol" | "token" | "both"; missing on older keepers = behave exactly as before). Set aside
   // while the SOL-only wall is on: with a mix the site mirrors withdrawn coin above price, which that mode never does.
   const MIX = ["sol", "token", "both"].includes(cfg.mix) && !sbOpt.on ? cfg.mix : null;
@@ -245,6 +251,8 @@ async function main() {
   say(describePump(pgOpt));
   if (sbOpt.on) say(describeSolBelow(sbOpt));
   else if (sbOpt.refused) say(`SOL-only wall (policy.solBelow): not used, ${sbOpt.refused}. Running as if it were off.`);
+  if (snOpt.on || snOpt.refused) say(describeSniperKeeper(snOpt));
+  if (dpOpt.on || dpOpt.refused) say(describeDlmmPro(dpOpt));
   say(MIX ? `Deposit mix: ${MIX === "sol" ? "SOL only" : MIX === "token" ? "tokens only" : "SOL + tokens"}. The keeper never swaps; whatever the wallet holds goes back into the pool (a side with no legs gets mirrored legs). Market-maker coin top-ups ${cfg.marketMaker?.enabled === true ? "on" : "off (turn on with marketMaker.enabled: true)"}. Truth Card scored against holding ${holdBasisFor(MIX) === "mix" ? "the mix you put in" : holdBasisFor(MIX) === "sol" ? "SOL" : "the token"}.`
     : sbOpt.on && cfg.mix ? `Deposit mix "${cfg.mix}": set aside while the SOL-only wall is on (it would put withdrawn coin back above price).` : "Deposit mix: not set in settings (older keeper), so it runs as before.");
   const swapKeys = ["coinTarget", "allowSell", "maxSwapPct"].filter((k) => cfg[k] != null);
@@ -466,6 +474,8 @@ async function main() {
         regime: regimeReport(state.regime) || undefined, economics: ecOpt.enabled ? econReport(state.econ) || undefined : undefined,
         policy: policyReport(state.policy, pOpt) || undefined, mix: MIX || undefined, pumpGuard: pumpReport(state.pumpGuard, pgOpt) || undefined,
         solBelow: solBelowReport(state.solBelow, sbOpt),
+        sniper: snOpt.on ? sniperReport(state.sniper, snOpt, Number(state.sniperPx?.[state.sniperPx.length - 1]?.[1]) || 0) || undefined : undefined,
+        dlmmPro: dpOpt.on ? dlmmProReport(state.dlmmPro, dpOpt) || undefined : undefined,
         remorph: remorphReport(state.remorph, Date.now(), rmOpt, { unclaimedSol: state.feesNowSol || 0 }),
         tape: TAPE.length ? TAPE.slice() : undefined });
       // the server takes reports up to 60 KB: the tape is the first thing to go if a report runs long, then the
@@ -668,7 +678,31 @@ async function main() {
     state = { ...state, bpMigrated: true, bpCenter: mainActive }; saveState(state);
     if (why !== "ladder") say("The Backstop now lives in its own higher-fee pool.");
   }
+  // Atlas: one Sniper or DLMM Pro step at the end of a round, only when nothing else in that round sent a transaction
+  // (their wallet readings must not overlap another move). Their SDK code is loaded on first use, so with both off
+  // none of it is ever loaded.
+  let atlas = null;
+  async function atlasRound(busy) {
+    if (busy) return;
+    const what = snOpt.on ? "Sniper" : "DLMM Pro";
+    const io0 = { get: () => state, put: (patch) => { state = { ...state, ...patch }; saveState(state); }, say };
+    // a step that keeps failing waits 1, 2, 4 … minutes (at most an hour) between tries, said once per wait
+    await withBackoff("atlasHold", { ...io0, now: Date.now(), label: what }, async () => {
+      if (!atlas) {
+        // kept only once every import worked: a failed load is tried again next round, never left half-made
+        const { Connection } = await import("@solana/web3.js");
+        const a = { conn: new Connection(cfg.rpc, "confirmed") };
+        if (snOpt.on) a.sniper = (await import("./sniperchain.mjs")).sniperChain({ rpc: cfg.rpc, me, pool: cfg.pool });
+        if (dpOpt.on) { const m = await import("./dlmmprochain.mjs"); a.pro = m.proLib; a.wallet = m.proWallet(a.conn, me); }
+        atlas = a;
+      }
+      const io = { ...io0, me, signer: key, send: sendSigned, maxPrioritySol: guardOpts().maxPrioritySol };
+      if (snOpt.on) return sniperRound({ ...io, o: snOpt, pool: cfg.pool, coin: cfg.coin || COIN, chain: atlas.sniper });
+      return dlmmProRound({ ...io, o: dpOpt, coin: cfg.coin || COIN, lib: atlas.pro, conn: atlas.conn, wallet: atlas.wallet, legs: state.swarm ? legsOf(state.swarm) : state.baseLegs });
+    });
+  }
   for (;;) {
+    const sent0 = SENT; // Atlas: did anything else send a transaction this round?
     try {
       await retune();
       const pos = await api(`/api/positions?pool=${cfg.pool}&owner=${me}`);
@@ -1113,7 +1147,8 @@ async function main() {
         // Idle SOL sweep: SOL sitting in the wallet above the gas reserve goes back into the shape
         // (not while pool economics says to sit out: no new SOL into a pool that isn't paying)
         let sweep = false;
-        if (!restoring && !ecNow?.sitOut && cfg.walletSolReserve != null && Date.now() - (state.lastSweep || 0) > 60 * 60_000) {
+        // (Atlas on: idle SOL stays in the wallet, where the Sniper's budget or a DLMM Pro open takes it from)
+        if (!restoring && !ecNow?.sitOut && cfg.walletSolReserve != null && !snOpt.on && !dpOpt.on && Date.now() - (state.lastSweep || 0) > 60 * 60_000) {
           const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
           // re-morph dust isn't idle wallet SOL: it goes back as a restore, never as new money against the budget
           const extra = bal ? sweepableSol(bal.sol, Number(cfg.walletSolReserve), state.dust) : 0;
@@ -1561,6 +1596,7 @@ async function main() {
         }
       }
     } catch (e) { say(`Problem: ${e.message}. Trying again next round.`); }
+    if (snOpt.on || dpOpt.on) { try { await atlasRound(SENT > sent0); } catch (e) { try { say(`Atlas step error (skipped this round): ${e?.message || e}`); } catch {} } }
     const waitMs = (state.sleepShape ? Math.max(every, Number(qOpt.sleepCheckEverySeconds) || 180) : every) * 1000;
     // between rounds nothing is in flight: say so (with when the wait ends), so a host (Morph Guardian) that needs to
     // restart this keeper does it here and never in the middle of a re-morph
