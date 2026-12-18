@@ -11,9 +11,13 @@
 //   unsigned:  build_deposit (POST /api/build with pdaPositions, the site's own deposit builder, shaped by a genome
 //              the way /app's one-click deploy lays it out) and build_withdraw (POST /api/manage claim | close).
 // Every unsigned transaction is decoded here before it is handed out: it must carry no signature at all, need exactly
-// one signer (the wallet that asked), touch the pool that was asked for, call only the programs a Morph deposit or
+// one signer (the wallet that asked), touch the pool that was asked for (deposits), call only the programs a Morph deposit or
 // withdrawal uses, and its System / SPL Token instructions may only wrap and unwrap the owner's own SOL (no transfers,
-// approvals or authority changes; accounts close only to the owner). A priority fee above 0.01 SOL is refused too.
+// approvals or authority changes; accounts close only to the owner). Its Meteora DLMM instructions must be ones Morph's
+// own builders make (DLMM_ALLOWED), with the wallet as the position's owner, the signer and the rent receiver, the
+// wallet's own token accounts as where withdrawn money lands, and new bin arrays only where its new positions need them;
+// a deposit's DLMM calls must also name the pool asked for (withdrawals aren't checked against a pool). A priority fee
+// above 0.01 SOL is refused too.
 // Anything else is refused. Every answer is scrubbed of anything shaped like a signature or a secret key, and arguments that look like a
 // private key or seed phrase are refused with a warning.
 import { PublicKey } from "@solana/web3.js";
@@ -150,8 +154,94 @@ export function inspectTx(b64) {
   };
 }
 
+/** The owner's associated token account for `mint` under `tokenProgram` (SPL Token or Token-2022), or null. */
+function ataOf(owner, mint, tokenProgram) {
+  if (tokenProgram !== TOKEN && tokenProgram !== TOKEN22) return null;
+  try {
+    return PublicKey.findProgramAddressSync([new PublicKey(owner).toBuffer(), new PublicKey(tokenProgram).toBuffer(), new PublicKey(mint).toBuffer()], new PublicKey(ATA))[0].toBase58();
+  } catch { return null; }
+}
+
+/**
+ * Meteora DLMM: only the instructions Morph's own deposit (/api/build with pdaPositions) and claim / close
+ * (/api/manage) builders emit with @meteora-ag/dlmm 1.9.14. Keys are Anchor discriminators, sha256("global:<name>")
+ * [0..8], checked against the SDK's IDL by test/mcp.test.mjs. Account slots are the IDL's order. Each rule names the
+ * slots that must be the wallet (who pays, owns the position, signs, gets the rent back) and the token accounts that
+ * must be the wallet's own (where withdrawn liquidity, fees and rewards land). Anything else on DLMM is refused:
+ * initialize_position_by_operator (a position someone else owns or collects the fees of), update_position_operator,
+ * swaps, admin and pool calls, older instruction versions Morph doesn't build, and unknown discriminators.
+ *   wallet: slots that must be the owner; lbPair: the pool's slot, checked only when the caller names a pool (deposits;
+ *   withdrawals aren't given one); ata: [token account, mint, token program] slots;
+ *   dataLen: exact data length (fixed-size args), minData: at least (the args with an empty remaining_accounts_info);
+ *   opens: slot of the position it opens (with owner = the wallet); position: slot of a position it adds liquidity to,
+ *   which must have been opened earlier in this same transaction (so no deposit lands in someone else's position).
+ * initialize_position_pda's position must be the address its own data derives (["position", lb_pair, base,
+ * lower_bin_id, width]), at most POSITION_MAX_BINS wide. initialize_bin_array (rent that never comes back) may only
+ * create a bin array a position opened earlier in the same transaction covers, each once: at most 2 per position.
+ */
+export const BIN_ARRAY_SIZE = 70, POSITION_MAX_BINS = 70; // the SDK's MAX_BIN_ARRAY_SIZE and DEFAULT_BIN_PER_POSITION
+const binArrayIndex = (binId) => Math.floor(binId / BIN_ARRAY_SIZE); // the SDK's binIdToBinArrayIndex (floors negatives)
+const i32le = (v) => { const b = Buffer.alloc(4); b.writeInt32LE(v); return b; };
+const i64le = (v) => { const b = Buffer.alloc(8); b.writeBigInt64LE(v); return b; };
+const pda = (seeds) => PublicKey.findProgramAddressSync(seeds, new PublicKey(DLMM_PROGRAM))[0].toBase58();
+export const DLMM_ALLOWED = {
+  "2e527d92558de499": { name: "initialize_position_pda", accounts: 9, dataLen: 16, wallet: [0, 1, 4], lbPair: 3, opens: 2 },
+  "235613b94ed44bd3": { name: "initialize_bin_array", accounts: 4, dataLen: 16, wallet: [2], lbPair: 0 },
+  "03dd95da6f8d76d5": { name: "add_liquidity_by_strategy2", accounts: 14, minData: 109, wallet: [9], lbPair: 1, ata: [[3, 7, 10], [4, 8, 11]], position: 0 },
+  "cc02c391359191cd": { name: "remove_liquidity_by_range2", accounts: 15, minData: 22, wallet: [9], lbPair: 1, ata: [[3, 7, 10], [4, 8, 11]] },
+  "70bf65ab1c907fbb": { name: "claim_fee2", accounts: 14, minData: 20, wallet: [2], lbPair: 0, ata: [[5, 7, 9], [6, 8, 10]] },
+  "be037f77b2579db7": { name: "claim_reward2", accounts: 10, minData: 28, wallet: [2], lbPair: 0, ata: [[5, 4, 6]] },
+  "3b7cd4765b986e9d": { name: "close_position_if_empty", accounts: 5, dataLen: 8, wallet: [1, 2] },
+  "ae5a2373ba2893e2": { name: "close_position2", accounts: 5, dataLen: 8, wallet: [1, 2] },
+};
+// named refusals for the ones a reviewer would look for first (everything else unlisted is refused as unknown)
+const DLMM_REFUSED = {
+  fbbdbef475fe2394: "opens a position for another wallet (initialize_position_by_operator)",
+  cab8678fb4bf74d9: "changes a position's operator",
+  dbc0ea47bebf6650: "opens a position that needs a second signer", // initialize_position (Morph's MCP path swaps it for the PDA one)
+  "8f13f291d50f6873": "opens a position that needs a second signer", // initialize_position2
+};
+
+/** Why one Meteora DLMM instruction isn't part of a Morph deposit, claim or close for `owner`, or null if fine. */
+function dlmmProblem(ix, { owner, pool, opened, coverable, binArrays }) {
+  const d = ix.data, a = ix.accounts;
+  if (d.length < 8) return "makes a Meteora DLMM call Morph doesn't build";
+  const disc = d.subarray(0, 8).toString("hex");
+  const rule = DLMM_ALLOWED[disc];
+  if (!rule) return DLMM_REFUSED[disc] || "makes a Meteora DLMM call Morph doesn't build";
+  if (a.length < rule.accounts) return `has a Meteora DLMM ${rule.name} with missing accounts`;
+  if (rule.dataLen != null && d.length !== rule.dataLen) return `has a Meteora DLMM ${rule.name} with unexpected data`;
+  if (rule.minData != null && d.length < rule.minData) return `has a Meteora DLMM ${rule.name} with unexpected data`;
+  if (rule.wallet.some((k) => a[k] !== owner)) {
+    return rule.opens != null ? "opens a position owned by someone other than you"
+      : rule.name.startsWith("close") ? "closes a position with its rent going to someone other than you"
+      : `has a Meteora DLMM ${rule.name} for a wallet other than yours`;
+  }
+  if (pool && rule.lbPair != null && a[rule.lbPair] !== pool) return "isn't on the pool you asked for";
+  for (const [acct, mint, prog] of rule.ata || []) {
+    if (a[acct] !== ataOf(owner, a[mint], a[prog])) return "sends tokens to an account that isn't your own";
+  }
+  if (rule.position != null && !opened.has(a[rule.position])) return "adds liquidity to a position this transaction doesn't open for you";
+  if (rule.opens != null) {
+    const lower = d.readInt32LE(8), width = d.readInt32LE(12);
+    if (!(width >= 1 && width <= POSITION_MAX_BINS)) return "opens a position wider than Morph builds";
+    const lbPair = new PublicKey(a[rule.lbPair]).toBuffer(), base = new PublicKey(a[1]).toBuffer();
+    if (a[rule.opens] !== pda([Buffer.from("position"), lbPair, base, i32le(lower), i32le(width)])) return "opens a position at an address that doesn't match its own range";
+    opened.add(a[rule.opens]);
+    for (let k = binArrayIndex(lower); k <= binArrayIndex(lower + width - 1); k++) coverable.add(`${a[rule.lbPair]}:${k}`);
+  }
+  if (rule.name === "initialize_bin_array") {
+    const index = d.readBigInt64LE(8), key = `${a[0]}:${index}`;
+    if (!coverable.has(key)) return "creates a bin array no position in it needs (rent that doesn't come back)";
+    if (binArrays.has(key)) return "creates the same bin array twice";
+    if (a[1] !== pda([Buffer.from("bin_array"), new PublicKey(a[0]).toBuffer(), i64le(index)])) return "creates a bin array at an address that doesn't match its index";
+    binArrays.add(key);
+  }
+  return null;
+}
+
 /** Why one instruction isn't something a Morph deposit, claim or close does with the owner's money, or null if fine. */
-function instructionProblem(ix, i, { owner, wsol, synced }) {
+function instructionProblem(ix, i, { owner, wsol, synced, pool, opened, coverable, binArrays }) {
   const d = ix.data, a = ix.accounts;
   if (ix.program === SYSTEM) {
     // only wrapping SOL: a transfer from the owner into the owner's own wrapped-SOL account, synced in the same transaction
@@ -180,7 +270,8 @@ function instructionProblem(ix, i, { owner, wsol, synced }) {
     if (kind === 3 && d.length === 9) return null; // compute price (the total is checked below)
     return "makes a compute-budget call a Morph transaction doesn't use";
   }
-  return null; // Meteora DLMM and Memo
+  if (ix.program === DLMM_PROGRAM) return dlmmProblem(ix, { owner, pool, opened, coverable, binArrays });
+  return null; // Memo
 }
 
 /**
@@ -201,10 +292,13 @@ export function checkUnsignedTx(b64, owner, { pool = null } = {}) {
   let wsol;
   try { wsol = wsolAccountOf(owner); } catch { return no("has an owner that isn't a wallet address"); }
   const synced = new Set(info.instructions.filter((ix) => (ix.program === TOKEN) && ix.data.length === 1 && ix.data[0] === 17).map((ix) => ix.accounts[0]));
+  const opened = new Set(); // positions an initialize_position_pda for the owner opened earlier in this transaction
+  const coverable = new Set(), binArrays = new Set(); // "pool:index" of bin arrays those positions cover / this transaction creates
   for (const [i, ix] of info.instructions.entries()) {
-    const p = instructionProblem(ix, i, { owner, wsol, synced });
+    const p = instructionProblem(ix, i, { owner, wsol, synced, pool, opened, coverable, binArrays });
     if (p) return no(p);
   }
+  if (binArrays.size > 2 * opened.size) return no("creates more bin arrays than its positions need (rent that doesn't come back)");
   // priority fee: price (micro-lamports per unit) × limit (default 200,000 per instruction, at most 1,400,000)
   const lim = info.instructions.filter((ix) => ix.program === COMPUTE && ix.data[0] === 2).map((ix) => ix.data.readUInt32LE(1));
   const price = info.instructions.filter((ix) => ix.program === COMPUTE && ix.data[0] === 3).map((ix) => ix.data.readBigUInt64LE(1));
@@ -575,6 +669,17 @@ export function verifiedTxs(txs, owner, extra = () => ({}), { pool = null } = {}
   });
 }
 
+/** The distinct bin arrays a set of (already checked) transactions creates with initialize_bin_array. */
+export function newBinArrays(txs) {
+  const out = new Set();
+  for (const b64 of txs) {
+    for (const ix of inspectTx(b64).instructions) {
+      if (ix.program === DLMM_PROGRAM && ix.data.length >= 8 && DLMM_ALLOWED[ix.data.subarray(0, 8).toString("hex")]?.name === "initialize_bin_array") out.add(ix.accounts[1]);
+    }
+  }
+  return out.size;
+}
+
 /** /app's one-click legs: the genome's bands, SOL on the SOL side, the coin on the coin side, nothing else used. */
 export function depositLegs(plan, { solIsY, sol, coin }) {
   const segs = plan.segments;
@@ -641,8 +746,14 @@ async function buildDeposit(a, ctx) {
   if (Array.isArray(built.pda) && built.pda.some((x) => !x)) throw new ToolError("Part of this deposit needs a position key made in your browser, so it can't be handed out here. Use the site link instead.");
   const positions = Array.isArray(built.positions) ? built.positions : [];
   const txs = verifiedTxs(built.txs, a.owner, (i) => ({ position: positions[i] || null }), { pool });
+  const missing = Number.isInteger(bins?.missingBinArrays) ? bins.missingBinArrays : null;
+  // the summary prices new bin arrays from the pool's own count; never hand out more than it said were missing
+  const creates = newBinArrays(built.txs);
+  if (missing != null && creates > missing) {
+    throw new ToolError(`This deposit would create ${creates} new bin array${creates === 1 ? "" : "s"} but the pool showed ${missing} missing, so it wasn't handed out. Build it again, or use the site link instead.`);
+  }
   const risk = riskSummary(await riskP);
-  const n = txs.length, missing = Number.isInteger(bins?.missingBinArrays) ? bins.missingBinArrays : null;
+  const n = txs.length;
   const coinSym = coinMint.slice(0, 4) + "…" + coinMint.slice(-4);
   const signAt = links.app(coinMint, pool, entry.id && entry.id.includes(":") ? entry.id : undefined);
   const gName = plainText(entry.name, 60) || "unnamed";
