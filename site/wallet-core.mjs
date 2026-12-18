@@ -76,14 +76,81 @@ export async function signAll(provider, txs) {
   for (const t of txs) o.push(await provider.signTransaction(t));
   return o;
 }
-/** After the wallet: each Keypair in `keys` that a (legacy) transaction asks for adds its signature. Returns `signed`.
- *  @param {any[]} signed @param {any[]} keys @returns {any[]} */
+/** After the wallet: each Keypair in `keys` that a transaction asks for adds its signature (legacy: partialSign;
+ *  versioned: sign). Returns `signed`. @param {any[]} signed @param {any[]} keys @returns {any[]} */
 export function addKeySigs(signed, keys) {
   const byKey = new Map(keys.map((k) => [k.publicKey.toBase58(), k]));
   for (const t of signed) {
+    if (t?.message?.staticAccountKeys) {
+      const m = t.message;
+      const want = m.staticAccountKeys.slice(0, m.header.numRequiredSignatures).map((k) => byKey.get(k.toBase58())).filter(Boolean);
+      if (want.length) t.sign(want);
+      continue;
+    }
     for (const s of t.signatures) { const k = byKey.get(s.publicKey.toBase58()); if (k) t.partialSign(k); }
   }
   return signed;
+}
+
+// ---------- a batch whose steps depend on each other: one approval per step, each after the one before landed ----------
+// The wallet (Phantom) test-runs every transaction it's asked to sign against the chain as it is at that moment. A step
+// that spends what an earlier step makes (a bond's shape after its lock, a sale after the close that frees the coins,
+// a launch's buy after the create) fails that test-run when both are signed together, and Phantom then shows
+// "This dApp could be malicious". So each step goes to the wallet only once the one before has confirmed, after a short
+// pause so the wallet's own RPC has seen it too.
+export const SETTLE_MS = 1500;
+const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const signedYet = (t) => (t?.message?.staticAccountKeys ? t.signatures : t.signatures.map((s) => s.signature)).some((s) => s && Array.from(s).some((b) => b !== 0));
+
+/** A fresh blockhash on a transaction nothing has signed yet (legacy or versioned); a signed one is left alone.
+ *  get: resolves with { blockhash, lastValidBlockHeight } or null. @param {any} t @param {() => Promise<any>} get */
+export async function freshenTx(t, get) {
+  if (signedYet(t)) return t;
+  const r = await get().catch(() => null);
+  if (!r?.blockhash) return t;
+  if (t?.message?.staticAccountKeys) t.message.recentBlockhash = r.blockhash;
+  else { t.recentBlockhash = r.blockhash; if (r.lastValidBlockHeight) t.lastValidBlockHeight = r.lastValidBlockHeight; }
+  return t;
+}
+/** Morph's mainnet blockhash (the public mainnet RPC refuses browsers). */
+export const siteBlockhash = () => fetch("/api/blockhash").then((x) => (x.ok ? x.json() : null));
+
+/** Relays one signed transaction through /api/send and resolves with its signature once it has confirmed. Throws if it
+ *  failed. @param {any} signed @returns {Promise<string>} */
+export async function relayOne(signed) {
+  const r = await relay([signed.serialize()]);
+  const j = await r.json().catch(() => null);
+  const x = j?.results?.[0];
+  if (!r.ok || !x) throw new Error(j?.error || `the server didn't answer (HTTP ${r.status}); check your wallet on Solscan before retrying`);
+  if (!x.ok) throw new Error(typeof x.err === "string" ? x.err : JSON.stringify(x.err ?? "the transaction failed"));
+  return x.pending ? waitConfirmed(x.sig) : x.sig;
+}
+
+/**
+ * Signs and sends `txs` strictly in order, one wallet approval each, each only after the one before has confirmed.
+ * A step that needs only `owner`'s signature goes through the wallet's own signAndSendTransaction when it has one (pass
+ * no owner to never do that, e.g. on devnet); any other step: the wallet signs first, then `keys` add theirs, then
+ * `send` broadcasts it (resolves with the signature once confirmed). freshen: run on each step before it's signed.
+ * Resolves with the signatures. Throws the first failure with { at: its index, sigs: those that landed }.
+ * @param {{ provider: any, txs: any[], send: (signed: any, i: number) => Promise<string>, owner?: string, keys?: any[],
+ *   freshen?: (t: any) => Promise<any>, onStep?: (i: number) => void, settleMs?: number, sleep?: (ms: number) => Promise<any> }} o
+ * @returns {Promise<string[]>}
+ */
+export async function signEachInOrder({ provider, txs, send, owner = "", keys = [], freshen = async () => {}, onStep = () => {}, settleMs = SETTLE_MS, sleep = pause }) {
+  const sigs = [];
+  for (let i = 0; i < txs.length; i++) {
+    try {
+      if (i > 0 && settleMs > 0) await sleep(settleMs);
+      onStep(i);
+      await freshen(txs[i]);
+      if (owner && canWalletSend(provider, owner, [txs[i]])) sigs.push(await walletSendOne(provider, txs[i]));
+      else sigs.push(await send(addKeySigs([await provider.signTransaction(txs[i])], keys)[0], i));
+    } catch (e) {
+      // a wallet's own error object (e.g. { code: 4001 } on a rejection) is kept, with where it stopped added
+      throw Object.assign(e && typeof e === "object" ? e : new Error(String(e)), { at: i, sigs: sigs.slice() });
+    }
+  }
+  return sigs;
 }
 
 // ---------- the relay ----------

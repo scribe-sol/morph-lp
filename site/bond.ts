@@ -1,6 +1,6 @@
 // /bond: lock liquidity in a Morph Liquidity Bond (simple lock), see a bond, claim its fees, extend it,
 // and after unlock unwind and withdraw. The wallet only signs; this page sends to the cluster itself.
-import { connectWallet, toast, b64ToBytes, signAll, addKeySigs, relay } from "./wallet";
+import { connectWallet, toast, b64ToBytes, relay, signEachInOrder, freshenTx, siteBlockhash } from "./wallet";
 
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)!;
@@ -37,8 +37,9 @@ async function api(body: any) {
 const newKeys = (n = 2) => Array.from({ length: n }, () => solanaWeb3.Keypair.generate());
 const pubs = (keys: any[]) => keys.map((k: any) => k.publicKey.toBase58());
 
-// the wallet signs everything at once, then the page's own position keys (if any) sign; the page sends each
-// transaction in order and waits for it
+// One approval per transaction, in order, each only after the one before has confirmed: placing the shape and sealing
+// spend what the lock makes, so signed all at once the wallet can't test-run them (Phantom then warns "This dApp could
+// be malicious"). The wallet signs first, then the page's own position keys (if any); the page sends each and waits.
 async function signAndSend(b64s: string[], say: (s: string) => void, keys: any[] = [], placed: any[] = []) {
   const conn = new solanaWeb3.Connection(RPC(), "confirmed");
   const txs = b64s.map((b) => solanaWeb3.Transaction.from(b64ToBytes(b)));
@@ -51,23 +52,32 @@ async function signAndSend(b64s: string[], say: (s: string) => void, keys: any[]
   }
   if (placed.some((p: any) => !byKey.has(p.position))) throw new Error("the server placed the shape with a position key this page didn't make; nothing was signed");
   if (!txs.length) throw new Error("the server sent no transactions to sign");
-  // every transaction: one signAllTransactions approval, or one signTransaction at a time, in order
-  const signed = addKeySigs(await signAll(wallet, txs), keys);
-  const sigs: string[] = [];
-  for (const t of signed) {
-    const sig = await sendRaw(conn, t.serialize()).catch((e: any) => { throw Object.assign(new Error(`transaction ${sigs.length + 1} of ${signed.length}: ${e?.message ?? e}`), { at: sigs.length }); });
-    say(`Sent ${sigs.length + 1} of ${signed.length}…`);
-    let done = false;
-    for (let i = 0; i < 60 && !done; i++) {
+  const n = txs.length;
+  const send = async (t: any, i: number) => {
+    const sig = await sendRaw(conn, t.serialize());
+    say(`Sent ${i + 1} of ${n}…`);
+    for (let k = 0; k < 60; k++) {
       const st = CLUSTER === "devnet" ? (await conn.getSignatureStatuses([sig])).value[0] : (await api({ action: "status", sigs: [sig] }).catch(() => ({ statuses: [null] }))).statuses[0];
-      if (st?.err) throw Object.assign(new Error(`transaction ${sigs.length + 1} of ${signed.length} failed on-chain: ${JSON.stringify(st.err)}`), { at: sigs.length });
-      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) done = true;
-      else await new Promise((r) => setTimeout(r, 1500));
+      if (st?.err) throw new Error(`failed on-chain: ${JSON.stringify(st.err)}`);
+      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) return sig as string;
+      await new Promise((r) => setTimeout(r, 1500));
     }
-    if (!done) throw Object.assign(new Error(`not confirmed after 90 seconds: ${sig}`), { at: sigs.length });
-    sigs.push(sig);
+    throw new Error(`not confirmed after 90 seconds: ${sig}`);
+  };
+  try {
+    return await signEachInOrder({
+      provider: wallet, txs, keys, send,
+      // mainnet: a step only the wallet signs goes through its own signAndSendTransaction (devnet: this page sends all)
+      owner: CLUSTER === "devnet" ? "" : me,
+      freshen: (t: any) => freshenTx(t, CLUSTER === "devnet" ? () => conn.getLatestBlockhash("confirmed") : siteBlockhash),
+      onStep: (i: number) => say(n > 1 ? `Approve ${i + 1} of ${n} in your wallet…` : "Approve in your wallet…"),
+    });
+  } catch (e: any) {
+    const at = Number.isInteger(e?.at) ? e.at : 0;
+    // nothing went through yet: the wallet's own error as it was (a declined first approval reads as declined)
+    if (at === 0) throw e;
+    throw Object.assign(new Error(`transaction ${at + 1} of ${n}: ${e?.message ?? e}`), { at });
   }
-  return sigs;
 }
 
 const myBonds = (): string[] => { try { return JSON.parse(localStorage.getItem(`morph_bonds_${CLUSTER}`) || "[]"); } catch { return []; } };
@@ -109,7 +119,7 @@ async function lock() {
     const keys = newKeys();
     const r = await api({ action: "create", dev: me, pool, lockDays: d, coin, sol, depthPct: Number(($("depth") as HTMLInputElement).value) || 25, positionKeys: pubs(keys) });
     bond = r.bond;
-    out.textContent = `Approve ${r.txs.length} transactions in your wallet (lock, place the shape, seal)…`;
+    out.textContent = `Approve ${r.txs.length} transactions in your wallet, one at a time (lock, place the shape, seal)…`;
     const sigs = await signAndSend(r.txs, (s) => (out.textContent = s), keys, r.placed || []);
     remember(r.bond);
     out.innerHTML = `Locked and sealed. Bond <a href="${explorer("address", r.bond)}" target="_blank" rel="noopener">${esc(short(r.bond))}</a> · <a href="${explorer("tx", sigs[0])}" target="_blank" rel="noopener">lock transaction</a>.`;

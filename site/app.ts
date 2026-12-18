@@ -1,4 +1,4 @@
-import { connectWallet, findProvider, toast, canWalletSend, walletSendOne, b64ToBytes, signAll, addKeySigs, relay } from "./wallet";
+import { connectWallet, findProvider, toast, canWalletSend, walletSendOne, b64ToBytes, signAll, addKeySigs, relay, SETTLE_MS } from "./wallet";
 import { getRef } from "./ref";
 import { decode, encode, render, Genes, Shape } from "../src/core/genome.js";
 import { spot, SOL_DEPTHS, TOKEN_DEPTHS, ONE_SIDED_PREFIX } from "../src/core/presets.js";
@@ -15,6 +15,7 @@ import { hostedAvailable, hostedPlan, hostedDeposit, startOptions, signHosted, l
 import { estimateProfit } from "../netlify/lib/profit.mjs";
 import { appLink, linkedPoolFor } from "./app-link.mjs";
 import { genomePlan, BUILD_MAX_LEGS } from "./genome-shape.mjs";
+import { goodToKnow, deploySummaryHtml, severeConfirmHtml, severeFlags } from "./deploy-confirm.mjs";
 
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)!;
@@ -836,9 +837,10 @@ function chainErr(m: string) {
 
 // Sends a batch strictly in order, each confirmed before the next (a re-morph's reopens spend what its withdrawals
 // freed). A transaction that needs only the connected wallet's signature, and has none yet, goes through the wallet's
-// own signAndSendTransaction (Phantom checks and broadcasts it itself). A run of ones that also need a browser-made
-// position key gets one approval, then the keys sign, then each is relayed (walletThenKeys + sendOne). A wallet
-// without signAndSendTransaction sends the whole batch that second way, as before.
+// own signAndSendTransaction (Phantom checks and broadcasts it itself). One that also needs a browser-made position key
+// gets its own approval, then the keys sign, then it's relayed (walletThenKeys + sendOne). A wallet without
+// signAndSendTransaction sends every step that second way. Never two steps in one approval: the wallet test-runs
+// each against the chain as it is, and a step that spends what the one before frees would fail that test-run.
 // Throws only if the very first approval is declined; anything later comes back as failedAt/err (stopped = declined).
 interface BatchResult { sigs: string[]; failedAt: number; err: string; sig: string; stopped: boolean }
 // A fresh blockhash for a transaction nothing has signed yet: a batch sent one step at a time can outlive the one it was
@@ -858,6 +860,8 @@ async function sendBatch(txs: any[], keys: any[], landed: (i: number, sig: strin
     return { sigs, failedAt: i, sig, stopped, err: stopped ? `you stopped in the wallet after ${sigs.length} of ${n} went through` : chainErr(err) };
   };
   for (let i = 0; i < n;) {
+    // after one lands, a short pause so the wallet's own test-run of the next one sees it
+    if (i > 0) await sleep(SETTLE_MS);
     if (solo(txs[i])) {
       progress(`Approve${of(i + 1)} in wallet…`);
       let sent = "";
@@ -870,8 +874,9 @@ async function sendBatch(txs: any[], keys: any[], landed: (i: number, sig: strin
       }
       i++; continue;
     }
-    let j = i + 1;
-    while (j < n && !solo(txs[j])) j++;
+    // one at a time here too: signed together, a later step is test-run against the chain before the earlier one has
+    // changed it, and the wallet can't simulate it (Phantom: "This dApp could be malicious")
+    const j = i + 1;
     progress(`Approve${of(i + 1, j)} in wallet…`);
     let signed: any[];
     for (let k = i; k < j; k++) await freshen(txs[k]);
@@ -916,7 +921,8 @@ async function signAndSend(txs: any[], label: (i: number) => string, log: (h: st
 
 // Coin read: before picking a shape, read the coin the way an LP would. Holders, authorities, trading
 // against liquidity and how hard the price swings set how cautious the shape search is, and the reasons
-// are shown in plain words. Nothing here blocks a deploy except a confirm on real red flags.
+// are shown in plain words. Nothing here blocks a deploy: severe flags (honeypot, live mint or freeze authority) ask
+// first; every flag is listed in the one summary before signing.
 type CoinRead = { lines: string[]; risk: number; flags: string[]; solUsd?: number; ageH?: number; vol24?: number; liq?: number };
 // solIn: the deposit's value in SOL (SOL plus the coin at today's price)
 async function readCoin(token: string, solIn: number): Promise<CoinRead> {
@@ -950,7 +956,7 @@ async function readCoin(token: string, solIn: number): Promise<CoinRead> {
   const ageH = a.launchpad_details?.completed_at ? (Date.now() - Date.parse(a.launchpad_details.completed_at)) / 3_600_000 : NaN;
   if (Number.isFinite(ageH) && ageH < 24) { lines.push(`graduated ${ageH < 1 ? "under an hour" : Math.round(ageH) + "h"} ago`); risk += 0.2; }
   // Entry check: the riskiest times to start an LP are the first day and a half of a coin's life and right after a
-  // sharp drop. Neither blocks the deploy; both ask first.
+  // sharp drop. Neither blocks the deploy; both are listed in the summary before signing.
   if (Number.isFinite(ageH) && ageH < 36) flags.push(`the coin graduated only ${ageH < 1 ? "under an hour" : Math.round(ageH) + " hours"} ago: new coins often fall hard in their first day or two, and liquidity below the price buys all the way down`);
   if (c.length > 73) {
     const ch = c.at(-1)! / c.at(-73)!, coinMove = pool && pool.mintY !== SOL ? 1 / ch - 1 : ch - 1; // last 6h of 5-minute candles, in SOL per coin
@@ -1155,7 +1161,6 @@ async function morphIt() {
     // what the deposit is worth in SOL (the coin at today's price), for the coin read and the pool economics
     const pSol = price > 0 ? (solIsY ? price : 1 / price) : 0; // SOL per coin
     const posSol = solIn + coinIn * pSol;
-    const depTxt = [solIn > 0 ? `${fmt(solIn)} SOL` : "", coinIn > 0 ? `${fmt(coinIn)} ${symC}` : ""].filter(Boolean).join(" + ");
 
     // 2b) read the coin like an LP would: it sets how careful the shape search is
     S.step("Reading the coin");
@@ -1163,12 +1168,14 @@ async function morphIt() {
     if (rd) {
       ($("risk") as HTMLInputElement).value = String(rd.risk); $("riskv").textContent = rd.risk.toFixed(1);
       S.done(`${esc(rd.lines.join(" · ") || "not much data yet")}. Caution set to ${rd.risk.toFixed(1)} of 1.5${rd.risk >= 1 ? ": the search favours shapes that hold up when price runs" : rd.risk <= 0.4 ? ": a busy, steady coin, so tighter shapes are allowed" : ""}.`);
-      // warning signs: ask once, right here, before anything is searched or signed
-      if (rd.flags.length) {
-        const ok = await confirmBox(`<b>Morph found warning signs:</b> ${rd.flags.map(esc).join("; ")}.<br><br>Liquidity in this pool holds the coin, so these risks would be yours too. Deploy anyway?`, { yes: "Deploy anyway", no: "Stop" });
-        if (!ok) throw new Error(`Stopped: ${rd.flags.join("; ")}. Nothing was deposited.`);
-        S.note(`Warning signs (you chose to deploy anyway): ${rd.flags.map(esc).join("; ")}`);
+      // severe flags only (honeypot, live mint or freeze authority): their own confirm, right here, before anything
+      // is searched or signed. Every other warning sign is listed in the one summary before the wallet opens.
+      const severe = severeConfirmHtml(rd.flags, esc);
+      if (severe) {
+        const ok = await confirmBox(severe, { yes: "Deploy anyway", no: "Stop" });
+        if (!ok) throw new Error(`Stopped: ${severeFlags(rd.flags).join("; ")}. Nothing was deposited.`);
       }
+      if (rd.flags.length) S.note(`Good to know: ${rd.flags.map(esc).join("; ")}. These are in the summary before you sign.`);
     } else S.done("couldn't read holder data; using the default caution");
 
     // 3) evolve, then deploy whichever shape scored best on the most recent trading (or the chosen genome's shape)
@@ -1291,6 +1298,8 @@ async function morphIt() {
     const fig = (label: string, v: string | null) => (v == null ? "" : `<span style="display:inline-block;margin-right:12px">${label} <b>${v}</b></span>`);
     const small = (t: string) => `<span style="display:block;font-size:.92em;opacity:.85">${t}</span>`;
     const twoSidedWin = gp ? true : !sideOf(shape);
+    // the profit check (netlify/lib/profit.mjs): fees against running costs, before anything is signed
+    const profit = deployProfit(econ.input, posSol, legs.length);
     const block = [
       `<span style="display:block;margin-top:4px"><b>Pool economics</b></span>`,
       `<span style="display:block">${[
@@ -1302,8 +1311,7 @@ async function morphIt() {
         fig("net", ec.netDayPct != null ? `${pctP(ec.netDayPct)}/day` : null),
         fig("verdict", esc(verdictLabel[ec.verdict] ?? ec.verdict)),
       ].join("")}</span>`,
-      // the profit check (netlify/lib/profit.mjs): fees against running costs, before anything is signed
-      (() => { const p = deployProfit(econ.input, posSol, legs.length); return p ? `<span style="display:block">${esc(p.line)}. ${esc(p.note)}</span>${p.warn ? `<span style="display:block;color:#ff8a80">${esc(p.warn)}</span>` : ""}` : ""; })(),
+      (() => { const p = profit; return p ? `<span style="display:block">${esc(p.line)}. ${esc(p.note)}</span>${p.warn ? small(esc(p.warn)) : ""}` : ""; })(),
       ...[...econ.notes, ...reasonsOf(ec).filter((r) => !/^(Suggested:|Width:)/.test(r))].map((r) => small(esc(r))),
       `<span style="display:block;margin-top:4px">${typeLine}</span>`,
       `<span style="display:block">${widthLine}</span>`,
@@ -1311,17 +1319,9 @@ async function morphIt() {
       twoSidedWin && mix === "token" ? small("You're putting in tokens only, so only the shape's coin side (above the price) is filled: it sells the coin as the price rises. No swap.") : "",
     ].join("");
     S.done(block);
-    // the gate: nothing has been signed for the deposit yet, and nothing is unless these are answered
-    const netTxt = ec.netDayPct != null ? `about ${pctP(ec.netDayPct)} a day after impermanent loss` : "Morph couldn't estimate it from the data available";
-    if (ec.verdict === "no-fees" || type === "sit-out") {
-      const why = ec.verdict === "no-fees" ? (ec.regime === "dead" ? regimeWhy : `It would earn ${netTxt}.`) : regimeWhy;
-      const ok = await confirmBox(`<b>This isn't a fee opportunity right now.</b> ${esc(why)}<br><br>Morph recommends <b>not depositing</b> into this pool now. Press "Deposit anyway" only if you want to go ahead regardless.`, { yes: "Deposit anyway", no: "Don't deposit" });
-      if (!ok) throw new Error("Stopped: Morph recommends not depositing here right now. Nothing was deposited.");
-      S.note("You chose to deposit anyway.");
-    } else if (ec.verdict === "thin") {
-      const ok = await confirmBox(`This pool won't pay much at this size (${esc(netTxt)}). Deploy a minimal position, or skip?<br><br><small>Deploy uses the ${depTxt} you set; for a smaller position, skip and lower it.</small>`, { yes: "Deploy", no: "Skip", focusYes: true });
-      if (!ok) throw new Error("Skipped: this pool won't pay much at this size. Nothing was deposited.");
-    }
+    // no separate stop for the fee read or the warning signs: both go into the one summary below ("Good to know"),
+    // which is the only confirmation before the wallet opens. Nothing is signed unless that is answered.
+    const good = goodToKnow({ flags: rd?.flags ?? [], verdict: ec.verdict, positionType: type, netDayPct: ec.netDayPct ?? null, regime: ec.regime, regimeLine: regimeWhy, profitWarn: profit?.warn ?? null });
 
     S.step("Deploying your liquidity");
     const span = plan.halfWidth * 2 + 1;
@@ -1353,8 +1353,9 @@ async function morphIt() {
       (solLiq > 0 && !solGoes) || (coinNow > 0 && !coinGoes) ? `The shape that won has no ${!solGoes ? "SOL" : "coin"} side, so the ${!solGoes ? "SOL" : "tokens"} you set stay in your wallet.` : "",
       `Meteora also holds about ${(legs.length * RENT_POSITION).toFixed(2)} SOL as a refundable deposit${newArrays ? `, plus about ${(newArrays * RENT_BINARRAY).toFixed(2)} SOL one-time price storage ${created ? "for the new pool" : "for the new price range"}` : ""}${solIn > 0 ? "" : `, paid from the ${bal.sol.toFixed(3)} SOL in your wallet`}. Your wallet will show every transaction.`,
     ].filter(Boolean);
-    const ok = await confirmBox(lines.join("<br><br>"));
-    if (!ok) throw new Error("Stopped before depositing.");
+    // the one confirmation: what happens, then anything worth knowing (warning signs, the fee read)
+    const ok = await confirmBox(deploySummaryHtml(lines, good, esc), { yes: "Deploy", no: "Cancel" });
+    if (!ok) throw new Error("Stopped before depositing. Nothing was deposited.");
     if (quote) {
       S.note("Swapping first…");
       const sr = await fetch("/api/swap", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: pool!.address, user: owner, sol: swapSol, minOutCoin: quote?.minOutCoin }) });

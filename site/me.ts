@@ -1,5 +1,5 @@
 // /me: every DLMM position a wallet holds, with one-click claim / close and links to rebalance or run a keeper.
-import { connectWallet, findProvider, toast, canWalletSend, walletSendOne, b64ToBytes, signAll, relay } from "./wallet";
+import { connectWallet, findProvider, toast, canWalletSend, walletSendOne, b64ToBytes, relay, signEachInOrder, relayOne, SETTLE_MS } from "./wallet";
 import { openPnl, pnlCss } from "./pnl-card";
 import bs58 from "bs58";
 import { settingsMessage, DROPS, WINDOWS } from "../netlify/lib/guardian.mjs";
@@ -47,7 +47,7 @@ function closeBox(html: string, p: any): Promise<{ ok: boolean; sell: boolean }>
     const d = document.createElement("dialog");
     d.style.cssText = "border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);max-width:460px;padding:22px";
     const canSell = !!side && side.amount > 0;
-    d.innerHTML = `<p style="margin-top:0">${html}</p>${canSell ? `<label style="display:flex;gap:10px;align-items:flex-start;margin:12px 0 4px;cursor:pointer"><input type="checkbox" id="sellbox" style="margin-top:4px"><span>Also sell the ${esc(side!.sym)} for SOL<small class="mute" style="display:block">Swapped through Jupiter right after the close. Fails instead of filling more than 3% worse than quoted.</small></span></label><div id="sellq" class="small mute" style="min-height:20px;margin-left:26px"></div>${p.dev ? `<p class="small warn" style="margin:6px 0 0 26px">You launched this coin. Selling dumps your own bag into its pool. Only tick this if you mean it.</p>` : ""}` : ""}<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px"><button class="btn" value="no">Cancel</button><button class="btn primary" value="yes">Continue</button></div>`;
+    d.innerHTML = `<p style="margin-top:0">${html}</p>${canSell ? `<label style="display:flex;gap:10px;align-items:flex-start;margin:12px 0 4px;cursor:pointer"><input type="checkbox" id="sellbox" style="margin-top:4px"><span>Also sell the ${esc(side!.sym)} for SOL<small class="mute" style="display:block">Swapped through Jupiter right after the close lands (a second approval in your wallet). Fails instead of filling more than 3% worse than quoted.</small></span></label><div id="sellq" class="small mute" style="min-height:20px;margin-left:26px"></div>${p.dev ? `<p class="small warn" style="margin:6px 0 0 26px">You launched this coin. Selling dumps your own bag into its pool. Only tick this if you mean it.</p>` : ""}` : ""}<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px"><button class="btn" value="no">Cancel</button><button class="btn primary" value="yes">Continue</button></div>`;
     document.body.append(d);
     const box = d.querySelector("#sellbox") as HTMLInputElement | null, q = d.querySelector("#sellq") as HTMLElement | null;
     box?.addEventListener("change", async () => {
@@ -87,7 +87,7 @@ async function sendOne(tx: any) {
 // A transaction that needs only the connected wallet's signature goes through the wallet's own signAndSendTransaction,
 // one at a time: the wallet runs its own checks and broadcasts it itself (what Phantom asks for). A transaction that
 // needs, or already carries, any other signature keeps the old path: the wallet signs, /api/send broadcasts.
-// (canWalletSend, walletSendOne, signAll and relay: site/wallet-core.mjs)
+// (canWalletSend, walletSendOne, signEachInOrder and relayOne: site/wallet-core.mjs)
 const isRejection = (e: any) => e?.code === 4001 || /reject|denied|cancel/i.test(String(e?.message ?? e));
 const walletSends = (tx: any) => !!wallet && canWalletSend(wallet.provider, wallet.address, [tx]);
 
@@ -162,6 +162,8 @@ async function signAndSend(txB64: string[], step?: (s: string) => void) {
   if (txs.every(walletSends)) {
     const sigs: string[] = [];
     for (const t of txs) {
+      // after one lands, a short pause so the wallet's own test-run of the next sees it
+      if (sigs.length) await new Promise((ok) => setTimeout(ok, SETTLE_MS));
       step?.(txs.length > 1 ? `Approve ${sigs.length + 1} of ${txs.length} in wallet…` : "Approve in wallet…");
       try { sigs.push(await walletSendOne(w, t, () => step?.("Confirming…"))); }
       catch (e: any) {
@@ -172,12 +174,15 @@ async function signAndSend(txB64: string[], step?: (s: string) => void) {
     }
     return sigs;
   }
-  const signed = await signAll(w, txs);
-  const s = await relay(signed.map((t: any) => t.serialize()));
-  const j = await s.json(); const res: any[] = j.results || [];
-  const bad = res.find((x) => !x.ok);
-  if (!s.ok || bad || res.length < signed.length) throw new Error(j.error || (bad ? String(bad.err?.toString?.() ?? JSON.stringify(bad.err)) : "not every transaction was sent"));
-  return res.map((x) => x.sig as string);
+  // a wallet without signAndSendTransaction: still one approval per transaction, each after the one before has
+  // confirmed (signed all at once, a later one can't be test-run against what an earlier one changes)
+  try {
+    return await signEachInOrder({ provider: w, txs, owner: wallet!.address, send: (t: any) => relayOne(t), onStep: (i: number) => step?.(txs.length > 1 ? `Approve ${i + 1} of ${txs.length} in wallet…` : "Approve in wallet…") });
+  } catch (e: any) {
+    const done = e?.sigs?.length || 0;
+    if (!done) throw e;
+    throw new Error(isRejection(e) ? `you stopped after ${done} of ${txs.length} transactions went through. Refresh to see where things stand` : `${e?.message ?? e} (${done} of ${txs.length} had already gone through)`);
+  }
 }
 
 function ruleBox(cur: any): Promise<any | null> {
@@ -322,12 +327,17 @@ async function act(i: number, action: "claim" | "close", btn: HTMLButtonElement)
     : await closeBox(closeText, p);
   if (!choice.ok) return;
   const side = choice.sell ? coinSide(p) : null;
-  // Built up front so one approval covers the close and the sale; sent only after the close has landed.
-  let presigned: any = null, sold = "", sellNote = "";
+  // The sale is built and approved only after the close has landed: signed together with the close, it would sell
+  // coins the wallet doesn't hold yet, the wallet's test-run of it fails, and Phantom warns "This dApp could be malicious".
+  let sold = "", sellNote = "";
   const label = btn.textContent; btn.disabled = true; btn.textContent = "Building…";
+  // what the wallet already holds of the coin before the close: the sale only ever sells what the close added
+  const coinBal = async () => { const r = await fetch(`/api/balance?owner=${wallet.address}&mint=${side!.mint}`); const j = await r.json(); if (!r.ok || !Number.isFinite(Number(j.token))) throw new Error(j.error || "couldn't read the coin balance"); return Number(j.token); };
+  let before = NaN;
+  if (side) before = await coinBal().catch(() => NaN);
   try {
-    // Build, sign and send. If something fails part way (an expired approval, or a wallet safety check
-    // that saw the first transaction change balances), rebuild what's left from the chain and ask again.
+    // Build, sign and send, one approval per transaction, each after the one before has landed. If something fails
+    // part way (e.g. an expired approval), rebuild what's left from the chain and ask again.
     let last = "";
     for (let round = 0; round < 3; round++) {
       btn.textContent = round ? "Retrying…" : "Building…";
@@ -337,47 +347,33 @@ async function act(i: number, action: "claim" | "close", btn: HTMLButtonElement)
         if (round && (r.status === 404 || /no fees to claim/i.test(j.error || ""))) break; // the rest already went through
         throw new Error(j.error || "could not build the transactions");
       }
-      const txs: any[] = j.txs.map((b: string) => solanaWeb3.Transaction.from(b64ToBytes(b)));
-      let swapAt = -1;
-      if (side && round === 0) {
-        btn.textContent = "Quoting the sell…";
-        try { const qt = await jupQuote(side.mint, rawOf(side.amount * 0.98, side.dec)); txs.push(await jupSwapTx(qt, wallet.address)); swapAt = txs.length - 1; }
-        catch (e: any) { sellNote = `The sell couldn't be prepared (${esc(String(e?.message ?? e))}), so only the close runs.`; }
-      }
       btn.textContent = "Approve in wallet…";
-      const w = wallet.provider;
-      const all = await signAll(w, txs);
-      if (swapAt >= 0) presigned = all[swapAt];
-      const signed = swapAt >= 0 ? all.slice(0, swapAt) : all;
-      btn.textContent = "Sending…";
-      const s = await relay(signed.map((t: any) => t.serialize()));
-      const sent = await s.json();
-      const res: any[] = sent.results || [];
-      res.forEach((x) => { if (x.ok && x.sig) last = x.sig; });
-      const bad = res.find((x) => !x.ok);
-      if (s.ok && !bad && res.length >= signed.length) break;
-      const why = sent.error || (bad ? String(bad.err?.toString?.() ?? JSON.stringify(bad.err)) : "not every transaction was sent");
-      if (round === 2) throw new Error(why);
-      toast(`One step didn't go through (${esc(why)}). Rebuilding what's left, approve once more.`, "info");
-      await new Promise((ok) => setTimeout(ok, 2500));
+      try {
+        const sigs = await signAndSend(j.txs, (s) => (btn.textContent = s));
+        if (sigs.length) last = sigs[sigs.length - 1];
+        break;
+      } catch (e: any) {
+        if (isRejection(e) || /you stopped|not confirmed|pending|didn't answer|did not answer/i.test(String(e?.message ?? e)) || round === 2) throw e; // an unknown outcome is never retried: the first one may still land
+        toast(`One step didn't go through (${esc(String(e?.message ?? e))}). Rebuilding what's left, approve once more.`, "info");
+        await new Promise((ok) => setTimeout(ok, 2500));
+      }
     }
-    if (side && !sellNote) {
+    if (side) {
       btn.textContent = "Selling…";
       try {
         if (last && !(await confirmed(last))) throw new Error("the close hasn't confirmed yet");
-        try { if (!presigned) throw new Error("no signed sell"); sold = await sendOne(presigned); }
-        catch {
-          // The pre-signed sale expired or the amount changed: quote again for what actually came back (never more
-          // than came out of the position, so coins already in the wallet are left alone) and ask once more.
-          const bal = await fetch(`/api/balance?owner=${wallet.address}&mint=${side.mint}`).then((x) => x.json());
-          const amt = Math.min(Number(bal.token) || 0, side.amount);
-          if (!(amt > 0)) throw new Error("no coins came back to sell");
-          const qt = await jupQuote(side.mint, rawOf(amt * 0.999, side.dec));
-          toast(`Close done. Approve the sell once more: about ${fmt(Number(qt.outAmount) / 1e9)} SOL, ${impactPct(qt).toFixed(2)}% price impact.`, "info");
-          const t2 = await wallet.provider.signTransaction(await jupSwapTx(qt, wallet.address));
-          sold = await sendOne(t2);
-        }
-      } catch (e: any) { const m = String(e?.message ?? e); sellNote = /reject|denied|cancel/i.test(m) ? "You skipped the sell, so the coins are in your wallet." : `The sell didn't go through (${esc(m)}). The coins are in your wallet.`; }
+        await new Promise((ok) => setTimeout(ok, SETTLE_MS));
+        // quote only what the close added (the balance now minus the balance before it, and never more than came out of
+        // the position), so coins already in the wallet are left alone
+        if (!Number.isFinite(before)) throw new Error("couldn't read the coin balance before the close");
+        const amt = Math.min((await coinBal()) - before, side.amount);
+        if (!(amt > 0)) throw new Error("no coins came back to sell");
+        const qt = await jupQuote(side.mint, rawOf(amt * 0.999, side.dec));
+        toast(`Close done. Approve the sell: about ${fmt(Number(qt.outAmount) / 1e9)} SOL, ${impactPct(qt).toFixed(2)}% price impact.`, "info");
+        const t2 = await jupSwapTx(qt, wallet.address);
+        btn.textContent = "Approve the sell in wallet…";
+        sold = walletSends(t2) ? await walletSendOne(wallet.provider, t2) : await sendOne(await wallet.provider.signTransaction(t2));
+      } catch (e: any) { const m = String(e?.message ?? e); sellNote = /reject|denied|cancel/i.test(m) || e?.code === 4001 ? "You skipped the sell, so the coins are in your wallet." : `The sell didn't go through (${esc(m)}). The coins are in your wallet.`; }
     }
     const link = (sig: string, t: string) => ` <a href="https://solscan.io/tx/${sig}" target="_blank" rel="noopener">${t}</a>`;
     toast(`${action === "claim" ? "Fees claimed" : sold ? "Closed and sold for SOL" : "Closed. Everything is back in your wallet"}.${last ? link(last, "Close on Solscan") : ""}${sold ? link(sold, "Sell on Solscan") : ""}${sellNote ? ` ${sellNote}` : ""}`, sellNote && !sold ? "info" : undefined);

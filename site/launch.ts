@@ -1,4 +1,4 @@
-import { connectWallet, b64ToBytes, signAll, relay } from "./wallet";
+import { connectWallet, b64ToBytes, signEachInOrder, relayOne, freshenTx, siteBlockhash } from "./wallet";
 // Launch flow (pump.fun or Raydium LaunchLab): metadata + unsigned tx(s) from our server,
 // signatures from the new mint key and the user's wallet.
 declare const solanaWeb3: any;
@@ -46,27 +46,22 @@ async function launch(e: Event) {
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || "could not build the launch");
     const txs = (j.txs || [j.tx]).map((t: string) => solanaWeb3.VersionedTransaction.deserialize(b64ToBytes(t)));
-    const mk = mintKp.publicKey.toBase58();
     log("Waiting for your wallet…");
     if (!txs.length) throw new Error("the server sent no transactions to sign");
-    // the wallet signs first (Phantom flags transactions that arrive already signed), then the new coin's key.
-    // Every transaction: one signAllTransactions approval, or one signTransaction at a time, in order (never two prompts at once)
-    const signed = await signAll(wallet, txs);
-    for (const tx of signed) {
-      const keys = tx.message.staticAccountKeys.slice(0, tx.message.header.numRequiredSignatures).map((k: any) => k.toBase58());
-      if (keys.includes(mk)) tx.sign([mintKp]);
-    }
-    log("Sending…");
-    let lastSig = "";
-    for (const st of signed) {
-      const s = await relay([st.serialize()]);
-      const sent = await s.json();
-      if (!s.ok) throw new Error(sent.error || "send failed");
-      const res = sent.results[0];
-      if (!res.ok) throw new Error(typeof res.err === "string" ? res.err : JSON.stringify(res.err));
-      lastSig = res.sig;
-      if (signed.length > 1) await new Promise((ok) => setTimeout(ok, 1500));
-    }
+    // The wallet signs first (Phantom flags transactions that arrive already signed), then the new coin's key.
+    // One approval per transaction, each after the one before has confirmed: a later one (a first buy) spends what the
+    // create makes, and signed together the wallet couldn't test-run it ("This dApp could be malicious").
+    const owner = wallet.publicKey.toString();
+    const sigs = await signEachInOrder({
+      provider: wallet, txs, keys: [mintKp], owner,
+      freshen: (t: any) => freshenTx(t, siteBlockhash),
+      send: (t: any) => { log("Sending…"); return relayOne(t); },
+      onStep: (i: number) => { if (txs.length > 1) log(`Approve ${i + 1} of ${txs.length} in your wallet…`); },
+    }).catch((e: any) => {
+      if (e?.sigs?.length) log(`Your coin was created: <code>${esc(j.mint)}</code> (<a href="${v.page(esc(j.mint))}" target="_blank" rel="noopener">see it on ${v.label}</a>). Don't press Launch again: that would make a second coin.`, "ok");
+      throw Object.assign(new Error(e?.sigs?.length ? `${e?.message ?? e} (${e.sigs.length} of ${txs.length} went through)` : String(e?.message ?? e)), { code: e?.code });
+    });
+    const lastSig = sigs[sigs.length - 1] || "";
     const mint = esc(j.mint);
     log(`Launched. <a href="${v.page(mint)}" target="_blank" rel="noopener">See it on ${v.label}</a> · <a href="https://solscan.io/tx/${esc(lastSig)}" target="_blank" rel="noopener">transaction</a>`, "ok");
     log(`Coin address: <code>${mint}</code>. Once it has some trading history, <a href="/app?pool=${mint}">open it in Morph</a> to evolve a Meteora pool shape for it.`);

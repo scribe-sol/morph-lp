@@ -63,9 +63,10 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
 .profitline{font-size:14.5px;line-height:1.4;display:flex;flex-wrap:wrap;gap:2px 10px;align-items:center;padding:10px 14px;border-radius:var(--radius-s);background:var(--card);border:1px solid var(--line);max-width:760px}
 .profitline .pv{font-weight:600;display:inline-flex;align-items:center;gap:8px}
 .profitline .pv::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;background:var(--mute)}
-.profitline .pv.good::before{background:var(--good)}.profitline .pv.thin::before{background:var(--warn)}.profitline .pv.poor::before{background:var(--bad)}
+.profitline .pv.good::before{background:var(--good)}.profitline .pv.thin::before{background:var(--warn)}.profitline .pv.poor::before{background:var(--warn)}
 .profitline small{color:var(--mute);font-size:13px}
-.profitline .pwarn{flex-basis:100%;margin-top:6px;color:var(--ink);background:var(--bad-soft);border-left:3px solid var(--bad);border-radius:8px;padding:8px 10px;font-size:14px}
+/* calm and neutral: an estimate, not a stop (the facts also go in the one summary before signing) */
+.profitline .pwarn{flex-basis:100%;margin-top:4px;color:var(--mute);font-size:13.5px}
 .msteps{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:8px}
 .msteps li{display:flex;gap:10px;align-items:baseline;font-size:15px}
 .msteps li i{flex:none;width:20px;height:20px;border-radius:50%;border:2px solid var(--line);display:inline-block;transform:translateY(4px)}
