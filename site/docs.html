@@ -128,6 +128,8 @@
         <tr><td>Market maker</td><td>off</td><td>see <a href="#extras">Extras</a></td></tr>
         <tr><td>Backstop's own pool</td><td>off</td><td>pool fee 1–5%</td></tr>
         <tr><td>Last Stand (dev)</td><td>off</td><td>see <a href="#extras">Extras</a></td></tr>
+        <tr><td>Sniper: limit orders (beta, off by default)</td><td>off</td><td>see <a href="#sniper">Extras</a></td></tr>
+        <tr><td>DLMM Pro position (beta, off by default)</td><td>off</td><td>see <a href="#dlmm-pro">Extras</a></td></tr>
       </tbody>
     </table>
     <p><b>Wallet budget.</b> A re-morph only puts back what it took out of your position, plus the share of fees you chose. The one way new SOL from your wallet can go in is the idle-SOL sweep, and the budget caps it: at 0 (the default) the keeper never adds new SOL from your wallet, and above 0 it adds at most that much, ever. My positions shows how much of the budget has been used.</p>
@@ -308,6 +310,11 @@ await addWebhook(signer, { owner: window.solana.publicKey.toBase58(), url: "http
     <p>Moves the Backstop's bands into a second Meteora pool for the same pair with a higher fee (2% by default), so the big moves that reach it pay more. Its positions follow the main pool's price. Creating the pool costs a small SOL fee.</p>
     <h3>Last Stand (dev keepers)</h3>
     <p>When the price bleeds slowly (down 15% over 2 hours by default, with no bounce), it burns coin from the dev wallet. Each burn is sized by the creator fees earned since the last one, capped at 10% of the wallet's coin and spaced at least 15 minutes apart. It never buys, sells or trades. Burned coin is gone for good.</p>
+    <h3 id="sniper">Sniper: limit orders (beta, off by default)</h3>
+    <p>Places Meteora limit orders next to your shape, in the same pool. Dip orders sit a few steps below price and buy coin with SOL if price falls through them. Take-profit orders sit above price and only ever sell coin those dip orders bought, never under what it cost plus a margin. It never sells the coin that was in your wallet when it started, and never has more SOL at risk than its budget (0.25 SOL by default). It always leaves the keeper's gas reserve (at least 0.13 SOL) in the wallet.</p>
+    <p>It is off unless you add <code>"sniper": { "enabled": true }</code> to the keeper's settings.json. It also needs <code>"rpc"</code> (your own Solana RPC URL), because it reads its orders from the chain itself. It stays off next to the SOL-only wall, Market maker, Last Stand or the Backstop's own pool, and on keepers run here (Run it here). While it is on, idle SOL in the wallet is not swept into the pool. To stop it, set <code>"windDown": true</code> inside <code>"sniper"</code> (it cancels its own orders) and then turn it off.</p>
+    <h3 id="dlmm-pro">DLMM Pro position (beta, off by default)</h3>
+    <p>Opens one position with your Morph shape in a Meteora DLMM Pro pool for the same coin and SOL. It only acts when you ask: add <code>"dlmmPro": { "enabled": true, "pool": "&lt;DLMM Pro pool&gt;", "open": { "id": "1", "sol": 0.5, "coin": 0 } }</code> to settings.json (plus <code>"rpc"</code>) and restart the keeper. It puts in at most what you wrote, and always leaves the keeper's gas reserve (at least 0.13 SOL) in the wallet. To close it, add <code>"close": { "id": "2" }</code>: fees and liquidity go back to your wallet. Each id runs once. It does not move the position by itself when price leaves its range; the log says when that happens. Not available on keepers run here, and not together with the Sniper.</p>
 
     <h2 id="lp">Anyone can LP</h2>
     <p>Not just devs: any wallet can paste any coin's address in the <a href="/app">app</a>, choose an amount of SOL and deploy Morph liquidity in one go, then run its own keeper and Swarm. On the keeper page, open <b>Not the dev, or another chain?</b> and add your wallet.</p>
