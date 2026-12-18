@@ -115,6 +115,17 @@
     Access-Control-Allow-Origin = "*"
     Content-Type = "text/javascript; charset=utf-8"
 
+# the installed app's service worker: always checked for a new version (site/sw.js)
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json"
+
 [[headers]]
   for = "/*"
   [headers.values]
