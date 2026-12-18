@@ -12,7 +12,7 @@
 <style>
 .livehead{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;margin:26px 0 6px}
 .livehead h1{font-size:clamp(28px,4.4vw,46px);margin:0}
-.dot{display:inline-flex;align-items:center;gap:8px;font:500 14px Geist,sans-serif;letter-spacing:.06em;color:#fff;background:var(--acc);padding:6px 12px;border-radius:999px}
+.dot{display:inline-flex;align-items:center;gap:8px;font:500 14px Geist,sans-serif;letter-spacing:.06em;color:#fff;background:var(--acc-fill);padding:6px 12px;border-radius:999px}
 .dot i{width:8px;height:8px;border-radius:50%;background:#fff;animation:pulse 1.6s ease-in-out infinite}
 .dot.off{background:#8a8290}.dot.off i{animation:none}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
@@ -21,7 +21,7 @@
 .stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
 .stat small{display:block;color:var(--mute);font-size:13px;margin-bottom:4px}
 .stat b{font:500 22px/1.2 Geist,sans-serif;font-variant-numeric:tabular-nums}
-.stat b.ok{color:var(--acc)}.stat b.warn{color:#b3261e}
+.stat b.ok{color:var(--acc)}.stat b.warn{color:#ff8a80}
 .chartbox{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
 #lchart{width:100%;height:340px;display:block}
 .legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--mute);margin-top:8px}
@@ -67,7 +67,7 @@ table.pos th{color:var(--mute);font-weight:500}
 </head>
 <body>
 <header class="top"><nav class="wrap">
-  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <a href="/" aria-label="Morph home"><img src="/logo-light.png" alt="Morph" width="95" height="44"></a>
   <div><a class="btn primary" href="/app">Start</a><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
 </nav></header>
 <main class="wrap">
@@ -88,7 +88,7 @@ table.pos th{color:var(--mute);font-weight:500}
   <h3 style="margin-top:28px">Ranges</h3>
   <div class="chartbox">
     <canvas id="hchart"></canvas>
-    <div class="legend"><span style="--c:#6a3fd6" id="h-lg-n">ETH side</span><span style="--c:#141216" id="h-lg-c">coin side</span><span style="--c:#b99cff">straddles price (both)</span><span style="--c:#d97706">slow reference price</span><span style="--c:rgba(217,119,6,0.35)">owner's anchor band</span></div>
+    <div class="legend"><span style="--c:#9d74f0" id="h-lg-n">ETH side</span><span style="--c:#efe6d8" id="h-lg-c">coin side</span><span style="--c:#b99cff">straddles price (both)</span><span style="--c:#d97706">slow reference price</span><span style="--c:rgba(217,119,6,0.35)">owner's anchor band</span></div>
   </div>
   <table class="pos"><thead><tr><th>Range (price)</th><th>Ticks</th><th>Weight</th><th>Holds</th></tr></thead><tbody id="h-ranges"><tr><td colspan="4" class="mute">Loading…</td></tr></tbody></table>
   <h3 style="margin-top:28px">Fee</h3>
@@ -120,7 +120,7 @@ table.pos th{color:var(--mute);font-weight:500}
   <section class="tabp" data-panel="liquidity">
   <div class="chartbox">
     <canvas id="lchart"></canvas>
-    <div class="legend"><span style="--c:#6a3fd6">SOL (below price)</span><span style="--c:#141216">coin (above price)</span><span style="--c:#b99cff">price now</span></div>
+    <div class="legend"><span style="--c:#9d74f0">SOL (below price)</span><span style="--c:#efe6d8">coin (above price)</span><span style="--c:#b99cff">price now</span></div>
   </div>
   <h3 style="margin-top:22px">Positions</h3>
   <table class="pos"><thead><tr><th>Range (bins from price)</th><th>Holds</th><th>Fees</th><th>Position</th></tr></thead><tbody id="ptable"><tr><td colspan="4" class="mute">Loading…</td></tr></tbody></table>

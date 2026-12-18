@@ -101,16 +101,16 @@ function draw(from: Ev | null, to: Ev, k: number) {
     const v = va * (1 - ease) + vz * ease; if (v <= 0) continue;
     const h = (v / max) * (base - top), x = (b - lo) * bw;
     const bp = (z?.bp && ease > 0.5) || (a?.bp && ease <= 0.5);
-    g.fillStyle = bp ? "#d68c28" : b < active ? "#6a3fd6" : "#141216";
+    g.fillStyle = bp ? "#d68c28" : b < active ? "#9d74f0" : "#efe6d8";
     g.globalAlpha = 0.35 + 0.65 * Math.max(z ? ease : 0, a ? 1 - ease : 0);
     g.fillRect(x + 0.5, base - h, Math.max(1, bw - 1), h);
   }
   g.globalAlpha = 1;
-  g.strokeStyle = "#141216"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, base + 0.5); g.lineTo(W, base + 0.5); g.stroke();
+  g.strokeStyle = "#efe6d8"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, base + 0.5); g.lineTo(W, base + 0.5); g.stroke();
   const px = (active - lo + 0.5) * bw;
   g.strokeStyle = "#b99cff"; g.lineWidth = 3; g.beginPath(); g.moveTo(px, top - 20); g.lineTo(px, base); g.stroke();
-  g.fillStyle = "#6a3fd6"; g.font = "500 13px Geist, sans-serif"; g.fillText("price", px + 8, top - 8);
-  g.fillStyle = "#5f5864"; g.font = "12px Geist, sans-serif";
+  g.fillStyle = "#9d74f0"; g.font = "500 13px Geist, sans-serif"; g.fillText("price", px + 8, top - 8);
+  g.fillStyle = "#a59dac"; g.font = "12px Geist, sans-serif";
   const l1 = fmt(priceAt(lo)) + " SOL", r1 = fmt(priceAt(hi)) + " SOL";
   g.fillText(l1, 4, H - 6); g.fillText(r1, W - g.measureText(r1).width - 4, H - 6);
 }

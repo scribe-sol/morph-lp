@@ -83,7 +83,7 @@ function build() {
   const d = document.createElement("nav");
   d.id = "morph-drawer"; d.setAttribute("aria-label", "Site menu"); d.inert = true;
   d.innerHTML =
-    `<div class="dh"><a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="83" height="38"></a><button class="dx" type="button" aria-label="Close menu">${svg(`<path d="M6 6l12 12M18 6L6 18"/>`)}</button></div>`
+    `<div class="dh"><a href="/" aria-label="Morph home"><img src="/logo-light.png" alt="Morph" width="83" height="38"></a><button class="dx" type="button" aria-label="Close menu">${svg(`<path d="M6 6l12 12M18 6L6 18"/>`)}</button></div>`
     + `<ul class="dmain">` + MAIN.map(([h, n, s]) => `<li><a class="it big" href="${h}"${cur(h)}><span class="ic">${svg(ICONS[h])}</span><span><b>${esc(n)}</b><small>${esc(s)}</small></span></a></li>`).join("") + `</ul>`
     + `<button class="dmore-t" type="button" aria-expanded="${moreHasCurrent}" aria-controls="morph-more">More pages${svg(`<path d="M6 9l6 6 6-6"/>`)}</button>`
     + `<div class="dmore${moreHasCurrent ? " open" : ""}" id="morph-more">` + MORE.map(([g, items]) => `<p class="dg">${esc(g)}</p><ul>` + items.map(([h, n, s]) => `<li><a class="it" href="${h}"${cur(h)}><b>${esc(n)}</b><small>${esc(s)}</small></a></li>`).join("") + `</ul>`).join("") + `</div>`

@@ -84,7 +84,7 @@ function drawShape() {
     g.fillStyle = s.side === "coin" ? "#7c3aed" : "#c4b5fd";
     g.fillRect(mid + (s.from - 0.5) * px, h - 10 - hh, (s.to - s.from + 1) * px - 2, hh);
   });
-  g.fillStyle = "#111"; g.fillRect(mid - 1, 4, 2, h - 10); g.font = "13px Geist, sans-serif"; g.fillText("price", mid + 6, 16);
+  g.fillStyle = "#efe6d8"; g.fillRect(mid - 1, 4, 2, h - 10); g.font = "13px Geist, sans-serif"; g.fillText("price", mid + 6, 16);
 }
 
 async function sendAll(txs: any[], msgId: string) {

@@ -56,7 +56,7 @@ function closeBox(html: string, p: any): Promise<{ ok: boolean; sell: boolean }>
       try {
         const qt = await jupQuote(side.mint, rawOf(side.amount * 0.98, side.dec));
         const imp = impactPct(qt), sol = Number(qt.outAmount) / 1e9;
-        q.innerHTML = `About <b>${fmt(sol)} SOL</b> for ${fmt(side.amount * 0.98)} ${esc(side.sym)} · price impact <b style="color:${imp > 3 ? "#b3261e" : "inherit"}">${imp.toFixed(2)}%</b>${imp > 3 ? `<br><span style="color:#b3261e">That's a big impact: this pool is thin for a sale this size. You'd get noticeably less than the chart price.</span>` : ""}`;
+        q.innerHTML = `About <b>${fmt(sol)} SOL</b> for ${fmt(side.amount * 0.98)} ${esc(side.sym)} · price impact <b style="color:${imp > 3 ? "#ff8a80" : "inherit"}">${imp.toFixed(2)}%</b>${imp > 3 ? `<br><span style="color:#ff8a80">That's a big impact: this pool is thin for a sale this size. You'd get noticeably less than the chart price.</span>` : ""}`;
       } catch (e: any) { q.textContent = `Can't sell right now: ${String(e?.message ?? e)}. You can still close.`; box.checked = false; }
     });
     d.addEventListener("click", (e) => { const v = (e.target as HTMLButtonElement).value; if (v === "yes" || v === "no") { d.close(); d.remove(); res({ ok: v === "yes", sell: v === "yes" && !!box?.checked }); } });

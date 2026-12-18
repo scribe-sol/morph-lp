@@ -11,7 +11,7 @@ export function toast(html: string, kind: "info" | "err" = "info", ms = 10000) {
     el.setAttribute("role", "status");
     const st = document.createElement("style");
     st.textContent = `#__toast{position:fixed;left:50%;top:76px;transform:translateX(-50%);z-index:9999;max-width:min(560px,calc(100vw - 32px));
-      background:#141216;color:#f4e6d2;font:15px/1.45 Geist,system-ui,sans-serif;padding:12px 40px 12px 16px;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.2);display:none}
+      background:#1b1822;color:#f4e6d2;border:1px solid #28232f;font:15px/1.45 Geist,system-ui,sans-serif;padding:12px 40px 12px 16px;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.2);display:none}
       #__toast.err{background:#5b1d1d}#__toast a{color:#c9b3ff}#__toast button{position:absolute;right:8px;top:6px;background:none;border:0;color:inherit;font-size:20px;cursor:pointer;min-width:28px;min-height:28px}`;
     document.head.appendChild(st);
     document.body.appendChild(el);

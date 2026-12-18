@@ -7,41 +7,41 @@
 <meta name="description" content="Morph adds liquidity to a Meteora pool for any Solana coin, shaped around how the coin really trades. You approve every step in your wallet.">
 <meta property="og:title" content="Morph: liquidity that follows your coin's price">
 <meta property="og:description" content="Liquidity for Solana coins on Meteora, shaped from real trading and moved with the price.">
-<meta name="theme-color" content="#f6efe2">
+<meta name="theme-color" content="#0b0a0f">
 <link rel="icon" href="/logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 <style>
 /* hero */
-.hero{background:var(--paper);color:#120e18;padding:20px 0 56px}
+.hero{background:transparent;color:var(--ink);padding:20px 0 56px}
 .hero .wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:36px;align-items:center}
 .hero h1{font-size:clamp(38px,6.4vw,64px);line-height:1.02;letter-spacing:-.035em;max-width:11ch}
-.hero .lead{font-size:clamp(18px,2.1vw,20.5px);line-height:1.55;color:#4a3f4b;max-width:31em;margin:18px 0 0}
+.hero .lead{font-size:clamp(18px,2.1vw,20.5px);line-height:1.55;color:color-mix(in srgb,var(--ink) 72%,transparent);max-width:31em;margin:18px 0 0}
 .hero .btn-row{margin-top:28px}
-.hero .btn{border-color:#120e18;color:#120e18}
-.hero .btn.primary{background:#7a48c8;border-color:#7a48c8;color:#fff}
-.hero .btn.primary:hover{background:#5f33a6;border-color:#5f33a6}
-.hero .reassure{display:flex;align-items:center;gap:8px;margin:18px 0 0;font-size:15px;color:#5f5560}
-.hero .reassure svg{flex:none;color:#21744a}
+.hero .btn{border-color:color-mix(in srgb,var(--ink) 45%,transparent);color:var(--ink)}
+.hero .btn.primary{background:var(--acc-fill);border-color:var(--acc-fill);color:#fff}
+.hero .btn.primary:hover{background:#8858e6;border-color:#8858e6}
+.hero .reassure{display:flex;align-items:center;gap:8px;margin:18px 0 0;font-size:15px;color:var(--mute)}
+.hero .reassure svg{flex:none;color:var(--good)}
 @media(max-width:480px){.hero .btn-row .btn{flex:1 1 100%}}
 @media(min-width:900px){.hero{padding:36px 0 84px}.hero .wrap{grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:56px}}
 
 /* the live-ish shape window */
-.window{background:#fffaf2;border:1px solid #e4d8c6;border-radius:24px;padding:18px 18px 16px;box-shadow:0 2px 4px rgba(60,32,90,.05),0 30px 60px -30px rgba(60,32,90,.35)}
+.window{background:color-mix(in srgb,var(--card) 92%,transparent);border:1px solid var(--line);border-radius:24px;padding:18px 18px 16px;box-shadow:0 2px 4px rgba(0,0,0,.35),0 30px 70px -30px rgba(120,71,217,.45)}
 .window .wh{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px}
-.window .wh h2{font-size:15.5px;font-weight:600;letter-spacing:0;color:#120e18}
+.window .wh h2{font-size:15.5px;font-weight:600;letter-spacing:0;color:var(--ink)}
 .window .pill{min-width:0}
 #morph{display:block;width:100%;height:clamp(200px,30vw,330px)}
-#morph .sol{fill:#7a48c8}
-#morph .coin{fill:#120e18}
-#morph .ptr{stroke:#120e18;stroke-width:1.5;stroke-dasharray:3 4}
-#morph .ptrtag{fill:#120e18}
-#morph text{font:600 12.5px Geist,sans-serif;fill:#fffaf2}
-.legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin:10px 0 0;padding:12px 2px 0;border-top:1px solid #efe5d5;list-style:none;font-size:14px;color:#5f5560}
+#morph .sol{fill:#8f62ea}
+#morph .coin{fill:#efe6d8}
+#morph .ptr{stroke:#efe6d8;stroke-width:1.5;stroke-dasharray:3 4}
+#morph .ptrtag{fill:#efe6d8}
+#morph text{font:600 12.5px Geist,sans-serif;fill:#0b0a0f}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin:10px 0 0;padding:12px 2px 0;border-top:1px solid var(--line);list-style:none;font-size:14px;color:var(--mute)}
 .legend li{display:flex;align-items:center;gap:8px}
-.legend i{width:12px;height:12px;border-radius:4px;background:#7a48c8}
-.legend li+li i{background:#120e18}
+.legend i{width:12px;height:12px;border-radius:4px;background:#8f62ea}
+.legend li+li i{background:#efe6d8}
 
 .band{padding:64px 0}
 .band+.band{border-top:1px solid var(--line)}
@@ -94,7 +94,7 @@ footer .links{display:flex;flex-wrap:wrap;gap:0 20px}
 </head>
 <body>
 <header class="top"><nav class="wrap">
-  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <a href="/" aria-label="Morph home"><img src="/logo-light.png" alt="Morph" width="95" height="44"></a>
   <div><a class="btn primary" href="/app">Start</a><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
 </nav></header>
 

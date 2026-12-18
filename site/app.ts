@@ -1303,7 +1303,7 @@ async function morphIt() {
         fig("verdict", esc(verdictLabel[ec.verdict] ?? ec.verdict)),
       ].join("")}</span>`,
       // the profit check (netlify/lib/profit.mjs): fees against running costs, before anything is signed
-      (() => { const p = deployProfit(econ.input, posSol, legs.length); return p ? `<span style="display:block">${esc(p.line)}. ${esc(p.note)}</span>${p.warn ? `<span style="display:block;color:#b3261e">${esc(p.warn)}</span>` : ""}` : ""; })(),
+      (() => { const p = deployProfit(econ.input, posSol, legs.length); return p ? `<span style="display:block">${esc(p.line)}. ${esc(p.note)}</span>${p.warn ? `<span style="display:block;color:#ff8a80">${esc(p.warn)}</span>` : ""}` : ""; })(),
       ...[...econ.notes, ...reasonsOf(ec).filter((r) => !/^(Suggested:|Width:)/.test(r))].map((r) => small(esc(r))),
       `<span style="display:block;margin-top:4px">${typeLine}</span>`,
       `<span style="display:block">${widthLine}</span>`,
@@ -1628,7 +1628,7 @@ async function runIt247(coinOverride?: string) {
     const ok = await confirmBox([
       `<b>Run it 24/7</b>`,
       `Morph runs your liquidity for you on our server, 24/7: it adapts the shape to the chart, claims fees and compounds. Your funds sit in a keeper wallet only you can withdraw from; Stop &amp; withdraw any time.`,
-      `<b>You send:</b> ${sendTxt} to your keeper wallet for ${esc(name)}.${est ? `<br><span class="small">${esc(est.line)}. ${esc(est.note)}</span>` : ""}${est?.warn ? `<br><span class="small" style="color:#b3261e">${esc(est.warn)}</span>` : ""}`,
+      `<b>You send:</b> ${sendTxt} to your keeper wallet for ${esc(name)}.${est ? `<br><span class="small">${esc(est.line)}. ${esc(est.note)}</span>` : ""}${est?.warn ? `<br><span class="small" style="color:#ff8a80">${esc(est.warn)}</span>` : ""}`,
       deployedHere ? `<span class="small mute">The liquidity you deployed from this page stays in your wallet; this is a separate deposit.</span>` : "",
       `<span class="small mute">${asks}</span>`,
     ].filter(Boolean).join("<br><br>"), { yes: plan.sign ? "Start" : "Send deposit", no: "Not now", focusYes: true });

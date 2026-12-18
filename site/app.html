@@ -35,7 +35,7 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
 </head>
 <body>
 <header class="top"><nav class="wrap">
-  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <a href="/" aria-label="Morph home"><img src="/logo-light.png" alt="Morph" width="95" height="44"></a>
   <div><button class="btn" id="wallet">Connect wallet</button><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
 </nav></header>
 
@@ -71,8 +71,8 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
 .msteps li i{flex:none;width:20px;height:20px;border-radius:50%;border:2px solid var(--line);display:inline-block;transform:translateY(4px)}
 .msteps li.active i{border-color:var(--acc);border-top-color:transparent;animation:spin 0.8s linear infinite}
 .msteps li.done i{background:var(--acc);border-color:var(--acc)}
-.msteps li.err i{background:#b3261e;border-color:#b3261e}
-.msteps li.err{color:#b3261e}
+.msteps li.err i{background:#ff8a80;border-color:#ff8a80}
+.msteps li.err{color:#ff8a80}
 .msteps li small{color:var(--mute)}
 @keyframes spin{to{transform:translateY(4px) rotate(360deg)}}
 .mf{display:flex;flex-direction:column;gap:6px}
@@ -108,8 +108,8 @@ select{font:16px Geist,sans-serif;min-height:46px;padding:0 10px;border-radius:8
 #hosted247 h3{margin:0 0 4px}
 .hcard{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0 0}
 .hhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.hpill{margin-left:auto;font-size:13px;padding:4px 10px;border-radius:999px;background:#e9ddff;color:var(--acc);white-space:nowrap}
-.hpill.ok{background:#d8f0e1;color:#1d7a46}.hpill.bad{background:#f6dcd8;color:#b3261e}
+.hpill{margin-left:auto;font-size:13px;padding:4px 10px;border-radius:999px;background:#2b2140;color:var(--acc);white-space:nowrap}
+.hpill.ok{background:#16301f;color:#7fd6a2}.hpill.bad{background:#3a1916;color:#ff8a80}
 .hstats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
 .hstats small{display:block;color:var(--mute);font-size:13px}
 .hstats strong{font:500 clamp(18px,2.6vw,24px)/1.2 Geist;font-variant-numeric:tabular-nums}

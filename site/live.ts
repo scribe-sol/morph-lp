@@ -72,14 +72,14 @@ function draw(depth: number[], sideY: number[], ranges: [number, number][]) {
     const v = depth[i]; if (v <= 0) continue;
     const h = (v / max) * (base - top), x = (i - lo) * bw;
     const yShare = depth[i] > 0 ? Math.min(1, sideY[i] / depth[i]) : 0;
-    g.fillStyle = "#141216"; g.fillRect(x + 1, base - h, Math.max(1, bw - 2), h);
-    if (yShare > 0) { g.fillStyle = "#6a3fd6"; g.fillRect(x + 1, base - h * yShare, Math.max(1, bw - 2), h * yShare); }
+    g.fillStyle = "#efe6d8"; g.fillRect(x + 1, base - h, Math.max(1, bw - 2), h);
+    if (yShare > 0) { g.fillStyle = "#9d74f0"; g.fillRect(x + 1, base - h * yShare, Math.max(1, bw - 2), h * yShare); }
   }
-  g.strokeStyle = "#141216"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, base + 0.5); g.lineTo(W, base + 0.5); g.stroke();
+  g.strokeStyle = "#efe6d8"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, base + 0.5); g.lineTo(W, base + 0.5); g.stroke();
   const px = (70 - lo + 0.5) * bw;
   g.strokeStyle = "#b99cff"; g.lineWidth = 3; g.beginPath(); g.moveTo(px, top - 18); g.lineTo(px, base); g.stroke();
-  g.fillStyle = "#6a3fd6"; g.font = "500 13px Geist, sans-serif"; g.fillText("price now", px + 8, top - 6);
-  g.fillStyle = "#5f5864"; g.font = "12px Geist, sans-serif";
+  g.fillStyle = "#9d74f0"; g.font = "500 13px Geist, sans-serif"; g.fillText("price now", px + 8, top - 6);
+  g.fillStyle = "#a59dac"; g.font = "12px Geist, sans-serif";
   g.fillText(`${lo - 70} bins`, 4, H - 4); const r = `+${hi - 70} bins`; g.fillText(r, W - g.measureText(r).width - 4, H - 4);
   void ranges;
 }
@@ -142,7 +142,7 @@ async function radar() {
     const top = (r.top || []).map((o: any) => `<tr><td><a href="https://solscan.io/account/${esc(o.owner)}" target="_blank" rel="noopener">${esc(short(o.owner))}</a>${o.dev ? " <small>(launched the coin)</small>" : ""}</td><td>${fmt(o.valueSol)} SOL</td><td>${o.sharePct}%</td><td>${o.lockedSol > 0 ? `${fmt(o.lockedSol)} SOL` : "none"}</td></tr>`).join("");
     const bonded = (r.bonds || []).map((b: any) => `<p style="margin:4px 0"><b style="background:#2e7d32;color:#fff;padding:1px 8px;border-radius:9px">Bonded</b> ${fmt(b.valueSol)} SOL locked for ${b.lockDays} days, unlocks ${esc(new Date(b.unlockAt).toISOString().slice(0, 10))}. Nobody can withdraw it before then; the keeper can still reshape it.</p>`).join("");
     const tb = document.getElementById("truthbond"); if (tb) tb.innerHTML = bonded;
-    $("radar").innerHTML = `${bonded}${(r.flags || []).map((f: string) => `<p style="color:#b3261e;margin:4px 0">⚠ ${esc(f)}</p>`).join("")}${(r.notes || []).map((n: string) => `<p style="margin:4px 0">${esc(n)}</p>`).join("")}
+    $("radar").innerHTML = `${bonded}${(r.flags || []).map((f: string) => `<p style="color:#ff8a80;margin:4px 0">⚠ ${esc(f)}</p>`).join("")}${(r.notes || []).map((n: string) => `<p style="margin:4px 0">${esc(n)}</p>`).join("")}
       ${!(r.flags || []).length ? `<p style="margin:4px 0">No red flags right now.</p>` : ""}
       <p class="mute" style="margin:4px 0">${fmt(r.totalSol)} SOL of liquidity in ${r.positions} positions from ${r.wallets} wallet${r.wallets === 1 ? "" : "s"}. Mint authority ${r.mintAuthority ? "live" : "revoked"}, freeze authority ${r.freezeAuthority ? "live" : "revoked"}.${r.watchingSince ? ` Watching for slow withdrawals since ${esc(r.watchingSince)}.` : ""}</p>
       ${top ? `<table class="pos" style="margin-top:8px"><thead><tr><th>Wallet</th><th>Liquidity</th><th>Share</th><th>Locked</th></tr></thead><tbody>${top}</tbody></table>` : ""}`;
@@ -381,14 +381,14 @@ function headline(t: any) {
 function cardImage(t: any, rg: any) {
   const c = document.createElement("canvas"); c.width = 1200; c.height = 675;
   const g = c.getContext("2d")!;
-  g.fillStyle = "#f2e2cd"; g.fillRect(0, 0, 1200, 675);
-  const ink = "#141216", acc = "#6a3fd6", mute = "#5f5864";
+  g.fillStyle = "#0b0a0f"; g.fillRect(0, 0, 1200, 675);
+  const ink = "#efe6d8", acc = "#9d74f0", mute = "#a59dac";
   const done = (logo?: HTMLImageElement) => {
     if (logo) g.drawImage(logo, 60, 48, 190, 190 * logo.height / logo.width);
     g.fillStyle = ink; g.font = "700 46px Geist, sans-serif"; g.fillText(`${sym} Truth Card`, 290, 100);
     g.fillStyle = mute; g.font = "24px Geist, sans-serif"; g.fillText(`Morph liquidity vs simply holding · since ${new Date(t.since).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}`, 290, 140);
     const H = headline(t);
-    g.fillStyle = H.vs >= 0 ? acc : "#b3261e"; g.font = "700 96px Geist, sans-serif";
+    g.fillStyle = H.vs >= 0 ? acc : "#ff8a80"; g.font = "700 96px Geist, sans-serif";
     g.fillText(`${sgn(H.vs)} SOL`, 60, 320);
     g.fillStyle = mute; g.font = "28px Geist, sans-serif"; g.fillText(`${H.basis ? H.label.replace("the coin", sym) : "vs holding"}${H.pct != null ? ` (${sgn(H.pct, 2)}%)` : ""}`, 64, 365);
     const cells: [string, string][] = [["Value now", `${fmt(t.valueSol)} SOL`], ["Holding instead", `${fmt(H.hold)} SOL`], ["LP fees earned", `${fmt(t.feesSol)} SOL`],
@@ -401,7 +401,7 @@ function cardImage(t: any, rg: any) {
     g.fillStyle = acc; g.font = "500 24px Geist, sans-serif"; g.fillText("morphliquidity.fun/live", 60, 640);
     c.toBlob((b) => { if (!b) return; const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `${sym}-truth-card.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10_000); });
   };
-  const img = new Image(); img.onload = () => done(img); img.onerror = () => done(); img.src = "/logo.png";
+  const img = new Image(); img.onload = () => done(img); img.onerror = () => done(); img.src = "/logo-light.png";
 }
 function memory(m: any) {
   if (!m) return;
@@ -585,8 +585,8 @@ function drawHookChart(s: any) {
   // the owner's anchor band, behind the ranges
   if (ab && isFinite(ab.tickLower) && isFinite(ab.tickUpper)) {
     const x0 = X(ab.tickLower), x1 = X(ab.tickUpper);
-    g.fillStyle = s.anchor?.spotInBand === false ? "rgba(179,38,30,0.08)" : "rgba(217,119,6,0.10)"; g.fillRect(Math.min(x0, x1), top - 4, Math.abs(x1 - x0), base - top + 4);
-    g.fillStyle = "#b45309"; g.font = "12px Geist, sans-serif"; g.fillText(s.anchor?.spotInBand === false ? "anchor band (price outside)" : "anchor band", Math.min(x0, x1) + 4, base - 6);
+    g.fillStyle = s.anchor?.spotInBand === false ? "rgba(255,138,128,0.12)" : "rgba(217,119,6,0.10)"; g.fillRect(Math.min(x0, x1), top - 4, Math.abs(x1 - x0), base - top + 4);
+    g.fillStyle = "#f59e0b"; g.font = "12px Geist, sans-serif"; g.fillText(s.anchor?.spotInBand === false ? "anchor band (price outside)" : "anchor band", Math.min(x0, x1) + 4, base - 6);
   }
   for (const b of bars) {
     const v = b.liquidity || b.weightBps, h = (v / mx) * (base - top);
@@ -594,23 +594,23 @@ function drawHookChart(s: any) {
     const above = s.tick != null && b.tickLower > s.tick, below = s.tick != null && b.tickUpper <= s.tick;
     // above the current tick a range holds only currency0, below only currency1
     const holdsNative = (above && s.coinIs === 1) || (below && s.coinIs === 0), holdsCoin = (above && s.coinIs === 0) || (below && s.coinIs === 1);
-    g.fillStyle = holdsNative ? "#6a3fd6" : holdsCoin ? "#141216" : "#b99cff";
+    g.fillStyle = holdsNative ? "#9d74f0" : holdsCoin ? "#efe6d8" : "#b99cff";
     g.fillRect(x, base - h, w, h);
   }
-  g.strokeStyle = "#141216"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, base + 0.5); g.lineTo(W, base + 0.5); g.stroke();
+  g.strokeStyle = "#efe6d8"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, base + 0.5); g.lineTo(W, base + 0.5); g.stroke();
   const pAt = (t: number) => coinPriceAtTick(t, s.coinIs, s.coin.decimals, s.native.decimals);
-  g.fillStyle = "#5f5864"; g.font = "12px Geist, sans-serif";
+  g.fillStyle = "#a59dac"; g.font = "12px Geist, sans-serif";
   const left = fmtNum(pAt(s.coinIs === 1 ? max : min)), right = fmtNum(pAt(s.coinIs === 1 ? min : max));
   g.fillText(left, 4, H - 4); g.fillText(right, W - g.measureText(right).width - 4, H - 4);
   if (s.tick != null) {
     const px = X(s.tick);
     g.strokeStyle = "#b99cff"; g.lineWidth = 3; g.beginPath(); g.moveTo(px, top - 18); g.lineTo(px, base); g.stroke();
-    g.fillStyle = "#6a3fd6"; g.font = "500 13px Geist, sans-serif"; g.fillText("price now", Math.min(px + 8, W - 70), top - 6);
+    g.fillStyle = "#9d74f0"; g.font = "500 13px Geist, sans-serif"; g.fillText("price now", Math.min(px + 8, W - 70), top - 6);
   }
   if (s.reference?.tick != null) {
     const rx = X(s.reference.tick);
     g.strokeStyle = "#d97706"; g.lineWidth = 2; g.setLineDash?.([5, 4]); g.beginPath(); g.moveTo(rx, top - 4); g.lineTo(rx, base); g.stroke(); g.setLineDash?.([]);
     g.fillStyle = "#d97706"; g.font = "12px Geist, sans-serif"; g.fillText("reference", Math.min(rx + 6, W - 64), top + 10);
   }
-    if (!bars.length) { g.fillStyle = "#5f5864"; g.font = "14px Geist, sans-serif"; g.fillText("No ranges yet", 12, top + 20); }
+    if (!bars.length) { g.fillStyle = "#a59dac"; g.font = "14px Geist, sans-serif"; g.fillText("No ranges yet", 12, top + 20); }
 }

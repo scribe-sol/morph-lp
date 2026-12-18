@@ -151,7 +151,7 @@ dialog.pnl::backdrop{background:#0006}
 .pnl .pc{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin:12px 0 4px;font-size:14px}
 .pnl .seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;overflow:hidden}
 .pnl .seg button{border:0;background:none;padding:7px 14px;font:500 14px Geist,sans-serif;cursor:pointer;color:var(--ink)}
-.pnl .seg button.on{background:var(--acc);color:#fff}.pnl .seg button:disabled{opacity:.4;cursor:default}
+.pnl .seg button.on{background:var(--acc-fill);color:#fff}.pnl .seg button:disabled{opacity:.4;cursor:default}
 .pnl .pn{font-size:13px;margin:8px 0 12px}
 .pnl .pa{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
 `;

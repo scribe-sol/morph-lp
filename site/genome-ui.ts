@@ -92,14 +92,14 @@ export const GENOME_CSS = `
 .gpick .grow3{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
 .gpick select{min-height:40px;max-width:100%;flex:1;min-width:220px}
 .gpick .gsel{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
-.gpick .gprob{color:#8a5a00;font-size:13px;margin:6px 0 0;padding-left:18px}
+.gpick .gprob{color:var(--warn);font-size:13px;margin:6px 0 0;padding-left:18px}
 .gshape{display:grid;gap:6px;margin:8px 0;max-width:520px}
 .grow2{display:grid;grid-template-columns:80px 1fr 80px 56px;gap:8px;align-items:center;font-size:14px;font-variant-numeric:tabular-nums}
 .grow2 b{font-weight:500}.gpct{text-align:right;color:var(--acc)}
 .gbar{height:8px;border-radius:4px;background:var(--line);overflow:hidden}.gbar i{display:block;height:100%;background:var(--acc)}
 .gpick small,.gcard small{display:block;line-height:1.4}
 .gpick .mono,.gcard .mono{font-family:ui-monospace,monospace;font-size:.95em}
-.gpick .warn{color:#b3261e}
+.gpick .warn{color:#ff8a80}
 .gopt{display:flex;align-items:flex-start;gap:8px;font-size:15px;margin-top:10px}
 .gopt input{width:18px;height:18px;margin-top:2px;accent-color:var(--acc);flex:none}
 .gopt small{display:block;color:var(--mute);font-size:13px;line-height:1.35}

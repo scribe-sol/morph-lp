@@ -12,7 +12,7 @@
 <style>
 .livehead{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;margin:26px 0 6px}
 .livehead h1{font-size:clamp(28px,4.4vw,46px);margin:0}
-.dot{display:inline-flex;align-items:center;gap:8px;font:500 14px Geist,sans-serif;letter-spacing:.06em;color:#fff;background:var(--acc);padding:6px 12px;border-radius:999px}
+.dot{display:inline-flex;align-items:center;gap:8px;font:500 14px Geist,sans-serif;letter-spacing:.06em;color:#fff;background:var(--acc-fill);padding:6px 12px;border-radius:999px}
 .dot i{width:8px;height:8px;border-radius:50%;background:#fff;animation:pulse 1.6s ease-in-out infinite}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
 .totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:18px 0}
@@ -20,13 +20,13 @@
 .stat small{display:block;color:var(--mute);font-size:13px;margin-bottom:4px}
 .stat b{font:500 24px/1.2 Geist,sans-serif;font-variant-numeric:tabular-nums}
 .stat span{display:block;color:var(--mute);font-size:13px;margin-top:4px}
-.tabs{display:flex;gap:6px;margin:6px 0 4px}.tabs button{font:500 14px Geist,sans-serif;padding:7px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);cursor:pointer}.tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.tabs{display:flex;gap:6px;margin:6px 0 4px}.tabs button{font:500 14px Geist,sans-serif;padding:7px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);cursor:pointer}.tabs button.on{background:var(--acc-fill);color:#fff;border-color:var(--acc-fill)}
 table.m{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0 18px}
 .m th{text-align:left;color:var(--mute);font-weight:400;font-size:12px;padding:8px 6px;border-bottom:1px solid var(--line)}
 .m td{padding:10px 6px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums;vertical-align:top}
 .m td small{color:var(--mute);display:block;font-size:12px}
 .bar{position:relative;height:8px;background:var(--line);border-radius:99px;min-width:90px;margin-top:6px}.bar i{position:absolute;top:0;height:100%;border-radius:99px}.bar em{position:absolute;left:50%;top:-3px;width:1px;height:14px;background:var(--mute)}
-.pos{color:#1d7a46}.neg{color:#b3261e}
+.pos{color:#7fd6a2}.neg{color:#ff8a80}
 .tw{overflow-x:auto}
 .note{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:10px 0 24px;font-size:15px}
 h2{margin-top:34px}
@@ -34,7 +34,7 @@ h2{margin-top:34px}
 </head>
 <body>
 <header class="top"><nav class="wrap">
-  <a href="/" aria-label="Morph home"><img src="/logo.png" alt="Morph" width="95" height="44"></a>
+  <a href="/" aria-label="Morph home"><img src="/logo-light.png" alt="Morph" width="95" height="44"></a>
   <div><a class="btn primary" href="/app">Start</a><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
 </nav></header>
 <main class="wrap">

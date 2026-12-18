@@ -9,7 +9,7 @@ const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 // a bar centred on zero: right and accent for beating holding, left and red for trailing it
 const bar = (pct: number, scale = 10) => {
   const w = Math.min(50, (Math.abs(pct) / scale) * 50);
-  return `<div class="bar"><em></em><i style="${pct >= 0 ? `left:50%;width:${w}%;background:var(--acc)` : `right:50%;width:${w}%;background:#b3261e`}"></i></div>`;
+  return `<div class="bar"><em></em><i style="${pct >= 0 ? `left:50%;width:${w}%;background:var(--acc)` : `right:50%;width:${w}%;background:#ff8a80`}"></i></div>`;
 };
 
 // the keeper owner's own benchmark (holding SOL, the coin, or the mix put in), shown under the 50/50 numbers
