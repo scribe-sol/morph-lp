@@ -225,7 +225,7 @@ const VALID = {
 const INVALID = {
   discover: [{ limit: 0 }, { limit: 16 }, { limit: 2.5 }, { maxTop10: 0 }, { minMc: -1 }, { minMc: "big" }, { extra: 1 }],
   coin_lookup: [{}, { mint: "junk" }, { mint: MINT, owner: "x" }, { mint: SECRET_B58 }, { mint: MINT, pool: POOL }],
-  pool_info: [{}, { pool: "0x1234" }, { pool: POOL + "1" }, { pool: 5 }],
+  pool_info: [{}, { pool: "0x1234" }, { pool: POOL + "11" }, { pool: 5 }],
   keeper_status: [{}, { pool: "nope" }, { pool: POOL, owner: "nope" }],
   truth_card: [{}, { pool: POOL, owner: 1 }],
   project_stats: [{ anything: true }],
