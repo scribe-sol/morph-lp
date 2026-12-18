@@ -9,6 +9,8 @@
 // signer; the response then has pda: [bool per tx] (true = wallet-only, no position key signs; positionKeys[i] unused).
 // A leg that can't (wider than 70 bins, or every nearby address taken) keeps the position-key path, with positionKeys.
 // simulate: true (testing only) adds simulation: [{ err, unitsConsumed, logs, signers }] per tx and registers nothing.
+// register: false builds the same transactions but doesn't note the coin on Morph's coins list or take a referral
+// (the MCP server sends it: its transactions may never be signed). Left out, the coin is registered as before.
 import { PublicKey } from "@solana/web3.js";
 import { connection, handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
 import { creatorOf, requireDev } from "../lib/creator.mjs";
@@ -17,6 +19,23 @@ import { referCoin } from "../lib/referral.mjs";
 import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
 import { buildDeposit } from "../lib/deposit.mjs";
 import { simulateAll } from "../lib/pdapos.mjs";
+
+/**
+ * After a build: note the coin on Morph's coins list, and remember a referral (first come, once). register: false
+ * (the MCP server, which hands out transactions that may never be signed) skips both; the site's default is unchanged.
+ * Only the coin's own dev can bring it in through a referral link, so nobody can claim a coin's referral by building for it.
+ */
+export async function registerBuild(body, { pool, owner, mintX, mintY }, deps = {}) {
+  if (body?.register === false) return { registered: false };
+  const { register = registerCoin, refer = referCoin, creatorOfCoin = async (mint) => creatorOf(await connection(), new PublicKey(mint)) } = deps;
+  await register({ pool, owner, mintX, mintY });
+  if (body.ref) {
+    const SOLM = "So11111111111111111111111111111111111111112", coin = mintX === SOLM ? mintY : mintX;
+    const { creator } = await creatorOfCoin(coin).catch(() => ({}));
+    if (creator && creator === owner) await refer(coin, owner, String(body.ref));
+  }
+  return { registered: true };
+}
 
 export default handle(async (req) => {
   if (req.method !== "POST") throw new HttpError(405, "POST only");
@@ -48,14 +67,7 @@ export default handle(async (req) => {
   if (body.simulate === true) {
     return { activeBinId: r.activeBinId, txs, positions, legIndex, guardian: wantGuardian, guardianLater, ...(pdaPositions ? { pda: r.pda } : {}), simulation: await simulateAll(conn, r.txs) };
   }
-  await registerCoin({ pool: dlmm.pubkey.toBase58(), owner: user.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
-  // referral link: remember who brought this coin to Morph (first come, once)
-  // only the coin's own dev can bring it in through a link, so nobody can claim a coin's referral by building for it
-  if (body.ref) {
-    const SOLM = "So11111111111111111111111111111111111111112", mx = dlmm.tokenX.publicKey.toBase58(), coin = mx === SOLM ? dlmm.tokenY.publicKey.toBase58() : mx;
-    const { creator } = await creatorOf(await connection(), new PublicKey(coin)).catch(() => ({}));
-    if (creator && creator === user.toBase58()) await referCoin(coin, user.toBase58(), String(body.ref));
-  }
+  await registerBuild(body, { pool: dlmm.pubkey.toBase58(), owner: user.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
   return { activeBinId: r.activeBinId, txs, positions, legIndex, guardian: wantGuardian, guardianLater, ...(pdaPositions ? { pda: r.pda } : {}) };
 });
 
