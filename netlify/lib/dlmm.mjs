@@ -3,6 +3,7 @@
 import "./shim.mjs";
 import { Connection, PublicKey } from "@solana/web3.js";
 import dlmmPkg from "./dlmm-sdk.cjs"; // CJS build: the SDK's ESM build has a broken import
+import { cleanErrorText } from "./errtext.mjs";
 export const DLMM = dlmmPkg.default ?? dlmmPkg;
 export const StrategyType = dlmmPkg.StrategyType;
 export const ActivationType = dlmmPkg.ActivationType;
@@ -55,8 +56,8 @@ export function handle(fn) {
     try { return json(await fn(req)); }
     catch (e) {
       const status = e instanceof HttpError ? e.status : 502;
-      // an RPC error can quote its URL; never let an API key out
-      const msg = String(e?.message ?? e).replace(/(api[-_]?key=)[^&\s"']+/gi, "$1…").replace(/https?:\/\/[^\s"']*helius[^\s"']*/gi, "the RPC");
+      // an RPC error can quote its URL (some carry their key in the path); never let a URL or an API key out
+      const msg = cleanErrorText(e?.message ?? e, 2000);
       return json({ error: msg }, status);
     }
   };
