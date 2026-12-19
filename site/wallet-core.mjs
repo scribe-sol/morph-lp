@@ -7,6 +7,17 @@ export const b64ToBytes = (b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0)
 /** @param {Uint8Array} u */
 export const bytesToB64 = (u) => { let s = ""; for (const x of u) s += String.fromCharCode(x); return btoa(s); };
 
+// ---------- which wallet is connected right now ----------
+/** The wallet's address as the extension reports it now ("" when it has none), not the one remembered at connect:
+ *  Phantom changes publicKey (and fires accountChanged) when the user switches accounts. @param {any} provider */
+export const liveAddress = (provider) => { try { return provider?.publicKey?.toString?.() || ""; } catch { return ""; } };
+/** True when the wallet now reports another account than `address` (one that reports none, as some wallets do, counts
+ *  as unchanged; Phantom's switch to an account this site isn't connected to fires accountChanged instead, which the
+ *  pages handle). @param {any} provider @param {string} address */
+export const walletMoved = (provider, address) => { const a = liveAddress(provider); return !!a && a !== address; };
+/** "From wallet ABCD…WXYZ", shown before anything is built or signed. @param {string} a */
+export const fromWalletText = (a) => `From wallet ${String(a).slice(0, 4)}…${String(a).slice(-4)}`;
+
 // ---------- Phantom's preferred signing ----------
 // A transaction that needs only the connected wallet's signature goes through the wallet's own signAndSendTransaction:
 // the wallet runs its own checks and broadcasts it itself (what Phantom asks dApps to do). Anything that needs, or

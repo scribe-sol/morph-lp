@@ -67,4 +67,4 @@ export async function connectWallet(): Promise<{ provider: any; address: string 
 
 // Signing and sending (Phantom's signAndSendTransaction path, wallet-signs-first, the /api/send relay) live in
 // wallet-core.mjs, shared by every page and unit-tested in Node.
-export { b64ToBytes, bytesToB64, walletOnly, canWalletSend, waitConfirmed, walletSendOne, signAll, addKeySigs, relay, relayOne, signEachInOrder, freshenTx, siteBlockhash, SETTLE_MS } from "./wallet-core.mjs";
+export { liveAddress, walletMoved, fromWalletText, b64ToBytes, bytesToB64, walletOnly, canWalletSend, waitConfirmed, walletSendOne, signAll, addKeySigs, relay, relayOne, signEachInOrder, freshenTx, siteBlockhash, SETTLE_MS } from "./wallet-core.mjs";

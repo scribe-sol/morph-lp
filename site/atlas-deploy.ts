@@ -1,12 +1,13 @@
-// The hidden Atlas beta on /live: "Deploy Morph shape here (beta)" on a verified Raydium CLMM or Orca coin/SOL row of
-// "Where it trades". Built into its own bundle (/atlas.js via site/atlas.ts) that /live loads only when the page URL
-// has ?atlas=1, so /live without the flag is unchanged and doesn't download it. Builds with /api/venue-build, checks every transaction with the same deploy guard the server
+// Atlas (beta) on /live: "Deploy Morph shape here (beta)" on a verified Raydium CLMM or Orca coin/SOL row of
+// "Where it trades". Built into its own bundle (/atlas.js via site/atlas.ts) that /live loads only once such a row is
+// on the page. Reads the wallet's CURRENT account first (shown as "From wallet …"), builds with /api/venue-build for
+// it, and drops what it built if the wallet switches accounts. Checks every transaction with the same deploy guard the server
 // uses (netlify/lib/venue-raydium-guard.mjs; for Orca its shared part), previews the ranges and amounts, then the
 // wallet signs each transaction in order (wallet first, then the page's own position NFT keys), each sent only after
 // the one before landed. If one fails part way, only the positions that didn't open are offered again.
-// NOT YET TESTED ON CHAIN: the flag stays until the owner has made a small real-money test.
+// Morph's keeper doesn't manage these positions yet.
 import { connectWallet } from "./wallet";
-import { b64ToBytes, signEachInOrder, relayOne, freshenTx, siteBlockhash } from "./wallet-core.mjs";
+import { b64ToBytes, signEachInOrder, relayOne, freshenTx, siteBlockhash, liveAddress, walletMoved, fromWalletText } from "./wallet-core.mjs";
 import { escHtml as esc } from "./venues-view.mjs";
 import { atlasLegs, atlasPreviewHtml, atlasBinStep, atlasCheckAll } from "./atlas-view.mjs";
 import { makeRaydiumGuard } from "../netlify/lib/venue-raydium-guard.mjs";
@@ -36,6 +37,21 @@ export function mountAtlas(box: HTMLElement, o: Opts) {
     box.insertAdjacentElement("afterend", panel);
   }
   let busy = false;
+  // the wallet a shown preview was built for / is being built for ("" = none); gen changes whenever what was built must not be signed
+  let builtFor = "", building = "", gen = 0, watched: any = null, outNow: HTMLElement | null = null;
+  const dropBuilt = (why: string) => { builtFor = ""; gen++; if (outNow) outNow.innerHTML = `<p>${esc(why)} Nothing was sent. Press Preview again.</p>`; };
+  // a switch of account in the wallet (Phantom's accountChanged, null = disconnected): what was built, or is being
+  // built, for the old account is dropped; mid-build or mid-sign the running step sees gen/builtFor change and stops
+  const watch = (p: any) => {
+    if (watched === p || typeof p?.on !== "function") return;
+    watched = p;
+    p.on("accountChanged", (pk: any) => {
+      const was = builtFor || building;
+      if (!was || (pk === undefined ? liveAddress(p) : pk?.toString?.() || "") === was) return;
+      if (!busy) dropBuilt("Your wallet switched to another account, so the transactions built for the other one were dropped.");
+      else { builtFor = ""; gen++; }
+    });
+  };
   box.addEventListener("click", (ev) => {
     const b = (ev.target as HTMLElement)?.closest?.("button[data-atlas-pool]") as HTMLElement | null;
     if (!b || busy) return;
@@ -48,29 +64,35 @@ export function mountAtlas(box: HTMLElement, o: Opts) {
     const label = venue === "orca" ? "Orca Whirlpool" : "Raydium CLMM";
     panel!.innerHTML = `<div class="card" style="padding:12px">
       <h3 style="margin:0 0 6px">Deploy Morph shape here (beta)</h3>
-      <p class="mute small" style="margin:0 0 8px">${esc(label)} pool <span class="mono">${esc(pool.slice(0, 4))}…${esc(pool.slice(-4))}</span>. Morph's default shape, opened as ${esc(label)} positions from your own wallet. This hasn't been tested on chain yet: try a small amount. Morph's keeper doesn't manage these positions yet.</p>
+      <p class="mute small" style="margin:0 0 8px">${esc(label)} pool <span class="mono">${esc(pool.slice(0, 4))}…${esc(pool.slice(-4))}</span>. Morph's default shape, opened as ${esc(label)} positions from your own wallet, one transaction per range. Morph's keeper doesn't manage these positions yet.</p>
       <label>SOL <input id="atlas-sol" type="number" min="0" step="0.01" value="0.05" style="width:7em"></label>
       <label style="margin-left:10px">${esc(o.sym())} <input id="atlas-coin" type="number" min="0" step="any" value="0" style="width:9em"></label>
       <button type="button" class="btn primary" id="atlas-preview" style="margin-left:10px">Preview</button>
       <button type="button" class="btn" id="atlas-close" style="margin-left:6px">Close</button>
       <div id="atlas-out" style="margin-top:8px"></div></div>`;
     const out = panel!.querySelector("#atlas-out") as HTMLElement;
-    panel!.querySelector("#atlas-close")!.addEventListener("click", () => { if (!busy) panel!.innerHTML = ""; });
+    builtFor = ""; gen++; outNow = out;
+    panel!.querySelector("#atlas-close")!.addEventListener("click", () => { if (!busy) { builtFor = ""; gen++; panel!.innerHTML = ""; } });
     panel!.querySelector("#atlas-preview")!.addEventListener("click", () => preview(pool, venue, label, out));
   }
 
   // rest: the legs still to open after a run that stopped part way (never the whole shape again)
   async function preview(pool: string, venue: "raydium" | "orca", label: string, out: HTMLElement, rest: any[] | null = null) {
     if (busy) return;
-    busy = true;
+    busy = true; builtFor = ""; gen++;
     try {
       const sol = Number((panel!.querySelector("#atlas-sol") as HTMLInputElement).value) || 0;
       const coin = Number((panel!.querySelector("#atlas-coin") as HTMLInputElement).value) || 0;
       const legs = rest || atlasLegs({ sol, coin });
       if (!legs.length) { out.innerHTML = `<p class="mute">Enter an amount of SOL or ${esc(o.sym())} first.</p>`; return; }
       out.innerHTML = `<p class="mute">Connecting your wallet…</p>`;
-      const w = await connectWallet();
-      if (!w) { out.innerHTML = ""; return; }
+      const c = await connectWallet();
+      if (!c) { out.innerHTML = ""; return; }
+      // the account the wallet has selected now (not one remembered from an earlier connect)
+      const w = { provider: c.provider, address: liveAddress(c.provider) || c.address };
+      building = w.address;
+      const g0 = gen;
+      watch(w.provider);
       const web3 = await loadWeb3();
       const keys = legs.map(() => web3.Keypair.generate());
       out.innerHTML = `<p class="mute">Building…</p>`;
@@ -83,15 +105,20 @@ export function mountAtlas(box: HTMLElement, o: Opts) {
       const txs = (Array.isArray(built.txs) ? built.txs : []).map((b: string) => web3.Transaction.from(b64ToBytes(b)));
       const problems = atlasCheckAll(built, txs, { owner: w.address, pool, coin: o.coin, legs, venue }, makeRaydiumGuard(web3.PublicKey));
       if (problems.length) { out.innerHTML = `<p>Morph's page refused these transactions, so nothing was sent to your wallet: ${esc(problems.slice(0, 3).join("; "))}</p>`; return; }
-      out.innerHTML = atlasPreviewHtml(built, { sym: o.sym(), venueLabel: label }) + `<button type="button" class="btn primary" id="atlas-sign" style="margin-top:8px">Approve in wallet</button><div id="atlas-log" style="margin-top:8px"></div>`;
-      out.querySelector("#atlas-sign")!.addEventListener("click", () => sign(built, txs, keys, legs, w, out, { pool, venue, label }), { once: true });
+      if (g0 !== gen || walletMoved(w.provider, w.address)) { out.innerHTML = `<p>Your wallet switched to another account while this was being built. Nothing was sent. Press Preview again.</p>`; return; }
+      out.innerHTML = `<p style="margin:6px 0"><b>${esc(fromWalletText(w.address))}</b></p>` + atlasPreviewHtml(built, { sym: o.sym(), venueLabel: label }) + `<button type="button" class="btn primary" id="atlas-sign" style="margin-top:8px">Approve in wallet</button><div id="atlas-log" style="margin-top:8px"></div>`;
+      builtFor = w.address;
+      const g = gen;
+      out.querySelector("#atlas-sign")!.addEventListener("click", () => { if (g === gen) sign(built, txs, keys, legs, w, out, { pool, venue, label }); }, { once: true });
     } catch (e: any) {
       out.innerHTML = `<p>Something went wrong: ${esc(e?.message ?? e)}</p>`;
-    } finally { busy = false; }
+    } finally { busy = false; building = ""; }
   }
 
   async function sign(built: any, txs: any[], keys: any[], legs: any[], w: { provider: any; address: string }, out: HTMLElement, at: { pool: string; venue: "raydium" | "orca"; label: string }) {
     if (busy) return;
+    // right before the wallet is asked: still the account these were built for?
+    if (walletMoved(w.provider, w.address) || builtFor !== w.address) { dropBuilt("Your wallet is now on another account than the one these were built for."); return; }
     busy = true;
     const log = out.querySelector("#atlas-log") as HTMLElement;
     const n = txs.length;
@@ -99,7 +126,10 @@ export function mountAtlas(box: HTMLElement, o: Opts) {
     try {
       const sigs = await signEachInOrder({
         provider: w.provider, txs, owner: w.address, keys, send: (t: any) => relayOne(t), freshen: (t: any) => freshenTx(t, siteBlockhash),
-        onStep: (i: number) => line(`<span class="mute">Approve ${n > 1 ? `${i + 1} of ${n} ` : ""}in your wallet…</span>`),
+        onStep: (i: number) => {
+          if (walletMoved(w.provider, w.address) || builtFor !== w.address) throw new Error("your wallet switched to another account");
+          line(`<span class="mute">Approve ${n > 1 ? `${i + 1} of ${n} ` : ""}in your wallet…</span>`);
+        },
       });
       sigs.forEach((s, i) => line(`Position ${i + 1} opened · ${solscan(s)}`));
       line(`Done: ${n} position${n === 1 ? "" : "s"} opened. They show in your wallet as ${esc(at.label)} position NFTs; keep those NFTs, they are the positions.`);
@@ -115,6 +145,6 @@ export function mountAtlas(box: HTMLElement, o: Opts) {
         line(`<button type="button" class="btn" id="atlas-rest">Continue with the rest (${rest.length} left)</button> <span class="mute small">Use this button, not Preview: building the whole shape again would open the positions that already went through a second time.</span>`);
         log.querySelector("#atlas-rest")!.addEventListener("click", () => { busy = false; preview(at.pool, at.venue, at.label, out, rest); }, { once: true });
       }
-    } finally { busy = false; }
+    } finally { busy = false; builtFor = ""; gen++; }
   }
 }

@@ -1,5 +1,5 @@
 // "Run it here": a keeper that runs on Morph Guardian, so nothing needs downloading. See netlify/lib/hosted.mjs.
-import { connectWallet, findProvider, toast, canWalletSend, walletSendOne } from "./wallet";
+import { connectWallet, findProvider, toast, canWalletSend, walletSendOne, liveAddress, walletMoved, fromWalletText } from "./wallet";
 import { cleanHostedOptions } from "../netlify/lib/hosted.mjs";
 // the SOL-only wall (beta): only on / off is chosen here; its settings are fixed in netlify/lib/solwall.mjs
 import { SOL_WALL_LABEL, SOL_WALL_WHAT, SOL_WALL_TRADEOFF, SOL_WALL_NEEDS_SOL } from "../netlify/lib/solwall.mjs";
@@ -25,9 +25,28 @@ let picker: ReturnType<typeof genomePicker>;
 // (the keeper list can lag the request by a moment, so that record is shown until the list has it)
 let setup: { pool: string; startedAt: number; pending: any; seen: boolean } | null = null;
 // a deposit waiting for Confirm in its card: the amounts exactly as checked (the inputs are locked meanwhile)
-const confirmFor = new Map<string, { sol: number; coin: number; keeper: string }>();
+const confirmFor = new Map<string, { sol: number; coin: number; keeper: string; from: string }>();
 // pools with a deposit waiting in the wallet: no second deposit there until it's settled (a rebuilt card stays locked)
 const sending = new Set<string>();
+// The wallet this page acts for is the account the wallet has selected NOW. A switch in Phantom (accountChanged) closes
+// any open deposit confirm and reloads the keepers for the new account; "From wallet …" says which one is used.
+let watchedProvider: any = null;
+function setWallet(c: { provider: any; address: string }) {
+  wallet = { provider: c.provider, address: liveAddress(c.provider) || c.address };
+  $("conn").textContent = short(wallet.address); fromLine();
+  if (watchedProvider === c.provider || typeof c.provider?.on !== "function") return;
+  watchedProvider = c.provider;
+  c.provider.on("accountChanged", (pk: any) => {
+    const a = pk === undefined ? liveAddress(c.provider) : pk?.toString?.() || "";
+    if (wallet && a === wallet.address) return;
+    for (const pool of [...confirmFor.keys()]) cancelDeposit(pool);
+    if (a) { setWallet({ provider: c.provider, address: a }); refresh(); return; }
+    // an account this site isn't connected to: nothing is shown or signed until Connect wallet is pressed again
+    wallet = null; keepers = []; $("conn").textContent = "Connect wallet"; fromLine(); renderMine([]);
+  });
+}
+/** "From wallet ABCD…WXYZ" under Start (the found card), once a wallet is connected. */
+function fromLine() { const el = document.getElementById("h-from"); if (el) el.textContent = wallet ? fromWalletText(wallet.address) : ""; }
 const cardHtml = new Map<string, string>();
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 
@@ -160,9 +179,12 @@ async function sign(action: "enroll" | "withdraw" | "resume", pool: string) {
     if (now.state === "failed" && !hostedGenome && !confirm(`The genome from your link didn't load (${now.error}). Start without it?`))
       throw new Error("Not started: pick a genome or start without one.");
   }
+  // the account the wallet has selected now must be the one shown ("From wallet …"); a switch is followed first
+  if (!wallet) throw new Error("Press Connect wallet first.");
+  if (walletMoved(wallet.provider, wallet.address)) throw new Error("Your wallet is on another account than the one shown. Press Connect wallet, check the address, and try again.");
   const at = Date.now();
   const options = action === "withdraw" ? {} : startOptions(action, pool, at);
-  return signHosted({ provider: wallet!.provider, owner: wallet!.address, action, pool, options, at });
+  return signHosted({ provider: wallet.provider, owner: wallet.address, action, pool, options, at });
 }
 
 async function find() {
@@ -178,12 +200,13 @@ async function find() {
     const sol0 = urlDep?.sol ? plain(urlDep.sol) : "", coin0 = urlDep?.coin ? plain(urlDep.coin) : "";
     $("found").innerHTML = `<div class="card"><b>${esc(j.name)}</b> <span class="mute">pool ${esc(short(j.pool))}</span>
       <div class="dep"><label>Deposit <select id="h-mix">${MIXES.map((m) => `<option value="${m}"${m === m0 ? " selected" : ""}>${m === "sol" ? "SOL" : m === "token" ? "Tokens" : "SOL + Tokens"}</option>`).join("")}</select></label>
-        <label id="h-sol-l"><span>SOL</span> <input id="h-sol" type="number" min="0" step="0.01" placeholder="0.6" autocomplete="off" value="${esc(sol0)}"></label>
+        <label id="h-sol-l"><span>SOL</span> <input id="h-sol" type="number" min="0" step="0.01" placeholder="e.g. 0.6" autocomplete="off" value="${esc(sol0)}"></label>
         <label id="h-coin-l"><span>Tokens</span> <input id="h-coin" type="number" min="0" step="any" placeholder="0" autocomplete="off" value="${esc(coin0)}"></label>
         <button class="btn" type="button" id="h-max">Max</button></div>
       <p class="profit" id="h-profit" hidden></p>
       <p class="small mute">Exactly what you send goes into the pool; nothing is swapped. Amounts are optional here: you send them once your keeper wallet is ready.</p>
       <div class="acts"><button class="btn primary" id="enroll">Start</button></div>
+      <p class="small mute" id="h-from"></p>
       <p class="setup" id="h-setup" role="status" hidden></p></div>`;
     document.getElementById("enroll")!.addEventListener("click", enroll);
     document.getElementById("h-mix")!.addEventListener("change", () => { mixTouched = true; mixUI(); wallUI(); });
@@ -191,6 +214,7 @@ async function find() {
     for (const id of ["h-sol", "h-coin", "h-mix"]) document.getElementById(id)!.addEventListener(id === "h-mix" ? "change" : "input", profitLine);
     mixUI();
     profitLine();
+    fromLine();
   } catch (e: any) { $("found").innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
   finally { $("findbtn").disabled = false; }
 }
@@ -210,7 +234,7 @@ function profitLine() {
 
 // Max: the wallet's whole coin balance
 async function maxCoin() {
-  if (!wallet) { const c = await connectWallet(); if (!c) return; wallet = c; $("conn").textContent = short(c.address); refresh(); }
+  if (!wallet) { const c = await connectWallet(); if (!c) return; setWallet(c); refresh(); }
   try {
     const r = await fetch(`/api/balance?owner=${wallet.address}&mint=${encodeURIComponent($("coin").value.trim())}`); const j = await r.json();
     if (!r.ok) throw new Error(j.error || "couldn't read your balance");
@@ -220,7 +244,7 @@ async function maxCoin() {
 }
 
 async function enroll() {
-  if (!wallet) { const c = await connectWallet(); if (!c) return; wallet = c; $("conn").textContent = short(c.address); }
+  if (!wallet) { const c = await connectWallet(); if (!c) return; setWallet(c); }
   if (!found) return;
   const pool = found.pool, btn = document.getElementById("enroll") as HTMLButtonElement | null;
   if (btn) btn.disabled = true;
@@ -270,12 +294,13 @@ function lockCard(pool: string, locked: boolean) {
   const b = cardEl(pool)?.querySelector<HTMLButtonElement>("button[data-dep]"); if (b) b.disabled = locked;
 }
 /** The confirm area of a card: an error, a "working" line, or the confirm line with Confirm / Cancel; null clears it. */
-function cardMsg(pool: string, m: { error?: string; busy?: string; text?: string; warns?: string[] } | null) {
+function cardMsg(pool: string, m: { error?: string; busy?: string; text?: string; warns?: string[]; from?: string } | null) {
   const box = cardEl(pool)?.querySelector<HTMLElement>(".dep-confirm"); if (!box) return;
   const p = esc(pool);
   box.innerHTML = !m ? "" : m.error ? `<p class="cf-msg warn" role="alert">${esc(m.error)}</p>`
     : m.busy ? `<p class="cf-msg mute" role="status">${esc(m.busy)}</p>`
     : `<div class="confirm" role="alertdialog" aria-label="Confirm deposit"><p class="cf-q">${esc(m.text)}</p>
+        ${m.from ? `<p class="cf-from">${esc(fromWalletText(m.from))}</p>` : ""}
         ${(m.warns || []).map((w) => `<p class="cf-warn">${esc(w)}</p>`).join("")}
         <div class="acts"><button class="btn primary" type="button" data-confirm="${p}">Confirm</button><button class="btn" type="button" data-cancel="${p}">Cancel</button></div></div>`;
   box.querySelector<HTMLButtonElement>("button[data-confirm]")?.focus();
@@ -287,7 +312,8 @@ async function deposit(pool: string) {
   const unreadable = (el: HTMLInputElement | null, what: string) => el?.validity?.badInput ? { value: 0, error: `Type the ${what} amount as a plain number, like 1 or 0.6.` } : null;
   const sol = unreadable(solEl, "SOL") || parseAmount(solEl?.value, { maxDecimals: 9, what: "SOL" }), coin = unreadable(coinEl, "token") || parseAmount(coinEl?.value, { what: "token" });
   if (sol.error || coin.error) { cardMsg(pool, { error: (sol.error || coin.error)! }); return; }
-  const card0 = cardEl(pool), keeper = String(k.keeper);
+  const card0 = cardEl(pool), keeper = String(k.keeper), from = wallet.address;
+  if (walletMoved(wallet.provider, from)) { cardMsg(pool, { error: "Your wallet is on another account than the one shown. Press Connect wallet, check the address, and try again." }); return; }
   confirmFor.delete(pool);
   lockCard(pool, true); cardMsg(pool, { busy: "Checking your wallet balance…" });
   let balance: { sol?: number; token?: number } | null = null;
@@ -301,13 +327,18 @@ async function deposit(pool: string) {
   if (cardEl(pool) !== card0 || sending.has(pool)) return;
   const rv = depositReview({ sol: sol.value, coin: coin.value, keeper, mix: k.settings?.mix ?? null, status: k.status, balance });
   if (!rv.ok) { lockCard(pool, false); cardMsg(pool, { error: rv.error! }); return; }
-  confirmFor.set(pool, { sol: sol.value, coin: coin.value, keeper });
-  cardMsg(pool, { text: rv.text!, warns: rv.warns });
+  confirmFor.set(pool, { sol: sol.value, coin: coin.value, keeper, from });
+  cardMsg(pool, { text: rv.text!, warns: rv.warns, from });
 }
 function cancelDeposit(pool: string) { confirmFor.delete(pool); lockCard(pool, false); cardMsg(pool, null); depInputs(pool)[0]?.focus(); }
 async function confirmDeposit(pool: string) {
   const c = confirmFor.get(pool); if (!c || !wallet || sending.has(pool)) return;
   confirmFor.delete(pool); sending.add(pool);
+  // still the account the confirm showed ("From wallet …")?
+  if (walletMoved(wallet.provider, c.from) || wallet.address !== c.from) {
+    sending.delete(pool); lockCard(pool, false);
+    cardMsg(pool, { error: "Your wallet switched to another account since this was shown. Nothing was sent. Press Send again." }); return;
+  }
   cardMsg(pool, { busy: "Approve it in your wallet…" });
   try {
     const sig = await sendDeposit({ provider: wallet.provider, owner: wallet.address, pool, sol: c.sol, coin: c.coin, Transaction: solanaWeb3.Transaction, canWalletSend, walletSendOne,
@@ -333,9 +364,11 @@ async function act(kind: "withdraw" | "resume", pool: string) {
 async function refresh() {
   clearTimeout(timer);
   if (!wallet) return;
+  const me = wallet.address;
   let list: any[] | null = null;
   try {
-    const r = await fetch(`/api/hosted?owner=${wallet.address}`); const j = await r.json();
+    const r = await fetch(`/api/hosted?owner=${me}`); const j = await r.json();
+    if (wallet?.address !== me) return; // the wallet switched accounts meanwhile: its own refresh shows its keepers
     if (r.ok) { list = (j.keepers || []) as any[]; setSolWallReady(j.solWall); setAtlasReady(j.atlas); }
   } catch { /* a missed read: try again */ }
   if (list) {
@@ -395,7 +428,7 @@ function keeperCard(k: any) {
 function sendRow(k: any) {
   const s = k.settings || {}, m: Mix | null = (MIXES as string[]).includes(s.mix) ? s.mix : null;
   const p = esc(k.pool), tok = m === "token" || m === "both";
-  return `<div class="dep"><label>${m === "token" ? "SOL for network fees" : "SOL (0.6+ to start)"} <input id="sol-${p}" type="number" min="0" step="0.01" inputmode="decimal" placeholder="${m === "token" ? "0.1" : "0.6"}" autocomplete="off" value=""></label>
+  return `<div class="dep"><label>${m === "token" ? "SOL for network fees" : "SOL (0.6+ to start)"} <input id="sol-${p}" type="number" min="0" step="0.01" inputmode="decimal" placeholder="${m === "token" ? "e.g. 0.1" : "e.g. 0.6"}" autocomplete="off" value=""></label>
     ${tok ? `<label>Tokens <input id="coin-${p}" type="number" min="0" step="any" inputmode="decimal" placeholder="0" autocomplete="off" value=""></label>` : ""}
     <button class="btn primary" data-dep="${p}">${tok ? "Send" : "Send SOL"}</button></div>
     <div class="dep-confirm"></div>`;
@@ -419,6 +452,7 @@ async function setWall(pool: string, want: boolean) {
   try {
     const { options, error } = cleanHostedOptions({ solBelow: want });
     if (error) throw new Error(error);
+    if (walletMoved(wallet.provider, wallet.address)) throw new Error("Your wallet is on another account than the one shown. Press Connect wallet, check the address, and try again.");
     await signHosted({ provider: wallet.provider, owner: wallet.address, action: "resume", pool, options, at: Date.now() });
     toast(want ? "SOL-only wall on. Your keeper switches over at its next round." : "SOL-only wall off. Your keeper goes back to its usual shape at its next re-morph.");
     refresh();
@@ -452,6 +486,7 @@ async function setSniper(pool: string, want: boolean) {
   try {
     const { options, error } = cleanHostedOptions({ sniper: want });
     if (error) throw new Error(error);
+    if (walletMoved(wallet.provider, wallet.address)) throw new Error("Your wallet is on another account than the one shown. Press Connect wallet, check the address, and try again.");
     await signHosted({ provider: wallet.provider, owner: wallet.address, action: "resume", pool, options, at: Date.now() });
     toast(want ? "Sniper on from the keeper's next round." : "Sniper off: its orders are cancelled at the keeper's next round.");
     refresh();
@@ -484,6 +519,7 @@ async function proAsk(pool: string, kind: "open" | "close") {
     }
     const { options, error } = cleanHostedOptions(opts);
     if (error) throw new Error(error);
+    if (walletMoved(wallet.provider, wallet.address)) throw new Error("Your wallet is on another account than the one shown. Press Connect wallet, check the address, and try again.");
     await signHosted({ provider: wallet.provider, owner: wallet.address, action: "resume", pool, options, at: Date.now() });
     toast(kind === "open" ? "DLMM Pro open asked for: done at the keeper's next round." : "DLMM Pro close asked for: done at the keeper's next round.");
     refresh();
@@ -514,7 +550,7 @@ async function proAsk(pool: string, kind: "open" | "close") {
 
 $("findbtn").addEventListener("click", find);
 $("coin").addEventListener("keydown", (e: KeyboardEvent) => { if (e.key === "Enter") find(); });
-$("conn").addEventListener("click", async () => { const c = await connectWallet(); if (!c) return; wallet = c; $("conn").textContent = short(c.address); refresh(); });
+$("conn").addEventListener("click", async () => { const c = await connectWallet(); if (!c) return; setWallet(c); refresh(); });
 $("mine").addEventListener("click", (e: Event) => {
   const t = e.target as HTMLElement;
   const cp = t.closest("a[data-copy]") as HTMLAnchorElement | null;
@@ -545,5 +581,5 @@ $("mine").addEventListener("input", (e: Event) => {
 (async () => {
   const q = QS.get("coin") || QS.get("mint"); if (q) { $("coin").value = q; find(); }
   const p = await findProvider(1500);
-  if (p) { try { const r = await p.connect({ onlyIfTrusted: true }); const a = (r?.publicKey ?? p.publicKey)?.toString(); if (a) { wallet = { provider: p, address: a }; $("conn").textContent = short(a); refresh(); } } catch {} }
+  if (p) { try { const r = await p.connect({ onlyIfTrusted: true }); const a = (r?.publicKey ?? p.publicKey)?.toString(); if (a) { setWallet({ provider: p, address: a }); refresh(); } } catch {} }
 })();

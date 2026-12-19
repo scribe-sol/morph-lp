@@ -1,4 +1,4 @@
-// /atlas.js: the hidden Atlas beta's own bundle (site/atlas-deploy.ts and what it needs). /live loads it only when the
-// page URL has ?atlas=1, so visitors without the flag never download it. Not yet tested on chain.
+// /atlas.js: Atlas (beta)'s own bundle (site/atlas-deploy.ts and what it needs). /live loads it only once a verified
+// Raydium CLMM or Orca coin/SOL row is on the page, so other visitors never download it.
 import { mountAtlas } from "./atlas-deploy";
 (window as any).morphAtlas = { mountAtlas };

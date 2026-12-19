@@ -153,25 +153,22 @@ async function radar() {
 }
 // where the coin trades and whether it graduated (/api/venues, read-only): a coin with no Meteora pool yet gets the
 // offer to set one up in /app, where the wallet approves each step
-// ?atlas=1: the hidden Atlas beta ("Deploy Morph shape here (beta)" on verified Raydium CLMM / Orca rows; not yet tested
-// on chain). Its code is its own bundle (/atlas.js, from site/atlas.ts), loaded only with the flag; without it the
-// panel's HTML is exactly as before and nothing more is downloaded.
-const ATLAS = q.get("atlas") === "1";
+// Atlas (beta): "Deploy Morph shape here (beta)" on verified Raydium CLMM / Orca coin/SOL rows. Its code is its own
+// bundle (/atlas.js, from site/atlas.ts), loaded only once such a row is on the page; without one nothing more is
+// downloaded.
 let atlasVenues: any = null, atlasMounted = false;
 async function venues() {
   const box = document.getElementById("venues"); if (!box) return;
   try {
-    const v = await j(`/api/venues?mint=${COIN}`); box.className = ""; box.innerHTML = venuesPanelHtml(v, { currentPool: isB58(poolAddr) ? poolAddr : "", atlas: ATLAS });
-    if (ATLAS) {
-      atlasVenues = v;
-      if (!atlasMounted) {
-        atlasMounted = true;
-        const s = document.createElement("script");
-        s.src = "/atlas.js";
-        s.onload = () => (window as any).morphAtlas?.mountAtlas(box, { coin: COIN, sym: () => sym, venues: () => atlasVenues, currentPool: () => (isB58(poolAddr) ? poolAddr : "") });
-        s.onerror = () => { atlasMounted = false; s.remove(); };
-        document.head.appendChild(s);
-      }
+    const v = await j(`/api/venues?mint=${COIN}`); box.className = ""; box.innerHTML = venuesPanelHtml(v, { currentPool: isB58(poolAddr) ? poolAddr : "" });
+    atlasVenues = v;
+    if (!atlasMounted && box.querySelector("button[data-atlas-pool]")) {
+      atlasMounted = true;
+      const s = document.createElement("script");
+      s.src = "/atlas.js";
+      s.onload = () => (window as any).morphAtlas?.mountAtlas(box, { coin: COIN, sym: () => sym, venues: () => atlasVenues, currentPool: () => (isB58(poolAddr) ? poolAddr : "") });
+      s.onerror = () => { atlasMounted = false; s.remove(); };
+      document.head.appendChild(s);
     }
   }
   catch { if (!box.innerHTML || box.textContent === "Loading…") box.textContent = "Couldn't read this coin's markets just now. It retries in a few minutes."; }

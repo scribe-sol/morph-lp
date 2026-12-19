@@ -1,7 +1,6 @@
-// The hidden Atlas beta on /live (?atlas=1): the pure half of "Deploy Morph shape here (beta)" on a Raydium CLMM or Orca
+// Atlas (beta) on /live: the pure half of "Deploy Morph shape here (beta)" on a Raydium CLMM or Orca
 // coin/SOL pool. Which shape, how the amounts split over its legs, and the preview of what /api/venue-build answered.
 // No DOM; site/atlas-deploy.ts does the clicks and the wallet. Unit-tested in test/venue-raydium.test.mjs.
-// NOT YET TESTED ON CHAIN: the ?atlas=1 flag stays until the owner has made a small real-money test.
 import { genomePlan } from "./genome-shape.mjs";
 import { escHtml, solPlain } from "./venues-view.mjs";
 
