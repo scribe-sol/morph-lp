@@ -270,16 +270,16 @@ await addWebhook(signer, { owner: window.solana.publicKey.toBase58(), url: "http
     <p>Endpoint: <code>https://morphliquidity.fun/mcp</code> (also <code>/api/mcp</code>). MCP's Streamable HTTP transport, stateless: POST one JSON-RPC message, get JSON back. No sign-in.</p>
     <div class="tw"><table>
       <tr><th>Tool</th><th>What it does</th></tr>
-      <tr><td><code>discover</code></td><td>The <a href="#discover">Discover</a> list: trending coins with a coin/SOL Meteora DLMM pool, their checks, a fee estimate for 1 SOL and a score.</td></tr>
-      <tr><td><code>coin_lookup</code></td><td>A coin's symbol, its coin/SOL pools, the wallet whose Morph keeper runs it, and whether a pump.fun coin is still on its curve.</td></tr>
-      <tr><td><code>pool_info</code></td><td>A pool's coins, bin step, base fee, price, volatility and liquidity near price.</td></tr>
-      <tr><td><code>keeper_status</code></td><td>Whether a Morph keeper is running on a pool: last report, generation, regime, time in range, fees and losses.</td></tr>
-      <tr><td><code>truth_card</code></td><td>A pool's Truth Card: value now plus what was sent out, against simply holding.</td></tr>
-      <tr><td><code>project_stats</code></td><td>The numbers on <a href="/stats">/stats</a>, with their definitions and sample sizes.</td></tr>
-      <tr><td><code>genomes</code></td><td>The <a href="#genome">Shape Genome</a> board, or one genome by <code>&lt;pool&gt;:&lt;owner&gt;</code>.</td></tr>
-      <tr><td><code>pool_risk</code></td><td>The Pool Risk Score (0-100, higher = riskier) and its four parts.</td></tr>
-      <tr><td><code>build_deposit</code></td><td>Unsigned transactions that open positions shaped by a genome (the top-ranked one unless you pick one), for a wallet address and a SOL amount (up to 50 SOL), plus coin if you want. Built by the same deposit builder as <a href="/app">/app</a>.</td></tr>
-      <tr><td><code>build_withdraw</code></td><td>Unsigned transactions to claim a wallet's LP fees (<code>claim</code>) or close its positions and take everything back (<code>close</code>).</td></tr>
+      <tr><td style="white-space:nowrap"><code>discover</code></td><td>The <a href="#discover">Discover</a> list: trending coins with a coin/SOL Meteora DLMM pool, their checks, a fee estimate for 1 SOL and a score.</td></tr>
+      <tr><td style="white-space:nowrap"><code>coin_lookup</code></td><td>A coin's symbol, its coin/SOL pools, the wallet whose Morph keeper runs it, and whether a pump.fun coin is still on its curve.</td></tr>
+      <tr><td style="white-space:nowrap"><code>pool_info</code></td><td>A pool's coins, bin step, base fee, price, volatility and liquidity near price.</td></tr>
+      <tr><td style="white-space:nowrap"><code>keeper_status</code></td><td>Whether a Morph keeper is running on a pool: last report, generation, regime, time in range, fees and losses.</td></tr>
+      <tr><td style="white-space:nowrap"><code>truth_card</code></td><td>A pool's Truth Card: value now plus what was sent out, against simply holding.</td></tr>
+      <tr><td style="white-space:nowrap"><code>project_stats</code></td><td>The numbers on <a href="/stats">/stats</a>, with their definitions and sample sizes.</td></tr>
+      <tr><td style="white-space:nowrap"><code>genomes</code></td><td>The <a href="#genome">Shape Genome</a> board, or one genome by <code>&lt;pool&gt;:&lt;owner&gt;</code>.</td></tr>
+      <tr><td style="white-space:nowrap"><code>pool_risk</code></td><td>The Pool Risk Score (0-100, higher = riskier) and its four parts.</td></tr>
+      <tr><td style="white-space:nowrap"><code>build_deposit</code></td><td>Unsigned transactions that open positions shaped by a genome (the top-ranked one unless you pick one), for a wallet address and a SOL amount (up to 50 SOL), plus coin if you want. Built by the same deposit builder as <a href="/app">/app</a>.</td></tr>
+      <tr><td style="white-space:nowrap"><code>build_withdraw</code></td><td>Unsigned transactions to claim a wallet's LP fees (<code>claim</code>) or close its positions and take everything back (<code>close</code>).</td></tr>
     </table></div>
     <p>Every transaction from <code>build_deposit</code> and <code>build_withdraw</code> is checked before it's handed out: it carries no signature, your wallet is its only signer, a deposit is on the pool you named, it calls only the programs a Morph deposit or withdrawal uses (Meteora DLMM, System, SPL Token, Token-2022, Associated Token Account, Compute Budget, Memo), and it moves SOL only to wrap or unwrap your own SOL: no token transfers, approvals or authority changes, and accounts close only back to you. This check doesn't make a deposit a good idea: it puts your SOL into the pool you named. Only sign deposits you asked for, into a coin you chose yourself.</p>
     <p>Each deposit's summary starts with the pool's Risk Score and any failed checks, then says what the transactions do and what they cost, with a link to do the same on the site. A build here doesn't add the coin to Morph's coins list. Transactions expire about a minute after they're built, so sign soon or build again. Limits (best effort): about 60 reads and 10 builds a minute per client, and up to 5 messages per batch with at most one build.</p>
