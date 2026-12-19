@@ -9,7 +9,7 @@
 // made in the browser, so nothing is signed here (the wallet signs first, then the page adds those keys' signatures).
 // Without them, a fresh key per position signs here. simulate: true (testing only) adds simulation per transaction.
 // "orca" is built by netlify/lib/venue-orca.mjs (buildOrcaDeploy, same arguments and answer; its own guard checkOrcaTx);
-// without that file it answers 501. NOT YET TESTED ON CHAIN: the page only offers this behind ?atlas=1 until a small real test.
+// without that file it answers 501. /live offers it (beta) on verified coin/SOL rows since the owner's small real test.
 import { Transaction } from "@solana/web3.js";
 import { connection, handle, HttpError, pubkey, livePriority } from "../lib/dlmm.mjs";
 import { buildRaydiumDeploy, COMPUTE_CAP } from "../lib/venue-raydium.mjs";
