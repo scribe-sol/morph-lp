@@ -3,7 +3,7 @@
 // DLMM Pro is a tick-based CLMM. Ticks are 0.01% apart (price = 1.0001^tick, the raw price of token X in token Y
 // atomic units). A position is one NFT holding 1–45 ranges ("slots"), each [tickLowerId, tickUpperId) on multiples of
 // the pool's tick spacing (1–256), each with one constant liquidity L. Facts and limits here come from
-// @meteora-ag/dlmm-pro-sdk 0.1.4 (its IDL constants and docs.md): POSITION_MAX_RANGE 45, MAX_TICK_SPACING 256,
+// @meteora-ag/dlmm-pro-sdk 0.2.0 (its IDL constants and docs.md): POSITION_MAX_RANGE 45, MAX_TICK_SPACING 256,
 // MAX_TICKS_PER_ARRAY 128, MIN/MAX_TICK_ID ±443636, add_liquidity_by_weight weights 1..=255.
 //
 // A Morph shape is a list of value shares per DLMM bin around the active bin (src/core/genome.ts render(): index i is

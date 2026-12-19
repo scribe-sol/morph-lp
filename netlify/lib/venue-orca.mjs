@@ -2,9 +2,9 @@
 // open one Orca Whirlpool position per leg, from the owner's own SOL and coin. Library only: the venue-build endpoint
 // (/api/venue-build) calls buildOrcaDeploy and hands the transactions to the wallet. Nothing here sends anything.
 //
-// NOT YET TESTED ON CHAIN. The instruction bytes, account order, addresses and liquidity maths are proven equal to
-// Orca's own SDK (@orca-so/whirlpools-sdk 0.22.0, program IDL 0.9.0) by reference vectors in test/venue-orca.test.mjs,
-// but a small real-money deploy by the owner comes before any of this is shown to users.
+// The instruction bytes, account order, addresses and liquidity maths are proven equal to Orca's own SDK
+// (@orca-so/whirlpools-sdk 0.22.0, program IDL 0.9.0) by reference vectors in test/venue-orca.test.mjs, and the owner's
+// small real-money deploy (Dec 19, 2026) opened its positions as expected.
 //
 // No Orca SDK is bundled: the three Whirlpool instructions are encoded here from Orca's IDL (anchor discriminator
 // sha256("global:<name>")[0..8] + borsh arguments), the same way guardian-src/selftest.mjs builds DLMM Pro ones.
@@ -474,7 +474,7 @@ export async function buildOrcaDeploy({ conn, pool, owner, legs, binStep, coin =
   }
   if (seenArrays.size) notes.push(`${seenArrays.size} of the price ranges ${seenArrays.size === 1 ? "is" : "are"} new on this pool, so ${seenArrays.size === 1 ? "a tick array is" : `${seenArrays.size} tick arrays are`} created for ${seenArrays.size === 1 ? "it" : "them"} (about ${(seenArrays.size * TICK_ARRAY_RENT_LAMPORTS / 1e9).toFixed(4)} SOL in rent, paid by you and kept by the pool, not returned when you close).`);
   notes.push("Each position also pays a little rent for its own accounts (its NFT and record); most of it comes back when the position is closed.");
-  notes.push("Not yet tested on chain: try it with a small amount first.");
+  notes.push("Beta: start with a small amount.");
   return {
     venue: "orca", pool, mintA, mintB, coin: coinM, tickSpacing, tickCurrent, solIsA,
     decimals: { sol: 9, coin: coinDecimals }, tickArrayRentLamports: String(seenArrays.size * TICK_ARRAY_RENT_LAMPORTS),

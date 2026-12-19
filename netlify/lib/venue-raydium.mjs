@@ -4,7 +4,7 @@
 // wallet. Used by POST /api/venue-build (netlify/functions/venue-build.mjs). Unit-tested offline in
 // test/venue-raydium.test.mjs (a mock connection, a pool encoded with the SDK's own layout).
 //
-// NOT YET TESTED ON CHAIN. Before the page's ?atlas=1 flag is removed, the owner opens a small real position with it.
+// Tested on chain by the owner's small real-money deploy (Dec 19, 2026) before /live offered it without a flag.
 //
 // What a transaction does, in order, and nothing else:
 //   compute limit and priority fee; create the owner's wrapped-SOL account if needed (idempotent); move this position's
@@ -323,7 +323,7 @@ export async function buildRaydiumDeploy({ conn, pool, owner, legs, binStep, coi
   if (!positions.length) refuse("nothing to deposit: every leg is too small for a position");
   if (seenArrays.size) notes.push(`${seenArrays.size} of the price ranges ${seenArrays.size === 1 ? "is" : "are"} new on this pool, so Raydium creates ${seenArrays.size === 1 ? "a tick array" : `${seenArrays.size} tick arrays`} for ${seenArrays.size === 1 ? "it" : "them"} (about ${(seenArrays.size * TICK_ARRAY_RENT_LAMPORTS / 1e9).toFixed(3)} SOL in rent, paid by you and kept by the pool, not returned when you close).`);
   notes.push(`Each position also pays about ${(POSITION_RENT_LAMPORTS / 1e9).toFixed(4)} SOL in rent for its own accounts (its NFT and record); most of it comes back when the position is closed.`);
-  notes.push("Not yet tested on chain: try it with a small amount first.");
+  notes.push("Beta: start with a small amount.");
   return {
     venue: "raydium", pool, mintA: p.mintA, mintB: p.mintB, vaultA: p.vaultA, vaultB: p.vaultB, programA, programB, coin: coinMint, tickSpacing: p.tickSpacing, tickCurrent: p.tickCurrent, solIsA,
     decimals: { sol: 9, coin: coinDecimals }, tickArrayRentLamports: String(seenArrays.size * TICK_ARRAY_RENT_LAMPORTS),

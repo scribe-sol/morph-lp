@@ -2,7 +2,7 @@
 // (dlmmpro-shape.mjs), read a position back, and empty and close one. Nothing here signs or sends anything.
 // Used by the keeper (keeper-src/dlmmprorun.mjs) and, with oneTx, by hosted keepers.
 //
-// Built on @meteora-ag/dlmm-pro-sdk 0.1.4 (program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n). Instruction names come
+// Built on @meteora-ag/dlmm-pro-sdk 0.2.0 (program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n). Instruction names come
 // from the SDK's IDL and its docs.md: open_position, expand_position, add_liquidity_by_weight, claim_fee (with
 // refresh_fees_and_rewards), remove_liquidity_by_bps, remove_position, close_position.
 //
