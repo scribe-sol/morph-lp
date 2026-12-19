@@ -13,6 +13,7 @@ import { ONE_BUTTON_247 } from "./flags.mjs";
 import { hostedAvailable, hostedPlan, hostedDeposit, startOptions, signHosted, listKeepers, keeperFor, waitForKeeper, sendDeposit, statusView,
   profitCheck, profitInputs, profitSummary, keeperButtonAction, OWNER_MIN_SOL, TX_FEE_SOL, HOSTED_TOKENS_SOL, STATUS_TEXT } from "./hosted-flow.mjs";
 import { estimateProfit } from "../netlify/lib/profit.mjs";
+import { mountSeeIt } from "./seeit-card";
 import { appLink, linkedPoolFor } from "./app-link.mjs";
 import { genomePlan, BUILD_MAX_LEGS } from "./genome-shape.mjs";
 import { goodToKnow, deploySummaryHtml, severeConfirmHtml, severeFlags } from "./deploy-confirm.mjs";
@@ -1758,6 +1759,20 @@ async function renderHosted(list: any[]) {
   for (const id of ["solin", "tokin"]) $(id).addEventListener("input", () => { clearTimeout(profitTimer); profitTimer = window.setTimeout(updateProfitLine, 500); });
   $("depmix").addEventListener("change", () => updateProfitLine());
   $("coin").addEventListener("input", () => { clearTimeout(profitTimer); profitTimer = window.setTimeout(updateProfitLine, 700); });
+  // "See it on your coin" (site/seeit-card.ts, /api/see-it): replay Morph on the coin's last few days, next to holding.
+  // Information only: it never blocks Deploy. The same pool and amount as the profit check.
+  let seeIt: { stale(): void } = { stale() {} };
+  try { seeIt = mountSeeIt($("seeit"), async () => {
+    const addr = ($("coin") as HTMLInputElement).value.replace(/[^1-9A-HJ-NP-Za-km-z]/g, "");
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr)) return { error: "Paste the coin's address first." };
+    const { coin, find } = await hostedTarget(addr);
+    if (!find) return { error: "This coin has no Meteora coin/SOL pool yet, so there's no trading to replay. Deploy can create one." };
+    const sol = typedSol(Number(find.price) || null);
+    if (!(sol >= 0.01)) return { error: "Type at least 0.01 SOL to put in." };
+    return { coin, pool: find.pool || null, sol, mix: depMix() };
+  }); } catch { /* the card is information only: if it can't mount, the rest of the page carries on */ }
+  for (const id of ["coin", "solin", "tokin"]) $(id).addEventListener("input", () => seeIt.stale());
+  $("depmix").addEventListener("change", () => seeIt.stale());
   if (ONE_BUTTON_247) oneButtonSetup();
   $("auto").addEventListener("change", async (e) => {
     const on = (e.target as HTMLInputElement).checked;

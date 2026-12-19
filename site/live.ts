@@ -2,7 +2,9 @@
 import { normalizeGenome } from "../netlify/lib/genome.mjs";
 import { shapeHtml, downloadGenome, ensureGenomeCss } from "./genome-ui";
 import { normalizeHookState, truthCard, rangeBars, coinPriceAtTick, feeLabel, lockStatus, tapeLabel, txLink, addrLink, isAddr, shortAddr, mergeChains, fmtNum, referenceGap, betaLabel, ticksToPct, liveUrl } from "./evm-hook-lib.mjs";
-import { liveShareUrl } from "../netlify/lib/share.mjs";
+import { liveShareUrl, truthImageLayout } from "../netlify/lib/share.mjs";
+import { HOLDER_TEXT } from "../netlify/lib/holder.mjs";
+import { venuesPanelHtml } from "./venues-view.mjs";
 // /live            → MORPH
 // /live?coin=MINT  → any coin deployed with Morph (its dev wallet's positions in its coin/SOL pool)
 const $ = (id: string) => document.getElementById(id)!;
@@ -149,6 +151,13 @@ async function radar() {
       ${top ? `<table class="pos" style="margin-top:8px"><thead><tr><th>Wallet</th><th>Liquidity</th><th>Share</th><th>Locked</th></tr></thead><tbody>${top}</tbody></table>` : ""}`;
   } catch { $("radar").textContent = "Couldn't read the pool right now. It retries in a few minutes."; }
 }
+// where the coin trades and whether it graduated (/api/venues, read-only): a coin with no Meteora pool yet gets the
+// offer to set one up in /app, where the wallet approves each step
+async function venues() {
+  const box = document.getElementById("venues"); if (!box) return;
+  try { const v = await j(`/api/venues?mint=${COIN}`); box.className = ""; box.innerHTML = venuesPanelHtml(v, { currentPool: isB58(poolAddr) ? poolAddr : "" }); }
+  catch { if (!box.innerHTML || box.textContent === "Loading…") box.textContent = "Couldn't read this coin's markets just now. It retries in a few minutes."; }
+}
 async function history() {
   try {
     const h = await j(`/api/history?pool=${poolAddr}&owner=${dev}`);
@@ -239,7 +248,11 @@ function keeperPanel(r: any) {
     card("Mode", "SOL-only wall", `SOL sits below the price as a wall that buys dips; none of the coin held before is put above the price. ${bought}${parked > 0 ? ` ${fmt(parked)} coin is set aside in the wallet; this mode never sells it.` : ""} <a href="/docs#sol-wall">How it works</a>`);
   }
   if (r.router) card("Multi-pool Router", r.router.enabled === false ? "Off" : "On", r.router.enabled === false ? "Liquidity stays in this pool." : routerShares(r.router));
-  if (r.feeSplit) card("LP fee split", `${Math.round(r.feeSplit.pool * 100)} / ${Math.round(r.feeSplit.owner * 100)} / ${Math.round(r.feeSplit.treasury * 100)}`, `Back into the shape / to the wallet / Morph treasury. Sent to the treasury so far: ${fmt(r.feeSplit.toTreasury || 0)} SOL.`);
+  if (r.feeSplit?.holder && typeof r.feeSplit.holder === "object") {
+    // holder rate (Phase 9): the keeper reports it only while it applies; Morph's cut = treasury + referrer
+    const f = r.feeSplit, p1 = (x: any) => `${Math.round((Number(x) || 0) * 1000) / 10}`;
+    card("LP fee split · Holder rate", `${p1(f.pool)} / ${p1(f.owner)} / ${p1(f.treasury)}${Number(f.referral) > 0 ? ` / ${p1(f.referral)}` : ""}`, `Back into the shape / to the wallet / Morph treasury${Number(f.referral) > 0 ? " / referrer" : ""}. Holder rate: Morph's cut is ${p1(f.holder.holderCut)}% instead of ${p1(f.holder.normalCut)}% for wallets holding ${HOLDER_TEXT.min} Morph or more. <a href="/docs#holder-perks">How it works</a>. Sent to the treasury so far: ${fmt(f.toTreasury || 0)} SOL.`);
+  } else if (r.feeSplit) card("LP fee split", `${Math.round(r.feeSplit.pool * 100)} / ${Math.round(r.feeSplit.owner * 100)} / ${Math.round(r.feeSplit.treasury * 100)}`, `Back into the shape / to the wallet / Morph treasury. Sent to the treasury so far: ${fmt(r.feeSplit.toTreasury || 0)} SOL.`);
   if (r.armor) card("Armor", "On", `Range Rescue, auto-compound and the Truth Card. Time in range today: ${r.armor.range?.pct24h ?? "tracking"}${r.armor.range?.pct24h != null ? "%" : ""}.`);
   else card("Armor", "Not yet", `This keeper is an older version. <a href="${keeperUrl()}">Download the new one</a> and swap the program file (keep your key and state).`);
   if (!r.engine) card("Backstop's own pool", r.backstopPool ? "On" : "Off", r.backstopPool ? `<a href="https://app.meteora.ag/dlmm/${esc(r.backstopPool)}" target="_blank" rel="noopener">View the pool</a>` : "");
@@ -388,13 +401,21 @@ function cardImage(t: any, rg: any) {
   const done = (logo?: HTMLImageElement) => {
     if (logo) g.drawImage(logo, 60, 48, 190, 190 * logo.height / logo.width);
     g.fillStyle = ink; g.font = "700 46px Geist, sans-serif"; g.fillText(`${sym} Truth Card`, 290, 100);
-    g.fillStyle = mute; g.font = "24px Geist, sans-serif"; g.fillText(`Morph liquidity vs simply holding · since ${new Date(t.since).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}`, 290, 140);
+    // coins on share.mjs HIDE_VS_HOLD_COINS (Morph's own): LP fees as the big number, no vs-holding line or holding cell
+    const L = truthImageLayout(COIN);
+    g.fillStyle = mute; g.font = "24px Geist, sans-serif"; g.fillText(`${L.subtitle} · since ${new Date(t.since).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}`, 290, 140);
     const H = headline(t);
-    g.fillStyle = H.vs >= 0 ? acc : "#ff8a80"; g.font = "700 96px Geist, sans-serif";
-    g.fillText(`${sgn(H.vs)} SOL`, 60, 320);
-    g.fillStyle = mute; g.font = "28px Geist, sans-serif"; g.fillText(`${H.basis ? H.label.replace("the coin", sym) : "vs holding"}${H.pct != null ? ` (${sgn(H.pct, 2)}%)` : ""}`, 64, 365);
-    const cells: [string, string][] = [["Value now", `${fmt(t.valueSol)} SOL`], ["Holding instead", `${fmt(H.hold)} SOL`], ["LP fees earned", `${fmt(t.feesSol)} SOL`],
-      ["Time in range 24h", rg.pct24h == null ? "tracking" : `${rg.pct24h}%`], ["Fees compounded", `${fmt(t.compoundedSol)} SOL`], ["Price since start", t.priceChangePct == null ? "—" : `${sgn(t.priceChangePct, 2)}%`]];
+    if (L.big === "fees") {
+      g.fillStyle = ink; g.font = "700 96px Geist, sans-serif"; g.fillText(`${fmt(t.feesSol)} SOL`, 60, 320);
+      g.fillStyle = mute; g.font = "28px Geist, sans-serif"; g.fillText("LP fees earned", 64, 365);
+    } else {
+      g.fillStyle = H.vs >= 0 ? acc : "#ff8a80"; g.font = "700 96px Geist, sans-serif";
+      g.fillText(`${sgn(H.vs)} SOL`, 60, 320);
+      g.fillStyle = mute; g.font = "28px Geist, sans-serif"; g.fillText(`${H.basis ? H.label.replace("the coin", sym) : "vs holding"}${H.pct != null ? ` (${sgn(H.pct, 2)}%)` : ""}`, 64, 365);
+    }
+    const all: Record<string, [string, string]> = { value: ["Value now", `${fmt(t.valueSol)} SOL`], hold: ["Holding instead", `${fmt(H.hold)} SOL`], fees: ["LP fees earned", `${fmt(t.feesSol)} SOL`],
+      range: ["Time in range 24h", rg.pct24h == null ? "tracking" : `${rg.pct24h}%`], compounded: ["Fees compounded", `${fmt(t.compoundedSol)} SOL`], price: ["Price since start", t.priceChangePct == null ? "—" : `${sgn(t.priceChangePct, 2)}%`] };
+    const cells: [string, string][] = L.cells.map((k: string) => all[k]);
     cells.forEach(([k, v], i) => {
       const x = 60 + (i % 3) * 370, y = 440 + Math.floor(i / 3) * 100;
       g.fillStyle = mute; g.font = "22px Geist, sans-serif"; g.fillText(k, x, y);
@@ -421,8 +442,8 @@ function memory(m: any) {
 const HOOK = isAddr(q.get("hook") || "") && isAddr(q.get("coin") || "") && !!q.get("chain");
 if (HOOK) hookLive();
 else setInterval(() => { $("s-upd").textContent = lastOk ? `${Math.round((Date.now() - lastOk) / 1000)}s ago` : "—"; }, 1000);
-if (!HOOK) setup().then(() => { tick(); swarm().then(history); radar(); setInterval(tick, 15000); setInterval(history, 60000); setInterval(swarm, 30000); setInterval(radar, 300000); addEventListener("resize", () => tick()); })
-  .catch((e) => { $("sub").textContent = String(e?.message ?? e); $("live").className = "dot off"; });
+if (!HOOK) setup().then(() => { tick(); swarm().then(history); radar(); venues(); setInterval(tick, 15000); setInterval(history, 60000); setInterval(swarm, 30000); setInterval(radar, 300000); setInterval(venues, 300000); addEventListener("resize", () => tick()); })
+  .catch((e) => { $("sub").textContent = String(e?.message ?? e); $("live").className = "dot off"; venues(); });
 
 // ---- share link: a clean URL whose preview card shows this pool's numbers (netlify/lib/share.mjs, /api/og) ----
 function shareUrl(hash = "") {

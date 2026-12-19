@@ -1,4 +1,5 @@
 import { getRef } from "./ref";
+import { HOLDER_TEXT, HOLDER_CUT } from "../netlify/lib/holder.mjs";
 import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./genome-ui";
 import { hookSettings, mergeChains, normalizeHookState, isAddr, shortAddr as shortHex, liveUrl } from "./evm-hook-lib.mjs";
 // the SOL-only wall (beta): only on / off is chosen here; the settings it writes are fixed in netlify/lib/solwall.mjs
@@ -53,6 +54,9 @@ FEE SPLIT (in settings.json, "feeSplit")
   ${Math.round(split.pool * 100)}% back into your shape, ${Math.round(split.owner * 100)}% stays in your wallet, ${Math.round(split.treasury * 100)}% to the Morph treasury${split.treasuryWallet ? ` (${split.treasuryWallet})` : " (not set yet, so that share stays with you)"}.
 - The treasury adds liquidity to the main Morph pool. Small treasury amounts wait until they add up to 0.002 SOL.
 - If a wallet referred you (feeSplit.referrer), 2 of the treasury's 5 points go to that wallet instead. You pay the same either way.
+- Holder rate: if this wallet holds ${HOLDER_TEXT.min} Morph or more, Morph's cut is ${HOLDER_TEXT.holder} instead of ${HOLDER_TEXT.normal}
+  (a referrer keeps its 2 points; the treasury takes the rest of the cut). The keeper checks the wallet at most every
+  6 hours and starts the holder rate once two checks at least 6 hours apart both see it. The rest stays in your wallet.
 - The keeper only signs a treasury transfer to that exact address and for at most what it owes.
 
 ARMOR (in settings.json, "armor")
@@ -572,8 +576,11 @@ async function downloadEVM() {
   finally { btn.disabled = false; }
 }
 
+const holderPct = (x: number) => `${Math.round(x * 1000) / 10}%`; // Morph cut shares, e.g. 2.5%
+let lookupSeq = 0; // bumped on every lookup, so a slow holder check can't add a line to a newer one
 async function lookup(e?: Event) {
   e?.preventDefault();
+  lookupSeq++;
   $("log").innerHTML = ""; setup = null; showDl(false);
   if (hookMode) return lookupHook();
   if (isEVM()) return lookupEVM();
@@ -597,6 +604,15 @@ async function lookup(e?: Event) {
     $("log").innerHTML = "";
     if (j.community) log(`Community LP keeper for your wallet <code>${esc(short(j.wallet))}</code>. Fee split: 50% back into your shape, 45% to you, 5% to Morph${j.referrer ? ` (3% to the treasury, 2% to <code>${esc(short(j.referrer))}</code>, who referred you)` : " (the treasury)"}.`);
     else log(`Dev wallet: <code>${esc(short(j.devWallet))}</code> (the wallet that launched the coin).`);
+    // Holder rate (Phase 9): a community LP whose wallet holds 2,000,000+ Morph pays half of Morph's cut. Best effort,
+    // 4 s at most, and never holds up the rest of setup (a line from an older lookup is dropped).
+    if (j.community) {
+      const seq = lookupSeq;
+      fetch(`/api/holder?wallet=${encodeURIComponent(j.wallet)}`, { signal: AbortSignal.timeout(4000) }).then((r) => r.json()).then((h) => {
+        if (seq !== lookupSeq || !h || h.wallet !== j.wallet || h.holder !== true) return;
+        log(`Holder rate: this wallet holds ${esc(Math.floor(Number(h.balance) || 0).toLocaleString("en-US"))} Morph, so Morph's cut is ${HOLDER_TEXT.holder} instead of ${HOLDER_TEXT.normal}${j.referrer ? ` (${holderPct(Math.min(Number(j.referralShare) || 0.02, HOLDER_CUT))} to your referrer, ${holderPct(Math.max(0, HOLDER_CUT - (Number(j.referralShare) || 0.02)))} to the treasury)` : ""}. The keeper starts it once it has seen the Morph held on two checks 6 hours apart.`, "ok");
+      }).catch(() => { /* no holder line: the normal cut is shown above */ });
+    }
     if (!j.ready) { log(esc(j.next), "err"); log(`<a href="/app?pool=${esc(j.mint)}">Open it in the Morph app</a> to deploy Morph liquidity first.`); return; }
     const p = j.pools.find((x: any) => x.pool === j.pool) || j.pools[0];
     const v = p.valueSol != null ? `worth about ${p.valueSol} SOL` : `${p.sol} SOL`;

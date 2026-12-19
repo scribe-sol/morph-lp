@@ -2,6 +2,7 @@
 // "Add liquidity" into /app. Reads /api/discover (netlify/functions/discover.mjs). Everything from the API is data:
 // it is escaped before it touches the page, and links are built here from addresses that are checked first.
 import { riskChip } from "./arena-view.mjs";
+import { marketsLineHtml } from "./venues-view.mjs";
 const $ = (id: string) => document.getElementById(id)!;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -122,6 +123,7 @@ function card(c: any, i: number) {
       <div><dt>Price 1h</dt><dd class="${pctCls(c.priceChange1hPct)}">${esc(pctTxt(c.priceChange1hPct))}</dd></div>
       <div><dt>Price 24h</dt><dd class="${pctCls(c.priceChange24hPct)}">${esc(pctTxt(c.priceChange24hPct))}</dd></div>
     </dl>
+    ${marketsLineHtml(c.markets, esc)}
     ${estimate(c)}
     <div class="acts"><a class="btn ${c.failed > 0 ? "soft" : "primary"} block" href="${addHref(mint, pool)}">Add liquidity</a></div>
     <div class="minor"><a href="https://app.meteora.ag/dlmm/${pool}" target="_blank" rel="noopener noreferrer">Pool on Meteora</a><a href="${esc(dex)}" target="_blank" rel="noopener noreferrer">Chart</a><span class="sc" title="${c.realBuying1hUsd != null ? "Real buying for the coin's size, boosted by a rising price and new buyers; 100 is the best coin right now with no failed check" : "Fees for the pool's size, trading, and checks passed"}">Score ${esc(c.score)}/100</span></div>
@@ -247,6 +249,7 @@ async function riskInto(box: HTMLElement, pool: string, mint: string) {
     const c = riskChip(d), parts: any[] = Array.isArray(d.parts) ? d.parts : [];
     el.innerHTML = `<b>Risk score</b> <span class="pill ${RISK_PILL[c.cls] || ""}" title="${esc(c.title || "")}">${esc(c.text)}</span> <span class="mute">${esc(d.band?.label || "")} · higher means riskier</span>
       <ul class="checks" style="margin-top:8px">${parts.map((p) => `<li class="unknown"><span class="m">${esc(Math.round(Number(p.points) || 0))}</span><div><b>${esc(p.label)} (up to ${esc(p.max)})</b><span>${esc(p.detail)}</span></div></li>`).join("")}</ul>
+      ${(Array.isArray(d.markets?.lines) ? d.markets.lines : []).slice(0, 2).map((l: any) => `<p class="mute" style="margin:6px 0 0">${esc(l)}</p>`).join("")}
       <p class="mute" style="margin:6px 0 0">${esc(d.disclaimer || "")} <a href="/arena#risk">How the score works</a></p>`;
   } catch (err: any) {
     el.innerHTML = `<span class="mute">Couldn't work out the risk score just now (${esc(err?.message ?? err)}).</span>`;
