@@ -12,6 +12,8 @@
 //      sniper / dlmmPro / dlmmProOpen / dlmmProClose (Phase 8, beta): the Sniper on or off, a DLMM Pro pool (enroll only:
 //      it goes into the keeper wallet's Turnkey policy), and one-off DLMM Pro open / close requests. Taken only once
 //      Morph Guardian's heartbeat says it runs 1.4.0 or later and reports that feature (lib/hosted.mjs atlasReady).
+//      An enroll asking for the Sniper or DLMM Pro on a pool whose keeper is stopped with everything sent back makes a
+//      new keeper wallet (lib/hosted.mjs renewsKeeper); the old record is kept in the new one's `old` list.
 // POST /api/hosted { update: {...}, gsig }                   an update signed by the guardian key
 import { getStore } from "@netlify/blobs";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -24,7 +26,8 @@ import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
 import { proClient, proOpenRefusal } from "../lib/dlmmpro.mjs";
 import { SOL_WALL_NEEDS_SOL, SOL_WALL_NOT_YET, guardianHasSolWall } from "../lib/solwall.mjs";
 import { hostedMessage, guardianMessage, cleanHostedOptions, hostedSettingsSummary, HOSTED_ACTIONS, HOSTED_OPEN, SIGN_WINDOW_MS, STATUSES,
-  atlasReady, ATLAS_NOT_YET, SNIPER_NEEDS_NEW_WALLET, SNIPER_NOT_WITH_WALL } from "../lib/hosted.mjs";
+  atlasReady, ATLAS_NOT_YET, SNIPER_NEEDS_NEW_WALLET, SNIPER_NOT_WITH_WALL, PRO_NEEDS_NEW_WALLET, renewsKeeper, versionAtLeast, NEW_WALLET_GUARDIAN,
+  NEW_WALLET_NOT_YET } from "../lib/hosted.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const SOL = "So11111111111111111111111111111111111111112";
@@ -41,7 +44,9 @@ const atlasNow = async () => atlasReady(await getStore({ name: "guardian" }).get
 const DLMM_PRO_PROGRAM = "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n";
 // what anyone may see about a hosted keeper (the Turnkey sub-organization id is kept off the public list)
 const pub = (r) => r && ({ owner: r.owner, pool: r.pool, mintX: r.mintX, mintY: r.mintY, status: r.status, keeper: r.keeper || null,
-  createdAt: r.createdAt, updatedAt: r.updatedAt, note: r.note || "", request: r.request || null, settings: r.settings || null });
+  createdAt: r.createdAt, updatedAt: r.updatedAt, note: r.note || "", request: r.request || null, settings: r.settings || null,
+  // earlier keeper wallets of this pool (stopped, everything sent back), listed read-only on /run
+  old: (r.old || []).filter((o) => o?.keeper && o.keeper !== r.keeper).map((o) => ({ keeper: o.keeper, createdAt: o.createdAt, updatedAt: o.updatedAt, status: o.status })) });
 
 export default handle(async (req) => {
   const store = getStore({ name: "hosted" });
@@ -137,7 +142,11 @@ export default handle(async (req) => {
     if (cur.keeper && up.keeper && cur.keeper !== up.keeper) throw new HttpError(409, "keeper wallet can't change");
     // each update must be newer than the last one taken, so an old signed update can't be replayed
     if (Number(up.at) <= Number(cur.guardianAt || 0)) throw new HttpError(409, "older than the last update");
-    const next = { ...cur, status: up.status, keeper: cur.keeper || (B58.test(up.keeper || "") ? up.keeper : null), subOrgId: cur.subOrgId || (/^[0-9a-f-]{36}$/.test(up.subOrgId || "") ? up.subOrgId : null),
+    // a new keeper wallet the guardian didn't make (it reports about the old one instead): the old record comes back
+    // whole and leaves `old`; the newest signed request and request stay, so an older one can't be replayed
+    const prev = !cur.keeper && B58.test(up.keeper || "") && up.keeper === cur.old?.at(-1)?.keeper ? cur.old.at(-1) : null;
+    const base = prev ? { ...prev, signed: cur.signed, request: cur.request, ...(cur.old.length > 1 ? { old: cur.old.slice(0, -1) } : {}) } : cur;
+    const next = { ...base, status: up.status, keeper: base.keeper || (B58.test(up.keeper || "") ? up.keeper : null), subOrgId: base.subOrgId || (/^[0-9a-f-]{36}$/.test(up.subOrgId || "") ? up.subOrgId : null),
       note: String(up.note || "").slice(0, 200), guardianAt: Number(up.at), updatedAt: Date.now() };
     // a finished request is cleared
     if (["withdrawn", "running", "failed"].includes(up.status) && cur.request && Number(up.at) >= cur.request.at) next.request = null;
@@ -162,30 +171,35 @@ export default handle(async (req) => {
     if ((wantsSniper && !ready.sniper) || (wantsPro && !ready.dlmmPro)) throw new HttpError(409, ATLAS_NOT_YET);
   }
   const k = key(owner, pool), cur = await store.get(k, { type: "json" });
+  // an enroll that makes a new keeper wallet for this pool: checked against what the new wallet will run, not the old one
+  const renew = action === "enroll" && renewsKeeper(cur, options), was = renew ? null : cur;
   // a start must be newer than the last request taken for this keeper: a signed request is public (the guardian list)
   // and good for 10 minutes, so without this anyone could post an older one again and undo a newer choice (e.g. turn
   // the SOL-only wall back on after its owner turned it off, or replace a withdraw with an old start). A withdraw is
   // always taken, as before: it only ever sends everything back to the owner.
   if (action !== "withdraw" && cur?.signed && at <= Number(cur.signed.at)) throw new HttpError(409, "A newer request for this keeper is already in. Nothing was changed.");
   // the SOL-only wall with what the keeper will run after this request: never on a tokens-only keeper (no SOL to build it)
-  if ((options.solBelow ?? cur?.settings?.solBelow) === true && (options.mix ?? cur?.settings?.mix) === "token") throw new HttpError(400, SOL_WALL_NEEDS_SOL);
+  if ((options.solBelow ?? was?.settings?.solBelow) === true && (options.mix ?? was?.settings?.mix) === "token") throw new HttpError(400, SOL_WALL_NEEDS_SOL);
   // the Sniper never next to the SOL-only wall (with what the keeper will run after this request)
-  if ((options.sniper ?? cur?.settings?.sniper) === true && (options.solBelow ?? cur?.settings?.solBelow) === true) throw new HttpError(400, SNIPER_NOT_WITH_WALL);
+  if ((options.sniper ?? was?.settings?.sniper) === true && (options.solBelow ?? was?.settings?.solBelow) === true) throw new HttpError(400, SNIPER_NOT_WITH_WALL);
   if (action === "enroll" && (options.dlmmProOpen || options.dlmmProClose)) throw new HttpError(400, "Ask for a DLMM Pro open or close once your keeper wallet is made.");
   if (action === "resume") {
-    if (options.dlmmPro) throw new HttpError(400, "The DLMM Pro pool is set when the keeper wallet is made; it can't be changed.");
+    if (options.dlmmPro) throw new HttpError(400, `The DLMM Pro pool is set when the keeper wallet is made; it can't be changed. ${PRO_NEEDS_NEW_WALLET}`);
     if (options.sniper === true && cur?.settings?.sniperWallet !== true) throw new HttpError(400, SNIPER_NEEDS_NEW_WALLET);
-    if ((options.dlmmProOpen || options.dlmmProClose) && !cur?.settings?.dlmmPro) throw new HttpError(400, "This keeper wallet was made without DLMM Pro.");
+    if ((options.dlmmProOpen || options.dlmmProClose) && !cur?.settings?.dlmmPro) throw new HttpError(400, `This keeper wallet was made without DLMM Pro. ${PRO_NEEDS_NEW_WALLET}`);
   }
   const signed = { action, owner, pool, at, sig, ...options };
   // what the site shows about the chosen options (the guardian keeps its own copy from the signed request)
-  const settings = Object.keys(options).length ? { ...(cur?.settings || {}), ...hostedSettingsSummary(options) } : cur?.settings || null;
+  const settings = Object.keys(options).length ? { ...(was?.settings || {}), ...hostedSettingsSummary(options) } : was?.settings || null;
   // a one-off DLMM Pro request is shown with its own time (the guardian takes it once, by that time)
   if (settings && options.dlmmProOpen) { settings.dlmmProOpen = { ...options.dlmmProOpen, at }; delete settings.dlmmProClose; }
   if (settings && options.dlmmProClose) { settings.dlmmProClose = { at }; delete settings.dlmmProOpen; }
   if (action === "enroll") {
-    // only a wallet that was never made can be asked for again; a keeper wallet that exists is never replaced
-    if (cur && (cur.status !== "failed" || cur.keeper)) return { ok: true, keeper: pub(cur) };
+    // only a wallet that was never made can be asked for again; a keeper wallet that exists is never replaced, except
+    // one stopped with everything sent back when this request asks for what it can't do (renewsKeeper)
+    if (cur && !renew && (cur.status !== "failed" || cur.keeper)) return { ok: true, keeper: pub(cur) };
+    // the guardian must know to archive its own record of the old wallet first (else the new one would wait forever)
+    if (renew && !versionAtLeast((await getStore({ name: "guardian" }).get("beat", { type: "json" }).catch(() => null))?.version, NEW_WALLET_GUARDIAN)) throw new HttpError(409, NEW_WALLET_NOT_YET);
     // limits against floods of requests from throwaway wallets: a wallet with some SOL, and not too many waiting at once
     const conn0 = await connection();
     if ((await conn0.getBalance(new PublicKey(owner))) < 0.05e9) throw new HttpError(400, "Your wallet needs at least 0.05 SOL to make a keeper wallet.");
@@ -217,7 +231,11 @@ export default handle(async (req) => {
       if (!options.dlmmPro) delete settings.dlmmPro;
       delete settings.dlmmProOpen; delete settings.dlmmProClose;
     }
-    const rec = { owner, pool, mintX, mintY, status: "creating", createdAt: Date.now(), updatedAt: Date.now(), signed, request: { action, at }, settings };
+    // the old keeper's record is never lost: kept whole in `old` (listed read-only, never run), also through a retry
+    // after a failed new one. guardianAt stays, so an old guardian update can't be replayed onto the new record.
+    const old = renew ? [...(cur.old || []), (({ old: _o, ...o }) => o)(cur)] : cur?.old;
+    const rec = { owner, pool, mintX, mintY, status: "creating", createdAt: Date.now(), updatedAt: Date.now(), signed, request: { action, at }, settings,
+      ...(old ? { old } : {}), ...(cur?.guardianAt ? { guardianAt: cur.guardianAt } : {}) };
     await store.setJSON(k, rec);
     return { ok: true, keeper: pub(rec) };
   }
