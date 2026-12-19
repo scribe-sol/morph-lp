@@ -247,6 +247,14 @@ function keeperPanel(r: any) {
     const bought = b > 0 && avg > 0 ? `Bought on dips so far: ${fmt(b)} coin at an average of ${fmt(avg)} SOL${r.solBelow.reoffer ? ", offered back only at or above that price." : ", held in the wallet."}` : "Nothing bought on dips yet.";
     card("Mode", "SOL-only wall", `SOL sits below the price as a wall that buys dips; none of the coin held before is put above the price. ${bought}${parked > 0 ? ` ${fmt(parked)} coin is set aside in the wallet; this mode never sells it.` : ""} <a href="/docs#sol-wall">How it works</a>`);
   }
+  // Wall settings on paper (policy.wallShadow): reported only while it's on; read-only, the keeper never changes a setting from it
+  if (r.wallShadow && typeof r.wallShadow === "object" && r.solBelow) {
+    const w = r.wallShadow, st = String(w.status || "");
+    const head = st === "proven" ? "Another setting did better on paper" : st === "current" ? "Your settings are best so far" : st === "collecting" ? "Collecting prices" : "Not scored this time";
+    const raw = typeof w.line === "string" ? w.line.replace(/^Wall settings on paper: /, "") : `collecting this pool's prices (${Number(w.days) || 0} of 8 days so far).`;
+    const line = raw.charAt(0).toUpperCase() + raw.slice(1);
+    card("Wall settings on paper", head, `${esc(line)} Paper results on past prices, not a promise. <a href="/docs#wall-paper">How it works</a>`);
+  }
   if (r.router) card("Multi-pool Router", r.router.enabled === false ? "Off" : "On", r.router.enabled === false ? "Liquidity stays in this pool." : routerShares(r.router));
   if (r.feeSplit?.holder && typeof r.feeSplit.holder === "object") {
     // holder rate (Phase 9): the keeper reports it only while it applies; Morph's cut = treasury + referrer
