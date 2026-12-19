@@ -20,7 +20,7 @@ export const SIGN_WINDOW_MS = 10 * 60_000; // a signed request is good for 10 mi
  * @param {string} action
  * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean, mix?: string, deposit?: { sol: number, coin: number, price: number, at: number }, solBelow?: boolean }} p
  */
-export function hostedMessage(action, { owner, pool, at, genome, router, mix, deposit, solBelow }) {
+export function hostedMessage(action, { owner, pool, at, genome, router, mix, deposit, solBelow, sniper, dlmmPro, dlmmProOpen, dlmmProClose }) {
   const what = {
     enroll: "Create my Morph keeper wallet for this pool. Morph Guardian may run the keeper in it: Meteora moves in this pool only, money out only to my wallet.",
     withdraw: "Stop my hosted Morph keeper and send everything in its keeper wallet back to my wallet.",
@@ -31,7 +31,12 @@ export function hostedMessage(action, { owner, pool, at, genome, router, mix, de
     + (typeof router === "boolean" ? `multi-pool router: ${router ? "on (moves liquidity between this coin's pools)" : "off"}\n` : "")
     + (MIXES.includes(mix) ? `deposit mix: ${MIX_NAMES[mix]}\n` : "")
     + (deposit && typeof deposit === "object" ? `deposit: ${plainNumber(deposit.sol)} SOL + ${plainNumber(deposit.coin)} coins at ${plainNumber(deposit.price)} SOL per coin, time ${plainNumber(deposit.at)}\n` : "")
-    + (typeof solBelow === "boolean" ? `SOL-only wall: ${solBelow ? "on (SOL below price only; coin I already hold is never put above price)" : "off"}\n` : "");
+    + (typeof solBelow === "boolean" ? `SOL-only wall: ${solBelow ? "on (SOL below price only; coin I already hold is never put above price)" : "off"}\n` : "")
+    // Phase 8 (beta, Morph Guardian 1.4.0 and later): lines only when given, so older requests sign what they always did
+    + (typeof sniper === "boolean" ? `Sniper (beta): ${sniper ? "on (limit orders in this pool: dip buys and take-profits, paid from and back into my keeper wallet)" : "off (open limit orders are cancelled back into my keeper wallet)"}\n` : "")
+    + (typeof dlmmPro === "string" && dlmmPro ? `DLMM Pro (beta) pool: ${dlmmPro} (my keeper wallet may also hold a DLMM Pro position in that pool; money out only to my wallet)\n` : "")
+    + (dlmmProOpen && typeof dlmmProOpen === "object" ? `DLMM Pro open: up to ${plainNumber(dlmmProOpen.sol)} SOL + ${plainNumber(dlmmProOpen.coin)} coins from my keeper wallet\n` : "")
+    + (dlmmProClose === true ? "DLMM Pro close: withdraw and close the DLMM Pro position, back into my keeper wallet\n" : "");
   return `Morph hosted keeper: ${action}\n${what}\nwallet: ${owner}\npool: ${pool}\n${opts}time: ${at}`;
 }
 
@@ -87,10 +92,76 @@ export function cleanHostedOptions(b = {}) {
     if (typeof b.solBelow !== "boolean") return { options: {}, error: "solBelow must be true or false" };
     options.solBelow = b.solBelow;
   }
+  // Phase 8 (beta): the Sniper (true / false), a DLMM Pro pool (enroll only: it is written into the keeper wallet's
+  // policy), and one-off DLMM Pro open / close requests for a keeper made with DLMM Pro
+  if (b?.sniper != null) {
+    if (typeof b.sniper !== "boolean") return { options: {}, error: "sniper must be true or false" };
+    options.sniper = b.sniper;
+  }
+  if (b?.dlmmPro != null && b.dlmmPro !== "") {
+    if (typeof b.dlmmPro !== "string" || !B58.test(b.dlmmPro)) return { options: {}, error: "dlmmPro must be a DLMM Pro pool address" };
+    options.dlmmPro = b.dlmmPro;
+  }
+  if (b?.dlmmProOpen != null) {
+    const o = cleanProOpen(b.dlmmProOpen);
+    if (!o) return { options: {}, error: "dlmmProOpen must be { sol, coin }: plain numbers of 0 or more, not both 0" };
+    options.dlmmProOpen = o;
+  }
+  if (b?.dlmmProClose != null) {
+    if (b.dlmmProClose !== true) return { options: {}, error: "dlmmProClose must be true" };
+    options.dlmmProClose = true;
+  }
   // the wall is built from SOL: a tokens-only deposit has none to build it with
   if (options.solBelow === true && options.mix === "token") return { options: {}, error: SOL_WALL_NEEDS_SOL };
+  // the keeper runs one of them at a time (both would spend the same wallet SOL and coin), and the wall already buys dips
+  if (options.sniper === true && options.dlmmPro) return { options: {}, error: ATLAS_ONE_ONLY };
+  if (options.sniper === true && options.solBelow === true) return { options: {}, error: SNIPER_NOT_WITH_WALL };
+  if (options.dlmmProOpen && options.dlmmProClose) return { options: {}, error: "ask for a DLMM Pro open or a close, not both at once" };
   return { options, error: null };
 }
+
+const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+export const ATLAS_ONE_ONLY = "Pick the Sniper or DLMM Pro, not both: they would spend the same SOL and coin in your keeper wallet.";
+export const SNIPER_NOT_WITH_WALL = "The Sniper can't run with the SOL-only wall: the wall already buys dips. Turn one of them off.";
+
+/** { sol, coin } for a DLMM Pro open, as plain numbers of 0 or more (12 significant digits), not both 0; or null. */
+export function cleanProOpen(d) {
+  if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+  const out = {};
+  for (const k of ["sol", "coin"]) {
+    const v = d[k] == null || d[k] === "" ? 0 : d[k];
+    if (typeof v !== "number" && typeof v !== "string") return null;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > DEP_MAX[k]) return null;
+    out[k] = p12(n);
+  }
+  return out.sol > 0 || out.coin > 0 ? out : null;
+}
+
+// ---- Phase 8 on hosted keepers: which Morph Guardian can take these options ----
+/** The first Morph Guardian version (guardian-src/guardian.mjs VERSION) that signs-checks the Phase 8 lines above. */
+export const ATLAS_GUARDIAN = "1.4.0";
+/** Whether a version string (e.g. "1.3.1") is at least `min`. Anything unreadable: no. */
+export function versionAtLeast(version, min) {
+  const a = String(version ?? "").trim().split(".").map((x) => (/^\d+$/.test(x) ? Number(x) : NaN));
+  const b = String(min).split(".").map(Number);
+  if (a.length !== 3 || a.some((x) => !Number.isFinite(x))) return false;
+  for (let i = 0; i < 3; i++) { if (a[i] !== b[i]) return a[i] > b[i]; }
+  return true;
+}
+export const ATLAS_FEATURES = ["sniper", "dlmmPro"];
+/**
+ * Which Phase 8 options a hosted keeper can be offered, from Morph Guardian's last signed heartbeat: its version must
+ * know them (ATLAS_GUARDIAN or later) AND it must report the feature (its Turnkey self-test for that policy passed).
+ * Returns { sniper: boolean, dlmmPro: boolean }; anything missing or unreadable: both false (options hidden).
+ */
+export function atlasReady(beat) {
+  const ok = versionAtLeast(beat?.version, ATLAS_GUARDIAN);
+  const f = Array.isArray(beat?.features) ? beat.features : [];
+  return { sniper: ok && f.includes("sniper"), dlmmPro: ok && f.includes("dlmmPro") };
+}
+export const ATLAS_NOT_YET = "That option isn't available for hosted keepers yet: Morph Guardian is being updated for it. Nothing was changed. Try again later.";
+export const SNIPER_NEEDS_NEW_WALLET = "This keeper wallet was made without the Sniper's limit-order rules, so it can't run the Sniper. It needs a new keeper wallet made with the Sniper ticked (or an update to its Turnkey policy signed by you).";
 
 // ---- Deposit choice: what goes into the pool (SOL only, tokens only, or both) and what the owner put in ----
 // A new hosted keeper gets mix "sol" unless the owner chose otherwise. Keepers from before this option have no mix
@@ -167,5 +238,11 @@ export function hostedSettingsSummary(s = {}) {
   const d = s.deposit != null ? cleanDeposit(s.deposit) : null;
   if (d) out.deposit = d;
   if (typeof s.solBelow === "boolean") out.solBelow = s.solBelow;
+  if (typeof s.sniper === "boolean") out.sniper = s.sniper;
+  if (s.sniperWallet === true) out.sniperWallet = true;
+  if (typeof s.dlmmPro === "string" && B58.test(s.dlmmPro)) out.dlmmPro = s.dlmmPro;
+  const po = s.dlmmProOpen != null ? cleanProOpen(s.dlmmProOpen) : null;
+  if (po) out.dlmmProOpen = po;
+  if (s.dlmmProClose === true) out.dlmmProClose = true;
   return out;
 }

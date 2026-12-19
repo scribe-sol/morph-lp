@@ -1,6 +1,6 @@
 // Morph on Meteora DLMM Pro (beta): unsigned transactions to open a multi-range position from a compiled shape
 // (dlmmpro-shape.mjs), read a position back, and empty and close one. Nothing here signs or sends anything.
-// Not wired into any function, the keeper or the hosted flow yet.
+// Used by the keeper (keeper-src/dlmmprorun.mjs) and, with oneTx, by hosted keepers.
 //
 // Built on @meteora-ag/dlmm-pro-sdk 0.1.4 (program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n). Instruction names come
 // from the SDK's IDL and its docs.md: open_position, expand_position, add_liquidity_by_weight, claim_fee (with
@@ -11,6 +11,10 @@
 // name. So ranges are opened in pieces (open_position, then expand_position, which appends slots in order) and
 // funded in pieces (add_liquidity_by_weight, by slot bitmap), all with one shared multiplier so the shape holds.
 // Pieces that fit together are packed into one transaction.
+//
+// oneTx (hosted keepers): the whole open (open_position with every range, and one add_liquidity_by_weight funding
+// every slot) in ONE transaction, because a hosted keeper's Turnkey policy only lets liquidity into a position opened
+// in the same transaction. A shape that can't fit is refused with a plain reason (err.code "ONE_TX"); nothing is split.
 import "./shim.mjs";
 import { ComputeBudgetProgram, PublicKey, Transaction } from "@solana/web3.js";
 import {
@@ -190,10 +194,12 @@ async function refuseIfWrappedSol(conn, owner, mints, pieces) {
  *            quoted, so all pieces together never take more than the budget),
  *            maxDriftTicks (default 200, about 2%: refuse if price moved further since compiling),
  *            mintX/mintY (unpacked Token-2022 mints with transfer fees, else null), epoch (bigint, for transfer fees),
- *            microLamports (priority fee per compute unit, default none)
+ *            microLamports (priority fee per compute unit, default none),
+ *            oneTx (default false: open and fund in as few transactions as fit; true: everything in one transaction or
+ *            refuse, for hosted keepers)
  * Returns { txs: [{ tx, labels, signers }], position, nftAccount, slots, multiplier, expected: { amountX, amountY } }.
  */
-export async function buildOpenPosition({ client: given, pool, owner, nftMint, compiled, amountX, amountY, slippageBps = 100, maxDriftTicks = 200, mintX = null, mintY = null, epoch = 0n, microLamports = null }) {
+export async function buildOpenPosition({ client: given, pool, owner, nftMint, compiled, amountX, amountY, slippageBps = 100, maxDriftTicks = 200, mintX = null, mintY = null, epoch = 0n, microLamports = null, oneTx = false }) {
   const client = cachedClient(given), conn = client.connection;
   pool = pk(pool, "pool"); owner = pk(owner, "owner"); nftMint = pk(nftMint, "position NFT mint");
   const budX = toBN(amountX, "amountX"), budY = toBN(amountY, "amountY");
@@ -222,6 +228,30 @@ export async function buildOpenPosition({ client: given, pool, owner, nftMint, c
 
   const position = sdk.derivePosition(nftMint);
   const nftAccount = sdk.findNftAccount(nftMint, owner);
+  // floor(quote * (1 + slippage)): never below the quote, and summed over pieces never above the budget
+  const capOf = (need, budget) => BN.min(budget, need.muln(10_000 + slippageBps).divn(10_000));
+  const summary = (txs) => ({
+    txs, position, nftAccount, multiplier: multiplier.toString(),
+    slots: wRanges.map((r, i) => ({ index: i, ...r, side: sideOfRange(r.tickLowerId, r.tickUpperId, p.tickCurrentId) })),
+    expected: { amountX: sum(quoted, "amountX").toString(), amountY: sum(quoted, "amountY").toString() },
+  });
+  if (oneTx === true) {
+    const { tx: o } = await client.position.openPosition({ pool, owner, payer: owner, nftMint, tickRanges: wRanges.map(tr) });
+    const parameters = sdk.encodeAddLiquidityByWeight({
+      ranges: wRanges, positionIndexes: wRanges.map((_, i) => i),
+      maxAmountX: capOf(sum(quoted, "amountX"), budX), maxAmountY: capOf(sum(quoted, "amountY"), budY), multiplier,
+    });
+    const { tx: f } = await client.position.addLiquidityByWeight({
+      pool, nftMint, owner, signer: owner, tokenXMint: p.tokenXMint, tokenYMint: p.tokenYMint, tickRanges: wRanges.map(tr), parameters,
+    });
+    const unit = { label: `open and fund slots 0-${wRanges.length - 1}`, ixs: [...o.instructions, ...framePiece(f.instructions, owner, p)], cu: CU_GUESS.open + CU_GUESS.deposit, signers: [nftMint] };
+    const size = measure(unit.ixs, owner, unit.cu, true);
+    if (unit.cu > MAX_CU || size > TX_MAX_BYTES) {
+      const e = new Error(`this shape (${wRanges.length} ranges) needs more than one transaction (${size} of ${TX_MAX_BYTES} bytes); a hosted keeper can only open a DLMM Pro position that is opened and funded in one transaction. Try fewer ranges (dlmmPro.maxRanges).`);
+      e.code = "ONE_TX"; e.bytes = size; throw e;
+    }
+    return summary(await finish(conn, packTransactions([unit], { feePayer: owner, microLamports })));
+  }
   const opening = await splitToFit(wRanges, async (slice, offset) => {
     if (offset === 0) {
       const { tx } = await client.position.openPosition({ pool, owner, payer: owner, nftMint, tickRanges: slice.map(tr) });
@@ -230,8 +260,6 @@ export async function buildOpenPosition({ client: given, pool, owner, nftMint, c
     const { tx } = await client.position.expandPosition({ pool, signer: owner, payer: owner, nftMint, owner, tickRanges: slice.map(tr) });
     return { label: `add slots ${offset}-${offset + slice.length - 1}`, ixs: tx.instructions, cu: CU_GUESS.expand, signers: [] };
   }, owner);
-  // floor(quote * (1 + slippage)): never below the quote, and summed over pieces never above the budget
-  const capOf = (need, budget) => BN.min(budget, need.muln(10_000 + slippageBps).divn(10_000));
   const deposits = await splitToFit(wRanges, async (slice, offset) => {
     const q = quoted.slice(offset, offset + slice.length);
     const parameters = sdk.encodeAddLiquidityByWeight({
@@ -245,12 +273,7 @@ export async function buildOpenPosition({ client: given, pool, owner, nftMint, c
   }, owner);
   await refuseIfWrappedSol(conn, owner, [p.tokenXMint, p.tokenYMint], deposits.length);
 
-  const txs = await finish(conn, packTransactions([...opening, ...deposits], { feePayer: owner, microLamports }));
-  return {
-    txs, position, nftAccount, multiplier: multiplier.toString(),
-    slots: wRanges.map((r, i) => ({ index: i, ...r, side: sideOfRange(r.tickLowerId, r.tickUpperId, p.tickCurrentId) })),
-    expected: { amountX: sum(quoted, "amountX").toString(), amountY: sum(quoted, "amountY").toString() },
-  };
+  return summary(await finish(conn, packTransactions([...opening, ...deposits], { feePayer: owner, microLamports })));
 }
 
 // ---------- read ----------
