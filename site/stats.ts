@@ -129,6 +129,22 @@ async function lbRows(list: any[], what: (p: any) => string) {
   return `<div class="tw"><table class="proof"><tbody>${list.map((p, i) => `<tr><td>${esc(names[i])}${p.scope === "project" ? " <span class=\"pill pill-info\">ours</span>" : ""}</td><td>${what(p)}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
+// every wallet+pool Morph built a shape for, from Meteora's data (netlify/lib/shapepnl.mjs): profit, not "vs holding"
+function shapesHtml(sh: any): string {
+  const u = sh?.byScope?.users, o = sh?.byScope?.project;
+  if (!u) return "";
+  const c = (k: string, v: string, p = "") => `<div class="card"><small>${k}</small><b>${v}</b>${p ? `<small>${p}</small>` : ""}</div>`;
+  const pnl = (v: number) => `<span class="${cls(v)}">${sgn(v)} SOL</span>`;
+  const top = (sh.top || []).map((r: any) => `<tr><td>${esc(r.symbol ? `${r.ticker ? "$" : ""}${r.symbol}` : short(String(r.pool)))}<small>${r.open ? "position open" : "closed"}</small></td><td>${pnl(r.pnlSol)}${r.pct != null ? ` <small>${sgn(r.pct, 2)}%</small>` : ""}</td><td>${fmt(r.feesSol)} SOL fees</td><td><a href="https://app.meteora.ag/dlmm/${esc(r.pool)}" target="_blank" rel="noopener">Pool</a></td></tr>`).join("");
+  const m = sh.summary || {};
+  const fresh = `${fmt((m.looked ?? 0) + (m.cached ?? 0), 0)} wallets read in the last 10 minutes${m.stale ? ` · ${fmt(m.stale, 0)} from an older read` : ""}${m.failed ? ` · ${fmt(m.failed, 0)} couldn't be read` : ""}`;
+  return `<h3>Wallets that built a Morph shape, from Meteora's data</h3><p class="mute">${esc(sh.definition)} ${esc(fresh)}.</p><div class="card-grid">`
+    + c("Users' PNL (Meteora)", pnl(u.pnlSol), `${fmt(u.winning, 0)} of ${fmt(u.pools, 0)} in profit · ${fmt(u.wallets, 0)} wallet${u.wallets === 1 ? "" : "s"}`)
+    + c("Users' LP fees", `${fmt(u.feesSol)} SOL`, `${fmt(u.depositedSol, 2)} SOL put in · ${fmt(u.valueSol, 2)} SOL in now`)
+    + (o ? c("Ours", pnl(o.pnlSol), `${fmt(o.feesSol)} SOL fees · ${fmt(o.pools, 0)} pool${o.pools === 1 ? "" : "s"}`) : "")
+    + `</div>${top ? `<h3>Users' best by PNL</h3><div class="tw"><table class="proof"><tbody>${top}</tbody></table></div>` : ""}`;
+}
+
 async function projectStats() {
   try {
     const d = await (await fetch("/api/project-stats")).json();
@@ -157,7 +173,7 @@ async function projectStats() {
       }
       return cards || extra ? `<h3>${title}</h3><div class="card-grid">${cards}</div>${extra}` : "";
     }));
-    $("ps-groups").innerHTML = groups.join("");
+    $("ps-groups").innerHTML = groups.join("") + shapesHtml(d.shapes);
     $("ps-nc").innerHTML = `<dl>${(d.notComputable || []).map((x: any) => `<dt>${esc(x.label)}</dt><dd>${esc(x.reason)} Needs: ${esc(x.needs)}</dd>`).join("")}</dl>`;
     $("ps-defs").innerHTML = Object.values(S).map((st: any) => `<dt>${esc(st.label)}</dt><dd>${esc(st.definition)} Window: ${esc(st.window)}.</dd>`).join("")
       + `<dt>Who counts</dt><dd>Only verified keepers: a coin Morph built liquidity for, or a hosted keeper. A users' keeper must also pass an on-chain check: its wallet holds Meteora DLMM positions in the pools it reports on, worth at least about what it reports, with no in/out figures far beyond that size (looked up at most once an hour; a keeper caught mid re-morph or after a sharp price move can sit out a run and comes back with its next report). One row per pool and keeper wallet; a hosted keeper counts for the wallet that owns it. Ours = ${esc(d.scope?.project)}.</dd>`;

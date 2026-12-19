@@ -69,7 +69,11 @@ export async function walletSendOne(provider, tx, onSent) {
   const sig = typeof raw === "string" ? raw : raw instanceof Uint8Array ? bs58enc(raw) : "";
   if (!SIG58.test(sig)) throw new Error("the wallet didn't return a transaction signature");
   onSent?.(sig);
-  return waitConfirmed(sig);
+  const done = await waitConfirmed(sig);
+  // tell the site it landed (the stats count a wallet's Morph pool once it really sent one; the server reads it from
+  // the chain, so nothing here is trusted). Fire and forget: never slows or fails the send.
+  if (typeof window !== "undefined") fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ landed: [sig] }) }).catch(() => {});
+  return done;
 }
 
 // ---------- wallet signs first, then the page's own keys ----------
