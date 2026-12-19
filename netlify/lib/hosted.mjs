@@ -161,7 +161,25 @@ export function atlasReady(beat) {
   return { sniper: ok && f.includes("sniper"), dlmmPro: ok && f.includes("dlmmPro") };
 }
 export const ATLAS_NOT_YET = "That option isn't available for hosted keepers yet: Morph Guardian is being updated for it. Nothing was changed. Try again later.";
-export const SNIPER_NEEDS_NEW_WALLET = "This keeper wallet was made without the Sniper's limit-order rules, so it can't run the Sniper. It needs a new keeper wallet made with the Sniper ticked (or an update to its Turnkey policy signed by you).";
+export const SNIPER_NEEDS_NEW_WALLET = "This keeper wallet was made without the Sniper's limit-order rules, so it can't run the Sniper. Withdraw, then press Start with the Sniper ticked: you get a new keeper wallet.";
+export const PRO_NEEDS_NEW_WALLET = "Withdraw, then press Start with DLMM Pro ticked: you get a new keeper wallet.";
+
+// ---- A new keeper wallet for a pool that already has one ----
+/** The first Morph Guardian version that archives a stopped keeper's record and makes the new wallet (guardian-src/hosted.mjs). */
+export const NEW_WALLET_GUARDIAN = "1.4.1";
+export const NEW_WALLET_NOT_YET = "A new keeper wallet for this pool isn't available yet: Morph Guardian is being updated for it. Nothing was changed. Try again later.";
+/**
+ * Whether an enroll for a pool that already has a keeper wallet makes a new one. Only for a keeper that is stopped
+ * with everything sent back (status "withdrawn", no request of the last 30 minutes still waiting), and only when the
+ * request asks for what that wallet's Turnkey policy can't do: the Sniper on a wallet made without it, or DLMM Pro
+ * (a wallet made before Meteora's DLMM Pro upgrade can't run it, and the site can't tell which ones are). Any other
+ * enroll leaves the existing wallet alone, as before: a pump.fun fee recipient set to it would keep paying it.
+ */
+export function renewsKeeper(cur, options = {}, now = Date.now()) {
+  if (!cur?.keeper || cur.status !== "withdrawn") return false;
+  if (cur.request && now - Number(cur.request.at) < SIGN_WINDOW_MS * 3) return false;
+  return !!options.dlmmPro || (options.sniper === true && cur.settings?.sniperWallet !== true);
+}
 
 // ---- Deposit choice: what goes into the pool (SOL only, tokens only, or both) and what the owner put in ----
 // A new hosted keeper gets mix "sol" unless the owner chose otherwise. Keepers from before this option have no mix
