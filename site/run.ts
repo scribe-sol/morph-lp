@@ -1,6 +1,6 @@
 // "Run it here": a keeper that runs on Morph Guardian, so nothing needs downloading. See netlify/lib/hosted.mjs.
 import { connectWallet, findProvider, toast, canWalletSend, walletSendOne, liveAddress, walletMoved, fromWalletText } from "./wallet";
-import { cleanHostedOptions } from "../netlify/lib/hosted.mjs";
+import { cleanHostedOptions, renewsKeeper } from "../netlify/lib/hosted.mjs";
 // the SOL-only wall (beta): only on / off is chosen here; its settings are fixed in netlify/lib/solwall.mjs
 import { SOL_WALL_LABEL, SOL_WALL_WHAT, SOL_WALL_TRADEOFF, SOL_WALL_NEEDS_SOL } from "../netlify/lib/solwall.mjs";
 // the enroll / deposit / withdraw steps, shared with /app's one-button "Run it 24/7"
@@ -107,7 +107,8 @@ function setSolWallReady(ok: unknown) {
 // ---- Sniper (beta) and DLMM Pro (beta) for hosted keepers: offered only once /api/hosted says Morph Guardian can take
 // them (atlas in its answers: a guardian of 1.4.0 or later whose own Turnkey self-test for that feature passed). Until
 // then the boxes stay hidden, unticked and never sent. Both are chosen when the keeper wallet is made (they go into its
-// Turnkey policy); a keeper wallet made without one can't get it later without a new keeper wallet.
+// Turnkey policy); a keeper wallet made without one can't get it later: once it is withdrawn, Start again with the box
+// ticked asks for a new keeper wallet for the pool (netlify/lib/hosted.mjs renewsKeeper; the old one stays listed).
 const SNIPER_LABEL = "Sniper (beta)", PRO_LABEL = "DLMM Pro (beta)";
 const SNIPER_WHAT = "Places limit orders in your pool from your keeper wallet: dip buys below the price, and take-profits that only sell coin it bought, above what it paid. It uses up to 0.25 SOL of the keeper wallet. Withdraw cancels its orders first.";
 const PRO_WHAT = "Lets your keeper wallet also hold one position in a Meteora DLMM Pro pool for this coin, in your Morph shape. It opens or closes it only when you ask on this page, and never moves it by itself. Withdraw closes it first.";
@@ -129,14 +130,16 @@ function proUI() {
 }
 function startOptions(action: "enroll" | "resume", pool: string, at: number): { genome?: any; router?: boolean; mix?: Mix; deposit?: any; solBelow?: boolean; sniper?: boolean; dlmmPro?: string } {
   const out: { genome?: any; router?: boolean; mix?: Mix; deposit?: any; solBelow?: boolean; sniper?: boolean; dlmmPro?: string } = {};
+  // an enroll makes a new keeper wallet, which starts with the Router and SOL-only wall off (not an old wallet's settings)
+  const fresh = action === "enroll";
   const g = genomeSetting(hostedGenome); if (g !== undefined) out.genome = g;
   if (routerTouched) {
     const want = !!routerBox()?.checked;
-    if (want !== routerOf(pool)) out.router = want;
+    if (want !== (!fresh && routerOf(pool))) out.router = want;
   }
   if (wallTouched && solWallReady) {
     const want = !!wallBox()?.checked;
-    if (want !== wallOf(pool)) out.solBelow = want;
+    if (want !== (!fresh && wallOf(pool))) out.solBelow = want;
   }
   const cur = keepers.find((k) => k.pool === pool)?.settings?.mix;
   if (action === "enroll" || (mixTouched && chosenMix() !== cur)) out.mix = chosenMix();
@@ -151,7 +154,7 @@ function startOptions(action: "enroll" | "resume", pool: string, at: number): { 
     }
   }
   // the SOL-only wall needs SOL: also with this keeper's current deposit choice when it isn't being changed here
-  if ((out.solBelow ?? wallOf(pool)) === true && (out.mix ?? cur) === "token") throw new Error(SOL_WALL_NEEDS_SOL);
+  if ((out.solBelow ?? (!fresh && wallOf(pool))) === true && (out.mix ?? cur) === "token") throw new Error(SOL_WALL_NEEDS_SOL);
   // the exact values both sides print in the signed message (12 significant digits, whole ms)
   const { options, error } = cleanHostedOptions(out);
   if (error) throw new Error(error);
@@ -247,6 +250,7 @@ async function enroll() {
   if (!wallet) { const c = await connectWallet(); if (!c) return; setWallet(c); }
   if (!found) return;
   const pool = found.pool, btn = document.getElementById("enroll") as HTMLButtonElement | null;
+  if (renewing(pool) && !confirm(RENEW_CONFIRM)) return;
   if (btn) btn.disabled = true;
   try { const j = await sign("enroll", pool); watchSetup(pool, j?.keeper); }
   catch (e: any) { if (btn) btn.disabled = false; toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
@@ -355,8 +359,19 @@ async function confirmDeposit(pool: string) {
   }
 }
 
+// Start (or Start again) with the Sniper or DLMM Pro ticked, on a pool whose keeper is stopped with everything sent back,
+// makes a new keeper wallet (netlify/lib/hosted.mjs renewsKeeper): both buttons say so first
+const renewing = (pool: string) => renewsKeeper(keepers.find((x) => x.pool === pool), { sniper: atlas.sniper && !!sniperBox()?.checked, dlmmPro: atlas.dlmmPro && !!proBox()?.checked });
+const RENEW_CONFIRM = "Start with a new keeper wallet?\n\nThe Sniper and DLMM Pro can only be added when a keeper wallet is made, so Morph Guardian makes a new keeper wallet for this pool with what you ticked. The old keeper wallet stays listed on this card and is not run again. If your coin's pump.fun creator fees go to the old keeper wallet, they keep going there.\n\nThe old keeper wallet's Router, SOL-only wall and genome settings don't carry over: tick or pick them again if you want them.\n\nYour wallet signs a message (free, moves nothing).";
 async function act(kind: "withdraw" | "resume", pool: string) {
   if (kind === "withdraw" && !confirm("Stop the keeper and send everything in the keeper wallet back to your wallet?")) return;
+  // Start again with the Sniper or DLMM Pro ticked, on a keeper stopped with everything sent back: a new keeper wallet
+  if (kind === "resume" && renewing(pool)) {
+    if (!confirm(RENEW_CONFIRM)) return;
+    try { const j = await sign("enroll", pool); watchSetup(pool, j?.keeper); }
+    catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
+    return;
+  }
   try { await sign(kind, pool); toast(kind === "withdraw" ? "Withdrawing: everything comes back to your wallet in a few minutes." : "Starting again within a minute."); refresh(); }
   catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
 }
@@ -412,12 +427,14 @@ function keeperCard(k: any) {
       return `<div class="card" data-pool="${esc(k.pool)}"><div class="row"><b>Pool ${esc(short(k.pool))}</b><span class="tag ${k.status === "failed" ? "warn" : k.status === "running" ? "ok" : ""}">${esc(STATUS[k.status] || k.status)}</span></div>
         ${k.keeper ? `<p class="small">Keeper wallet <a href="https://solscan.io/account/${esc(k.keeper)}" target="_blank" rel="noopener">${esc(short(k.keeper))}</a> · <a href="/me?wallet=${esc(k.keeper)}">positions</a> · <a href="#" data-copy="${esc(k.keeper)}">copy</a></p>
         <p class="small mute">Creator fees: on pump.fun, add this keeper wallet as your coin's fee recipient (pump.fun allows one change after launch). Fees then go into the pool automatically.</p>` : ""}
+        ${(Array.isArray(k.old) ? k.old : []).filter((o: any) => o?.keeper).map((o: any) => `<p class="small mute">Earlier keeper wallet <a href="https://solscan.io/account/${esc(o.keeper)}" target="_blank" rel="noopener">${esc(short(o.keeper))}</a> · <a href="/me?wallet=${esc(o.keeper)}">positions</a> (stopped, everything was sent back; not run again)</p>`).join("")}
         ${k.note && ["failed", "withdrawing"].includes(k.status) ? `<p class="small mute">${esc(k.note)}</p>` : ""}
         ${settingsLine(k.settings, !(solWallReady && k.keeper && ["ready", "running"].includes(k.status)))}
         ${solWallReady && k.keeper && ["ready", "running"].includes(k.status) ? wallRow(k) : ""}
         ${atlas.sniper && k.keeper && k.settings?.sniperWallet === true && ["ready", "running"].includes(k.status) ? sniperRow(k) : ""}
         ${atlas.dlmmPro && k.keeper && k.settings?.dlmmPro && ["ready", "running"].includes(k.status) ? proRow(k) : ""}
         ${k.keeper && ["ready", "running"].includes(k.status) ? sendRow(k) : ""}
+        ${k.keeper && k.status === "withdrawn" && (atlas.sniper || atlas.dlmmPro) ? `<p class="small mute">To add the Sniper or DLMM Pro: tick it above, then press Start again. You get a new keeper wallet for this pool.</p>` : ""}
         <div class="acts">${k.keeper && k.status !== "withdrawn" ? `<button class="btn" data-act="withdraw" data-pool="${esc(k.pool)}">${k.status === "withdrawing" ? "Ask again to withdraw" : "Withdraw"}</button>` : ""}
         ${k.keeper && ["withdrawn", "failed"].includes(k.status) ? `<button class="btn" data-act="resume" data-pool="${esc(k.pool)}">Start again</button>` : ""}
         ${!k.keeper && k.status === "failed" ? `<button class="btn primary" data-retry="${esc(k.pool)}">Sign again</button>` : ""}</div></div>`;
