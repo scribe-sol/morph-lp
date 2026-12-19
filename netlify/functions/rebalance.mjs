@@ -20,7 +20,7 @@ import { connection, handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs
 import { buildRebalance, MIXES, MAX_SWAP_PCT } from "../lib/rebalance.mjs";
 import { creatorFeeBalance, creatorFeeClaimIxs } from "../lib/creatorfees.mjs";
 import { Transaction } from "@solana/web3.js";
-import { registerCoin } from "../lib/registry.mjs";
+import { registerCoin, rememberBuild } from "../lib/registry.mjs";
 import { simulateAll } from "../lib/pdapos.mjs";
 
 export default handle(async (req) => {
@@ -84,7 +84,10 @@ export default handle(async (req) => {
     addX: (coinIsX ? addCoin : 0) + (coinIsX ? 0 : solAdd), addY: (coinIsX ? 0 : addCoin) + (coinIsX ? solAdd : 0) }); }
   catch (e) { throw new HttpError(400, e?.message ?? String(e)); }
   const simulation = b.simulate === true ? await simulateAll(conn, r.txs) : null;
-  if (!simulation) await registerCoin({ pool: dlmm.pubkey.toBase58(), owner: owner.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
+  if (!simulation) await Promise.all([
+    registerCoin({ pool: dlmm.pubkey.toBase58(), owner: owner.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() }),
+    rememberBuild({ owner: owner.toBase58(), pool: dlmm.pubkey.toBase58(), positions: (r.opened || []).map((o) => o.position) }),
+  ]);
   return {
     txs: r.txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),
     kinds: r.kinds, activeBinId: r.activeBinId, price: r.price, before: r.before, swap: r.swap, opened: r.opened,
