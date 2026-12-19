@@ -145,6 +145,17 @@ export function routerLadder(vols, mainPool, bpPool, mainValue, bpValue, o, last
   return { t, plan, targets };
 }
 
+/** A hosted Router wallet (cfg.hosted.routerPools): how far the other pool's price is from the main pool's, in bins, when
+ * that is over ROUTER_MAX_OFF (else 0). The keeper places that pool's bands by the main pool's bin numbers (same bin step)
+ * but each band's SOL or coin side follows that pool's own price: with the two apart it would sell coin below the market
+ * or buy above it, so it doesn't move there that round. Self-run keepers (no cfg.hosted.routerPools): always 0. */
+export const ROUTER_MAX_OFF = 3;
+export function routerAwayBins(cfg, otherActive, mainActive) {
+  if (!cfg?.hosted?.routerPools?.length || !Number.isInteger(otherActive) || !Number.isInteger(mainActive)) return 0;
+  const n = Math.abs(otherActive - mainActive);
+  return n > ROUTER_MAX_OFF ? n : 0;
+}
+
 /** Pool rows for the router from the last volume reading and what Morph holds now (extras: Morph holds nothing). */
 export function routerPools(vols, mainPool, bpPool, mainValue, bpValue) {
   const byPool = new Map((Array.isArray(vols) ? vols : []).filter((v) => v && typeof v.pool === "string").map((v) => [v.pool, v]));

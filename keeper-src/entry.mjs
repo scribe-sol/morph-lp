@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync, existsSync, appendFileSync } from "node:fs
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
-import { checkTx, txCostSol, priorityLamports } from "./txguard.mjs";
+import { checkTx, txCostSol, priorityLamports, guardPools } from "./txguard.mjs";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
 import { initialGenome, legsOf, creditFees, evolve, report, restGeneration, markout, resetHold, vsHoldOf } from "./swarm.mjs";
@@ -19,7 +19,7 @@ import { treasuryTxOk } from "./feesplit.mjs";
 import { refreshHolder, holderActive, holderSplit, holderBalance, holderNote } from "./holder.mjs";
 import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJarvis } from "./jarvis.mjs";
 import { ladderOpts, ladderTarget, ladderPlan, initLadder, recordLadder, ladderReport } from "./ladder.mjs";
-import { routerOpts, routerLadder, routerPools, routerTargets, routerReport, routerIdle, readRouterVolumes } from "./router.mjs";
+import { routerOpts, routerLadder, routerPools, routerTargets, routerReport, routerIdle, readRouterVolumes, routerAwayBins } from "./router.mjs";
 import { regimeOpts, readRegime, tickRegime, regimeReport } from "./regime.mjs";
 import { launchOpts, launchPhase, launchHold, launchReport, countLaunch } from "./launch.mjs";
 import { engineOpts, fetchPool, fetchCandles, searchShape, describeSearch, shapeTrigger, engineReport } from "./engine.mjs";
@@ -150,9 +150,10 @@ async function main() {
   // (keeper-src/txguard.mjs): only Meteora pool moves into and out of this wallet's own accounts, wrapping its
   // own SOL, its own creator-fee claims, Morph Guardian as operator, and a priority fee under the cap.
   const GUARDIAN = "D7GP66tVcLhSwTAhwcGYfFeE3dgmkhwHhC8veSvXc4mf";
-  // the only Meteora pools this keeper may touch: its own pool and, once made, the Backstop's own pool
+  // the only Meteora pools this keeper may touch: its own pool and, once made, the Backstop's own pool. A hosted keeper:
+  // its own pool and the Router pools its keeper wallet was made with, nothing else (guardian-src/hosted.mjs settings)
   const guardOpts = () => ({ me, guardian: GUARDIAN, maxPrioritySol: Number(cfg.maxPrioritySol) > 0 ? Number(cfg.maxPrioritySol) : 0.002,
-    pools: [cfg.pool, state?.bpPool, cfg.backstopPool?.pool].filter((x) => typeof x === "string" && x.length >= 32) });
+    pools: guardPools(cfg, state) });
   if (cfg.devWallet && me !== cfg.devWallet) throw new Error(`dev-key.txt is the key for ${me}, but this keeper is set up for the wallet ${cfg.devWallet}. Paste that wallet's key.`);
   // Fee split (community keepers): the LP fees claimed on each re-morph go part back into the shape, part stays with
   // the owner, part goes to the Morph treasury. Not set = 100% back into the shape, as before.
@@ -701,11 +702,21 @@ async function main() {
     state = { ...state, bpPool: r.pool, ...(r.exists ? {} : { bpCreated: { pool: r.pool, at: Date.now(), feeBps: r.feeBps } }) }; saveState(state);
     say(`Backstop pool ${r.exists ? "found" : "created"}: ${r.pool} (${r.feeBps / 100}% base fee).`);
   }
+  // Router on a hosted keeper (cfg.hosted.routerPools): no move into or within the other pool while its price is away
+  // from the main pool's (keeper-src/router.mjs routerAwayBins). Always false for a self-run keeper.
+  const awayLine = (n) => `Router: other pool's price is ${n} bins away from the main pool; not moving there this round`;
+  const routerAway = (otherActive, mainActive) => {
+    const n = routerAwayBins(cfg, otherActive, mainActive);
+    if (n && Date.now() - (state.routerAwaySaidAt || 0) > 30 * 60_000) { say(`${awayLine(n)}.`); state = { ...state, routerAwaySaidAt: Date.now() }; }
+    return n > 0;
+  };
   // put what the main re-morph held back into the Backstop pool, centred on the main pool's price
   async function bpDeploy(mainActive, sol, coin, why = "move") {
     const pool = bpPoolAddr();
     const p2 = await api(`/api/positions?pool=${pool}&owner=${me}`);
     const a2 = p2.activeBinId;
+    const away = routerAwayBins(cfg, a2, mainActive);
+    if (away) throw Object.assign(new Error(awayLine(away)), { routerAway: true });
     const legs2 = backstopLegs();
     const xs = legs2.reduce((t, l) => t + (mainActive + l.toOffset >= a2 ? l.xValueShare : 0), 0);
     const ys = legs2.reduce((t, l) => t + (mainActive + l.fromOffset <= a2 ? l.yValueShare : 0), 0);
@@ -884,7 +895,7 @@ async function main() {
             // left, so every dip would shrink the 2% pool. Held, the coin sells back at what it was bought at as price climbs.
             const bpSbHeld = sbOpt.on && !!state.bpSolOnly && (bpPos.summary.amountX + bpPos.summary.feeX) * (Number(pos.price) || 0) >= Math.max(0.005, 0.02 * (bpPos.summary.amountY + bpPos.summary.feeY + (bpPos.summary.amountX + bpPos.summary.feeX) * (Number(pos.price) || 0)));
             if (bpSbHeld && (state.bpReshape || off > Math.max(4, Math.round(bw * 0.3))) && Date.now() - (state.bpGateSaidAt || 0) > 30 * 60_000) { say("Backstop pool: holding it where it is (SOL-only wall: it holds coin it bought on the way down, which sells back as price climbs; rebuilding it now would pull that coin out)."); state = { ...state, bpGateSaidAt: Date.now() }; }
-            const bpWant = !bpSbHeld && (state.bpReshape || (off > Math.max(4, Math.round(bw * 0.3)) && !bpPg.hold)) && done.filter((t) => Date.now() - t < 86_400_000).length < cap;
+            const bpWant = !bpSbHeld && (state.bpReshape || (off > Math.max(4, Math.round(bw * 0.3)) && !bpPg.hold)) && done.filter((t) => Date.now() - t < 86_400_000).length < cap && !routerAway(bpPos.activeBinId, pos.activeBinId);
             const bpGate = bpWant ? bpGateFor(bpPos, pos, state.bpReshape ? "optional" : "backstop") : null;
             if (bpWant && !bpGate.ok && Date.now() - (state.bpGateSaidAt || 0) > 30 * 60_000) { say(`Backstop re-centre skipped: ${bpGate.why}`); state = { ...state, bpGateSaidAt: Date.now() }; }
             if (bpWant && bpGate.ok) {
@@ -938,8 +949,8 @@ async function main() {
             const t = rl ? rl.t : ladderTarget(state.swarm.weights.backstop, state.lastVolFactor, ldOpt);
             const plan = rl ? rl.plan : ladderPlan(mainV, bpV, t, ldOpt, state.ladder?.lastAt);
             state = { ...state, ladderNow: { t, plan }, ladder: initLadder(state.ladder) };
-            if (plan.dir === "up") ladderUp = { ...plan, rung: t.rung };
-            else if (plan.dir === "down" && !recentred && done.filter((x) => Date.now() - x < 86_400_000).length < cap && (() => {
+            if (plan.dir === "up") { if (!routerAway(bpPos.activeBinId, pos.activeBinId)) ladderUp = { ...plan, rung: t.rung }; }
+            else if (plan.dir === "down" && !recentred && done.filter((x) => Date.now() - x < 86_400_000).length < cap && !routerAway(bpPos.activeBinId, pos.activeBinId) && (() => {
               const g = bpGateFor(bpPos, pos, "ladder");
               if (!g.ok && Date.now() - (state.ladderGateSaidAt || 0) > 30 * 60_000) { say(`Fee Ladder move skipped: ${g.why}`); state = { ...state, ladderGateSaidAt: Date.now() }; }
               return g.ok;
@@ -1222,7 +1233,7 @@ async function main() {
         let migrate = false;
         if (bpOn() && swarmOn && state.swarm && !state.bpMigrated && !restoring && (state.bpFails || 0) < 3 && !sbOpt.on) {
           if (!bpPoolAddr()) { try { await bpCreate(pos.price); } catch (e) { say(`Couldn't create the Backstop pool: ${e.message}. Will try again next round.`); } }
-          if (bpPoolAddr()) migrate = true;
+          if (bpPoolAddr()) migrate = !cfg.hosted?.routerPools || !routerAway((await api(`/api/positions?pool=${bpPoolAddr()}&owner=${me}`).catch(() => null))?.activeBinId, pos.activeBinId);
         }
         // Quiet mode: when volume dries up, pull the Scalper in tight around price; back to normal when it returns
         let quietDue = false;
@@ -1605,7 +1616,7 @@ async function main() {
               const sol = before && after ? Math.max(0, Math.min(after.sol - before.sol, after.sol - 0.1)) : 0;
               const coin = before && after ? Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) : 0;
               try { await bpDeploy(r.activeBinId, sol, coin); }
-              catch (e) { legs = legsOf(state.swarm); state = { ...state, restore: { sol, coin }, bpFails: (state.bpFails || 0) + 1 }; saveState(state); say(`Couldn't open the Backstop pool positions (${e.message}). Putting it back in the main pool next round.${state.bpFails >= 3 ? " Giving up on the Backstop pool after 3 tries." : ""}`); }
+              catch (e) { legs = legsOf(state.swarm); state = { ...state, restore: { sol, coin }, bpFails: (state.bpFails || 0) + (e.routerAway ? 0 : 1) }; saveState(state); say(`Couldn't open the Backstop pool positions (${e.message}). Putting it back in the main pool next round.${state.bpFails >= 3 ? " Giving up on the Backstop pool after 3 tries." : ""}`); }
             }
             if (ladderUp && !migrate) {
               const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);

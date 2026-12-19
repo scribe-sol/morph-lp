@@ -101,6 +101,14 @@ export function txCostSol(b64) {
   } catch { return 0; }
 }
 
+/** The only Meteora pools a keeper may touch (checkTx's pools). Self-run: its pool and the Backstop's pool (made or set).
+ * Hosted: its pool and the Router pools its keeper wallet was made with (cfg.hosted.routerPools), nothing else. */
+export function guardPools(cfg, state) {
+  const ok = (x) => typeof x === "string" && x.length >= 32;
+  if (cfg?.hosted) return [cfg.pool, ...(Array.isArray(cfg.hosted.routerPools) ? cfg.hosted.routerPools : [])].filter(ok);
+  return [cfg.pool, state?.bpPool, cfg.backstopPool?.pool].filter(ok);
+}
+
 /**
  * Returns null if `tx` (a legacy web3.js Transaction) is safe for `me` to sign, or a reason it isn't.
  * opts: { me, guardian?, maxPrioritySol?, pools? (the only Meteora pools this keeper may touch; the keeper always passes them) }
