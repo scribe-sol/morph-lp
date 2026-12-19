@@ -82,9 +82,12 @@ export async function loadProPool(client, pool) {
  * isn't its whitelisted_add_liquidity, and an activation slot says not yet (BondingCurve: until the launch target is
  * reached; TimeBased: before its add-liquidity point). The SDK doesn't export its activation handlers, so the two
  * rules are read here from the same bytes (src/activation/*).
+ * notes: an array for an enroll; a pool that only isn't open YET (launch target not reached, add point ahead) is then
+ * no refusal, and a note saying so is pushed instead. A clock read that fails throws its error marked clock: true.
  */
-export async function proOpenRefusal(client, data, who = null) {
+export async function proOpenRefusal(client, data, who = null, notes = null) {
   const pick = "Pick another DLMM Pro pool for this coin.";
+  const soon = (when) => `That DLMM Pro pool isn't open for new liquidity yet (opens ${when}); your keeper can open there once it is.`;
   const st = client.program.coder.accounts.decode("pool", data);
   if (st.poolStatus & (1 << sdk.PoolStatus.AddLiquidity)) return `That DLMM Pro pool has adding liquidity switched off, so your keeper can't open there. ${pick}`;
   if (!sdk.isSupportExtension(st.extensions, sdk.PoolExtension.ActivationAccess)) return null;
@@ -94,13 +97,16 @@ export async function proOpenRefusal(client, data, who = null) {
     const d = Buffer.from(a.data);
     if (a.activationMode === sdk.ActivationMode.Open) continue;
     if (a.activationMode === sdk.ActivationMode.BondingCurve && d[0] === 1) continue; // isReachTarget
+    if (a.activationMode === sdk.ActivationMode.BondingCurve && notes) { notes.push(soon("once its launch target is reached")); continue; }
     if (a.activationMode === sdk.ActivationMode.BondingCurve) return `That DLMM Pro pool only lets its creator add liquidity until its launch target is reached, so your keeper can't open there. ${pick}`;
     if (a.activationMode !== sdk.ActivationMode.TimeBased) return `That DLMM Pro pool limits who can add liquidity, so your keeper can't open there. ${pick}`;
     const at = d.readUIntLE(5, 5); // addLiquidityPoint (40 bits)
-    const clock = await sdk.readClock(client.connection);
+    const clock = await sdk.readClock(client.connection).catch((e) => { throw Object.assign(e instanceof Error ? e : new Error(String(e)), { clock: true }); });
     const bySlot = st.activationType === sdk.ActivationType.Slot;
     if ((bySlot ? clock.slot : clock.timestamp).gte(new BN(at))) continue;
-    const when = bySlot ? "" : ` (it opens ${new Date(at * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC)`;
+    const date = new Date(at * 1000).toISOString().slice(0, 16).replace("T", " ");
+    if (notes) { notes.push(soon(bySlot ? `at slot ${at}` : `${date} UTC`)); continue; }
+    const when = bySlot ? "" : ` (it opens ${date} UTC)`;
     return `That DLMM Pro pool isn't open for new liquidity yet${when}, so your keeper can't open there. ${pick}`;
   }
   return null;

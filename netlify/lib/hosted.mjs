@@ -20,15 +20,19 @@ export const SIGN_WINDOW_MS = 10 * 60_000; // a signed request is good for 10 mi
  * @param {string} action
  * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean, mix?: string, deposit?: { sol: number, coin: number, price: number, at: number }, solBelow?: boolean }} p
  */
-export function hostedMessage(action, { owner, pool, at, genome, router, mix, deposit, solBelow, sniper, dlmmPro, dlmmProOpen, dlmmProClose }) {
+export function hostedMessage(action, { owner, pool, at, genome, router, routerPools, mix, deposit, solBelow, sniper, dlmmPro, dlmmProOpen, dlmmProClose }) {
+  const rp = Array.isArray(routerPools) && routerPools.length > 0;
   const what = {
-    enroll: "Create my Morph keeper wallet for this pool. Morph Guardian may run the keeper in it: Meteora moves in this pool only, money out only to my wallet.",
+    // (with Router pools it names them too, so the signed text says exactly where the keeper may move)
+    enroll: `Create my Morph keeper wallet for this pool. Morph Guardian may run the keeper in it: Meteora moves in this pool${rp ? " and the multi-pool router pools below" : ""} only, money out only to my wallet.`,
     withdraw: "Stop my hosted Morph keeper and send everything in its keeper wallet back to my wallet.",
     resume: "Start my hosted Morph keeper again.",
   }[action];
   if (!what) throw new Error("unknown action");
   const opts = (genome != null && genome !== "" ? `genome: ${genomeLine(genome)}\n` : "")
     + (typeof router === "boolean" ? `multi-pool router: ${router ? "on (moves liquidity between this coin's pools)" : "off"}\n` : "")
+    // (Morph Guardian 1.4.2 and later; a line only when given, so older requests sign what they always did)
+    + (rp ? `multi-pool router pools: ${routerPools.join(", ")} (my keeper wallet may also make Meteora moves in these pools; money out only to my wallet)\n` : "")
     + (MIXES.includes(mix) ? `deposit mix: ${MIX_NAMES[mix]}\n` : "")
     + (deposit && typeof deposit === "object" ? `deposit: ${plainNumber(deposit.sol)} SOL + ${plainNumber(deposit.coin)} coins at ${plainNumber(deposit.price)} SOL per coin, time ${plainNumber(deposit.at)}\n` : "")
     + (typeof solBelow === "boolean" ? `SOL-only wall: ${solBelow ? "on (SOL below price only; coin I already hold is never put above price)" : "off"}\n` : "")
@@ -79,6 +83,13 @@ export function cleanHostedOptions(b = {}) {
     if (typeof b.router !== "boolean") return { options: {}, error: "router must be true or false" };
     options.router = b.router;
   }
+  // Multi-pool Router pools (enroll only: they are written into the keeper wallet's Turnkey policy, fixed for good)
+  if (b?.routerPools != null) {
+    const rp = b.routerPools;
+    if (!Array.isArray(rp) || !rp.length || rp.length > ROUTER_MAX_POOLS || rp.some((x) => typeof x !== "string" || !B58.test(x)) || new Set(rp).size !== rp.length)
+      return { options: {}, error: `routerPools must be 1 to ${ROUTER_MAX_POOLS} pool addresses` };
+    options.routerPools = [...rp];
+  }
   if (b?.mix != null) {
     if (!MIXES.includes(b.mix)) return { options: {}, error: "mix must be sol, token or both" };
     options.mix = b.mix;
@@ -117,11 +128,15 @@ export function cleanHostedOptions(b = {}) {
   if (options.sniper === true && options.dlmmPro) return { options: {}, error: ATLAS_ONE_ONLY };
   if (options.sniper === true && options.solBelow === true) return { options: {}, error: SNIPER_NOT_WITH_WALL };
   if (options.dlmmProOpen && options.dlmmProClose) return { options: {}, error: "ask for a DLMM Pro open or a close, not both at once" };
+  if (options.routerPools && options.router !== true) return { options: {}, error: "Router pools only come with the Router on" };
+  // shortcut: one extra policy part per new keeper wallet (each has its own Turnkey self-test); allow both once a combined self-test exists
+  if (options.routerPools && (options.sniper === true || options.dlmmPro)) return { options: {}, error: ROUTER_NOT_WITH_ATLAS };
   return { options, error: null };
 }
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export const ATLAS_ONE_ONLY = "Pick the Sniper or DLMM Pro, not both: they would spend the same SOL and coin in your keeper wallet.";
+export const ROUTER_NOT_WITH_ATLAS = "A new keeper wallet can have the Router's pools or the Sniper / DLMM Pro, not both yet. Untick one of them.";
 export const SNIPER_NOT_WITH_WALL = "The Sniper can't run with the SOL-only wall: the wall already buys dips. Turn one of them off.";
 
 /** { sol, coin } for a DLMM Pro open, as plain numbers of 0 or more (12 significant digits), not both 0; or null. */
@@ -149,20 +164,52 @@ export function versionAtLeast(version, min) {
   for (let i = 0; i < 3; i++) { if (a[i] !== b[i]) return a[i] > b[i]; }
   return true;
 }
-export const ATLAS_FEATURES = ["sniper", "dlmmPro"];
+export const ATLAS_FEATURES = ["sniper", "dlmmPro", "router"];
 /**
  * Which Phase 8 options a hosted keeper can be offered, from Morph Guardian's last signed heartbeat: its version must
  * know them (ATLAS_GUARDIAN or later) AND it must report the feature (its Turnkey self-test for that policy passed).
- * Returns { sniper: boolean, dlmmPro: boolean }; anything missing or unreadable: both false (options hidden).
+ * router: the Multi-pool Router's pools in a new keeper wallet, the same way from ROUTER_GUARDIAN on.
+ * Returns { sniper, dlmmPro, router } (booleans); anything missing or unreadable: all false (options hidden).
  */
 export function atlasReady(beat) {
   const ok = versionAtLeast(beat?.version, ATLAS_GUARDIAN);
   const f = Array.isArray(beat?.features) ? beat.features : [];
-  return { sniper: ok && f.includes("sniper"), dlmmPro: ok && f.includes("dlmmPro") };
+  return { sniper: ok && f.includes("sniper"), dlmmPro: ok && f.includes("dlmmPro"), router: versionAtLeast(beat?.version, ROUTER_GUARDIAN) && f.includes("router") };
 }
 export const ATLAS_NOT_YET = "That option isn't available for hosted keepers yet: Morph Guardian is being updated for it. Nothing was changed. Try again later.";
 export const SNIPER_NEEDS_NEW_WALLET = "This keeper wallet was made without the Sniper's limit-order rules, so it can't run the Sniper. Withdraw, then press Start with the Sniper ticked: you get a new keeper wallet.";
 export const PRO_NEEDS_NEW_WALLET = "Withdraw, then press Start with DLMM Pro ticked: you get a new keeper wallet.";
+
+// ---- The Multi-pool Router on hosted keepers ----
+// The Router moves value between the main pool and one other pool of the same coin/SOL pair (keeper-src/router.mjs,
+// through the Backstop pool's path). A hosted keeper wallet's Turnkey policy names every pool it may use, fixed when
+// the wallet is made, so the other pool is picked then: the deepest other DLMM pool of this exact pair and bin step
+// (Meteora's list is sorted by TVL), open for trading, holding at least ROUTER_MIN_SOL SOL and ROUTER_MIN_SHARE of the main
+// pool's SOL (a thin pool is cheap to push around, so liquidity put there could be traded against).
+/** The first Morph Guardian version that writes Router pools into a new keeper wallet's policy. */
+export const ROUTER_GUARDIAN = "1.4.2";
+/** Other pools a keeper wallet's policy may name (the Router moves between the main pool and one other pool). */
+export const ROUTER_MAX_POOLS = 1;
+/** The least SOL a Router pool must hold, read on chain from its SOL reserve. */
+export const ROUTER_MIN_SOL = 5;
+/** ...and at least this share of the main pool's SOL reserve. */
+export const ROUTER_MIN_SHARE = 0.25;
+/** Why a Router pool's SOL reserve is too thin next to the main pool's (both in SOL), or null. */
+export function routerThin(sol, mainSol) {
+  if (!(sol >= ROUTER_MIN_SOL)) return `holds under ${ROUTER_MIN_SOL} SOL`;
+  if (!(sol >= ROUTER_MIN_SHARE * Number(mainSol))) return `holds under ${ROUTER_MIN_SHARE * 100}% of the main pool's SOL`;
+  return null;
+}
+/** Why a Router pool isn't open (as bond/ check_pool): disabled, or not activated yet; null when open. lb: its lbPair;
+ * slotNow: async () => the current slot (read only for a pool that activates at a slot). */
+export async function routerPoolClosed(lb, slotNow) {
+  if (Number(lb?.status) !== 0) return "is disabled"; // PairStatus::Enabled = 0
+  const at = Number(lb?.activationPoint ?? 0), type = Number(lb?.activationType);
+  if (at === 0) return null;
+  const now = type === 0 ? Number(await slotNow()) : type === 1 ? Date.now() / 1000 : NaN;
+  return now >= at ? null : "isn't open for trading yet";
+}
+export const ROUTER_NOT_YET = "The Multi-pool Router isn't available for hosted keepers yet: Morph Guardian is being updated for it. Nothing was changed. Try again later.";
 
 // ---- A new keeper wallet for a pool that already has one ----
 /** The first Morph Guardian version that archives a stopped keeper's record and makes the new wallet (guardian-src/hosted.mjs). */
@@ -171,14 +218,16 @@ export const NEW_WALLET_NOT_YET = "A new keeper wallet for this pool isn't avail
 /**
  * Whether an enroll for a pool that already has a keeper wallet makes a new one. Only for a keeper that is stopped
  * with everything sent back (status "withdrawn", no request of the last 30 minutes still waiting), and only when the
- * request asks for what that wallet's Turnkey policy can't do: the Sniper on a wallet made without it, or DLMM Pro
- * (a wallet made before Meteora's DLMM Pro upgrade can't run it, and the site can't tell which ones are). Any other
+ * request asks for what that wallet's Turnkey policy can't do: the Sniper on a wallet made without it, DLMM Pro
+ * (a wallet made before Meteora's DLMM Pro upgrade can't run it, and the site can't tell which ones are), or the
+ * Router's pools on a wallet made without them. Any other
  * enroll leaves the existing wallet alone, as before: a pump.fun fee recipient set to it would keep paying it.
  */
 export function renewsKeeper(cur, options = {}, now = Date.now()) {
   if (!cur?.keeper || cur.status !== "withdrawn") return false;
   if (cur.request && now - Number(cur.request.at) < SIGN_WINDOW_MS * 3) return false;
-  return !!options.dlmmPro || (options.sniper === true && cur.settings?.sniperWallet !== true);
+  return !!options.dlmmPro || (options.sniper === true && cur.settings?.sniperWallet !== true)
+    || (Array.isArray(options.routerPools) && options.routerPools.length > 0 && !(cur.settings?.routerPools?.length > 0));
 }
 
 // ---- Deposit choice: what goes into the pool (SOL only, tokens only, or both) and what the owner put in ----
@@ -252,6 +301,7 @@ export function hostedSettingsSummary(s = {}) {
     else if (g) out.genome = { name: g.name, widths: g.widths, weights: g.weights, from: genomeId(g.origin) };
   }
   if (typeof s.router === "boolean") out.router = s.router;
+  if (Array.isArray(s.routerPools) && s.routerPools.length && s.routerPools.every((x) => B58.test(x))) out.routerPools = s.routerPools.slice(0, ROUTER_MAX_POOLS);
   if (MIXES.includes(s.mix)) out.mix = s.mix;
   const d = s.deposit != null ? cleanDeposit(s.deposit) : null;
   if (d) out.deposit = d;
