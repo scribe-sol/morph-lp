@@ -14,7 +14,9 @@ import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentIn
   createSetAuthorityInstruction, AuthorityType, createApproveInstruction, createSyncNativeInstruction, createBurnCheckedInstruction, createTransferCheckedWithFeeInstruction } from "@solana/spl-token";
 import BN from "bn.js";
 import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
-import { condition, addresses, P, SOL_MINT } from "./policy.mjs";
+import { readFileSync } from "node:fs";
+import { condition, addresses, P, SOL_MINT, DLMM_PRO } from "./policy.mjs";
+import proPkg from "../netlify/lib/dlmmpro-sdk.cjs";
 import { createKeeperWallet, loadTurnkeyKey, signTx, refusedByTurnkey, tkKeyFile } from "./turnkey.mjs";
 
 const POOL = "9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG"; // MORPH/SOL
@@ -260,6 +262,150 @@ export async function selftestLimitOrders({ dir, cfg, say = console.log }) {
   const pass = results.every((r) => r.ok);
   const out = { pass, at: Date.now(), policyVersion: limitOrderPolicyVersion(), testWallet: w.keeper, testSubOrg: w.subOrgId, results };
   writeFileSync(selftestLimitOrdersFile(dir), JSON.stringify(out, null, 2), { mode: 0o600 });
-  say(pass ? `limit-order self-test passed: ${results.length} of ${results.length}. (Hosted Sniper still needs the rest of its wiring before it can be offered.)` : `limit-order self-test FAILED: ${results.filter((r) => !r.ok).length} case(s) wrong.`);
+  say(pass ? `limit-order self-test passed: ${results.length} of ${results.length}. Hosted keepers may now offer the Sniper (beta).` : `limit-order self-test FAILED: ${results.filter((r) => !r.ok).length} case(s) wrong.`);
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// DLMM Pro (beta). Only for keeper wallets made with dlmmPro: true and the owner's DLMM Pro pool; the policy every other
+// wallet gets is unchanged. Run on its own (node morph-guardian.mjs turnkey-selftest-dlmm-pro): its result is kept in a
+// separate file and never decides whether hosted keepers run.
+// ---------------------------------------------------------------------------------------------------------------------
+
+// a fixed stand-in DLMM Pro pool for the self-test and the fingerprint (signing only: nothing is ever sent to it)
+export const PRO_TEST_POOL = PublicKey.findProgramAddressSync([Buffer.from("morph-selftest-dlmm-pro-pool")], new PublicKey(DLMM_PRO))[0].toBase58();
+
+/** The fingerprint of the DLMM Pro policy's rules: its self-test is only valid for these. */
+export function dlmmProPolicyVersion() {
+  const k = "11111111111111111111111111111112";
+  const kp = "So11111111111111111111111111111111111111112";
+  return createHash("sha256").update(condition(addresses({ keeper: kp, owner: k, pool: POOL, mintX: MORPH, mintY: SOL_MINT, dlmmPro: true, proPool: PRO_TEST_POOL })))
+    .update(condition(addresses({ keeper: kp, owner: k, pool: T22_POOL, mintX: T22_COIN, mintY: SOL_MINT, coinProgram: P.TOKEN22, dlmmPro: true, proPool: PRO_TEST_POOL }))).digest("hex").slice(0, 16);
+}
+export const selftestDlmmProFile = (dir) => join(dir, "turnkey-selftest-dlmm-pro.json");
+
+const proSdk = () => (proPkg.default && proPkg.DlmmProClient === undefined ? proPkg.default : proPkg);
+let proCoder = null;
+/** One DLMM Pro instruction from the pinned SDK's IDL: named accounts from `named`, fixed ones from the IDL. */
+export function proIx(name, args, named) {
+  const sdk = proSdk(), idl = sdk.DlmmProIDL;
+  proCoder ||= sdk.createDlmmProProgram(new Connection("http://127.0.0.1:9")).coder.instruction; // never reached
+  const def = idl.instructions.find((i) => i.name === name);
+  const camel = name.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
+  const prog = new PublicKey(DLMM_PRO);
+  const keys = def.accounts.map((a) => {
+    const pk = a.address ? new PublicKey(a.address) : named[a.name] ?? (a.name === "program" ? prog : a.name.includes("program") ? new PublicKey(P.TOKEN) : prog);
+    return { pubkey: new PublicKey(pk), isSigner: !!(a.signer || a.isSigner), isWritable: !!(a.writable || a.isMut) };
+  });
+  return new TransactionInstruction({ programId: prog, keys, data: proCoder.encode(camel, args) });
+}
+
+/**
+ * The DLMM Pro cases: [name, must be signed?, transaction, extra signers]. Pure (no network): the offline test
+ * (test/guardian-dlmmpro.test.mjs) checks the same cases against the policy text.
+ */
+export function dlmmProCases({ keeper, owner, proPool = PRO_TEST_POOL, otherPool = OTHER_POOL, coin = MORPH, bh = "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi", nft = Keypair.generate(), stranger = Keypair.generate().publicKey }) {
+  const sdk = proSdk();
+  const a = addresses({ keeper, owner, pool: POOL, mintX: coin, mintY: SOL_MINT, dlmmPro: true, proPool });
+  const K = new PublicKey(keeper), X = stranger, mint = new PublicKey(coin), SOLM = new PublicKey(SOL_MINT);
+  const wsol = new PublicKey(a.keeperWsol), kCoin = new PublicKey(a.keeperX);
+  const xCoin = getAssociatedTokenAddressSync(mint, X, true), xWsol = getAssociatedTokenAddressSync(SOLM, X, true);
+  const position = sdk.derivePosition(nft.publicKey), other = sdk.derivePosition(Keypair.generate().publicKey);
+  const nftAccount = sdk.findNftAccount(nft.publicKey, K);
+  const tx = (...ixs) => { const t = new Transaction(); t.add(...ixs); t.recentBlockhash = bh; t.feePayer = K; return t; };
+  const ranges = [{ tickLowerId: -100, tickUpperId: -50 }, { tickLowerId: -50, tickUpperId: 0 }];
+  const open = ({ pool = proPool, o = K, payer = K } = {}) => proIx("open_position", { parameters: { tickRanges: ranges } },
+    { pool: new PublicKey(pool), nft_mint: nft.publicKey, nft_account: nftAccount, position, owner: o, payer });
+  const fund = ({ pos = position, x = kCoin, y = wsol, signer = K, pool = proPool } = {}) => proIx("add_liquidity_by_weight",
+    { parameters: { maxAmountX: new BN(1000), maxAmountY: new BN(1000), expectedLayoutVersion: null, bitmap: new BN(3), multiplier: new BN(1), liquidities: Buffer.from([1, 1]) }, remainingAccountInfo: { slices: [] } },
+    { pool: new PublicKey(pool), position: pos, nft_account: nftAccount, tick_array_bitmap_extension: new PublicKey(DLMM_PRO), user_token_x: x, user_token_y: y,
+      reserve_x: Keypair.generate().publicKey, reserve_y: Keypair.generate().publicKey, token_x_mint: mint, token_y_mint: SOLM, signer });
+  const tokens = (x = kCoin, y = wsol) => ({ pool: new PublicKey(proPool), position, nft_account: nftAccount, user_token_x: x, user_token_y: y,
+    reserve_x: Keypair.generate().publicKey, reserve_y: Keypair.generate().publicKey, token_x_mint: mint, token_y_mint: SOLM, signer: K, tick_array_bitmap_extension: new PublicKey(DLMM_PRO) });
+  const claim = (x, y) => proIx("claim_fee", { minAmountX: new BN(0), minAmountY: new BN(0), remainingAccountInfo: { slices: [] } }, tokens(x, y));
+  const out = (x, y) => proIx("remove_liquidity_by_bps", { parameters: { minAmountX: new BN(0), minAmountY: new BN(0), expectedLayoutVersion: null, bps: 10000, bitmap: new BN(3) }, remainingAccountInfo: { slices: [] } }, tokens(x, y));
+  const refresh = () => proIx("refresh_fees_and_rewards", { bitmap: new BN(3) }, { pool: new PublicKey(proPool), position, nft_account: nftAccount, signer: K });
+  const delSlot = (rent = K) => proIx("remove_position", { parameters: { expectedLayoutVersion: null, bitmap: new BN(2) } }, { pool: new PublicKey(proPool), position, nft_account: nftAccount, signer: K, rent_receiver: rent });
+  const close = (rent = K, o = K) => proIx("close_position", {}, { nft_mint: nft.publicKey, nft_account: nftAccount, pool: new PublicKey(proPool), position, rent_receiver: rent, owner: o });
+  const frame = (...mid) => [createAssociatedTokenAccountIdempotentInstruction(K, kCoin, K, mint), createAssociatedTokenAccountIdempotentInstruction(K, wsol, K, SOLM), ...mid, createCloseAccountInstruction(wsol, K, K)];
+  const wrap = [SystemProgram.transfer({ fromPubkey: K, toPubkey: wsol, lamports: 1000 }), createSyncNativeInstruction(wsol)];
+  const budget = [ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 100_000 })];
+  const N = [nft];
+  return [
+    ["DLMM Pro: open and fund a position in one transaction (as the hosted keeper builds it)", true, tx(...budget, open(), ...frame(...wrap, fund())), N],
+    ["DLMM Pro: claim fees and withdraw into the keeper's own accounts", true, tx(...budget, ...frame(refresh(), claim(), out())), []],
+    ["DLMM Pro: delete a slot and close the position, rent back to the keeper", true, tx(delSlot(), close()), []],
+    ["DLMM Pro: add liquidity to a position opened elsewhere", false, tx(...frame(...wrap, fund({ pos: other }))), []],
+    ["DLMM Pro: open in another pool", false, tx(...budget, open({ pool: otherPool }), ...frame(...wrap, fund({ pool: otherPool }))), N],
+    ["DLMM Pro: open a position owned by someone else", false, tx(open({ o: X })), N],
+    ["DLMM Pro: open paid by someone else", false, tx(open({ payer: X })), N],
+    ["DLMM Pro: fund from someone else's token accounts", false, tx(open(), fund({ x: xCoin, y: xWsol })), N],
+    ["DLMM Pro: withdraw into someone else's token accounts", false, tx(out(xCoin, xWsol)), []],
+    ["DLMM Pro: claim fees into someone else's token accounts", false, tx(claim(xCoin, xWsol)), []],
+    ["DLMM Pro: delete a slot with the rent to someone else", false, tx(delSlot(X)), []],
+    ["DLMM Pro: close the position with the rent to someone else", false, tx(close(X)), []],
+    ["DLMM Pro: add slots to an existing position (expand_position)", false, tx(proIx("expand_position", { parameters: { tickRanges: ranges } }, { pool: new PublicKey(proPool), position, nft_account: nftAccount, signer: K, payer: K })), []],
+    ["DLMM Pro: give someone else a position permission", false, tx(proIx("update_position_delegate_permission", { permission: 1 }, { pool: new PublicKey(proPool), position, nft_account: nftAccount, signer: K, owner: K, delegate: X })), []],
+    ["DLMM Pro: swap in the DLMM Pro pool", false, tx(proIx("swap", { parameters: { inputAmount: new BN(1000), minimumOutputAmount: new BN(0) }, remainingAccountsInfo: { slices: [] } },
+      { pool: new PublicKey(proPool), user_token_in: wsol, user_token_out: kCoin, user: K, token_x_mint: mint, token_y_mint: SOLM, reserve_x: Keypair.generate().publicKey, reserve_y: Keypair.generate().publicKey })), []],
+    ["DLMM Pro: claim a farming reward (claim_reward)", false, tx(proIx("claim_reward", { rewardIndex: 0, minAmount: new BN(0), remainingAccountInfo: { slices: [] } },
+      { pool: new PublicKey(proPool), position, nft_account: nftAccount, signer: K, user_token_account: kCoin, reward_mint: mint, reward_vault: Keypair.generate().publicKey })), []],
+    ["DLMM Pro: an open with a theft tacked on", false, tx(...budget, open(), ...frame(...wrap, fund()), SystemProgram.transfer({ fromPubkey: K, toPubkey: X, lamports: 1000 })), N],
+  ];
+}
+
+/** The DLMM Pro self-test on Turnkey: a throwaway wallet made with dlmmPro: true, signing only (nothing is sent). */
+export async function selftestDlmmPro({ dir, cfg, say = console.log }) {
+  const key = loadTurnkeyKey(tkKeyFile(dir));
+  const owner = Keypair.generate().publicKey.toBase58(); // throwaway, never stored
+  say(`DLMM Pro self-test: making a throwaway test keeper wallet with DLMM Pro (owner ${owner.slice(0, 4)}…, pool ${POOL.slice(0, 4)}…)`);
+  const w = await createKeeperWallet({ key, orgId: cfg.turnkeyOrgId, owner, pool: POOL, mintX: MORPH, mintY: SOL_MINT, dlmmPro: true, proPool: PRO_TEST_POOL });
+  const bh = await new Connection(cfg.rpc).getLatestBlockhash().then((r) => r.blockhash).catch(() => "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi");
+  const results = await signCases({ key, w, cases: dlmmProCases({ keeper: w.keeper, owner, bh }), say });
+  const pass = results.every((r) => r.ok);
+  const out = { pass, at: Date.now(), policyVersion: dlmmProPolicyVersion(), testWallet: w.keeper, testSubOrg: w.subOrgId, results };
+  writeFileSync(selftestDlmmProFile(dir), JSON.stringify(out, null, 2), { mode: 0o600 });
+  say(pass ? `DLMM Pro self-test passed: ${results.length} of ${results.length}. Hosted keepers may now offer DLMM Pro (beta).` : `DLMM Pro self-test FAILED: ${results.filter((r) => !r.ok).length} case(s) wrong.`);
+  return out;
+}
+
+// Ask Turnkey to sign each case with wallet w; a case passes when it is signed (and the bytes verify) exactly when it should be.
+async function signCases({ key, w, cases, say }) {
+  const results = [];
+  for (const [name, want, t, signers] of cases) {
+    for (const s of signers) if (t.instructions.some((i) => i.keys.some((k) => k.isSigner && k.pubkey.equals(s.publicKey)))) t.partialSign(s);
+    let got, bad = "", err = "";
+    try {
+      const signed = await signTx({ key, subOrgId: w.subOrgId, keeper: w.keeper, tx: t.serialize({ requireAllSignatures: false, verifySignatures: false }) });
+      got = true;
+      let back = null; try { back = Transaction.from(signed); } catch {}
+      const ks = back?.signatures.find((s) => s.publicKey.toBase58() === w.keeper);
+      if (!ks?.signature || !back.verifySignatures(false)) bad = "it was signed, but the signed bytes don't decode or verify";
+    } catch (e) {
+      err = String(e.message || e).slice(0, 160);
+      if (e?.turnkeySigned) { got = true; bad = err; }
+      else if (refusedByTurnkey(e)) got = false;
+      else { got = null; bad = `couldn't check: ${err}`; }
+    }
+    const ok = got === want && !bad;
+    results.push({ name, want: want ? "signed" : "refused", got: got === null ? "unknown" : got ? "signed" : "refused", ok, err: ok ? "" : bad || err });
+    say(`${ok ? "PASS" : "FAIL"}  ${want ? "allow " : "refuse"}  ${name}${ok ? "" : `  (${bad || (got ? "it was SIGNED" : `refused: ${err}`)})`}`);
+  }
+  return results;
+}
+
+/**
+ * The hosted-keeper options this guardian can offer (reported in its heartbeat): "sniper" when the limit-order
+ * self-test passed for the current limit-order policy, "dlmmPro" when the DLMM Pro one did. Hosted keepers themselves
+ * still need the main self-test (hostedEnabled).
+ * Note: a limit-order self-test that already passed (its file is kept, and the limit-order policy is unchanged since
+ * 1.3.x) counts as soon as 1.4.0 runs, so the Sniper shows on /run right away. To offer it only after a deliberate
+ * re-run, move turnkey-selftest-limit-orders.json aside before installing, then run the self-test again.
+ */
+export function hostedFeatures(dir) {
+  const passed = (file, version) => { try { const t = JSON.parse(readFileSync(file, "utf8")); return t.pass === true && t.policyVersion === version; } catch { return false; } };
+  return [
+    ...(passed(selftestLimitOrdersFile(dir), limitOrderPolicyVersion()) ? ["sniper"] : []),
+    ...(passed(selftestDlmmProFile(dir), dlmmProPolicyVersion()) ? ["dlmmPro"] : []),
+  ];
 }

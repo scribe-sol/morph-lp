@@ -23,11 +23,11 @@ import { OP_OFFSET, DEFAULTS, cleanSettings } from "../netlify/lib/guardian.mjs"
 import { sides, addSample, dropPct, decide } from "./rules.mjs";
 import { hostedEnabled, startHosted } from "./hosted.mjs";
 import { initTurnkeyKey } from "./turnkey.mjs";
-import { selftest, selftestLimitOrders } from "./selftest.mjs";
+import { selftest, selftestLimitOrders, selftestDlmmPro, hostedFeatures } from "./selftest.mjs";
 
 // 1.3.0: hosted keepers take the SOL-only wall switch (netlify/lib/solwall.mjs SOL_WALL_GUARDIAN; the site waits for it)
 // 1.3.1: a hosted withdrawal waits for a settled balance before sending the SOL home, and retries a transfer that comes up a few lamports short
-const VERSION = "1.3.1";
+const VERSION = "1.4.0";
 const DLMM = dlmmPkg.default ?? dlmmPkg;
 const { createProgram, decodeAccount, wrapPosition, IDL } = dlmmPkg;
 const LB = new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
@@ -180,7 +180,9 @@ async function pull(conn, me, cfg, p, info) {
 async function report(cfg, me, conn, st, watching) {
   const balanceSol = (await conn.getBalance(me.publicKey).catch(() => 0)) / 1e9;
   const events = (st.pending || []).slice(0, 50);
-  const beat = JSON.stringify({ pubkey: me.publicKey.toBase58(), at: Date.now(), version: VERSION, balanceSol, watching, events });
+  // features: hosted-keeper options whose own Turnkey self-test passed here (the site offers them only then)
+  const features = hostedEnabled(DIR, cfg) ? hostedFeatures(DIR) : [];
+  const beat = JSON.stringify({ pubkey: me.publicKey.toBase58(), at: Date.now(), version: VERSION, balanceSol, watching, events, ...(features.length ? { features } : {}) });
   const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(beat), me.secretKey.slice(0, 32)));
   const r = await fetch(`${cfg.site}/api/guardian`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ beat, sig }) });
   if (r.ok) st.pending = (st.pending || []).slice(events.length);
@@ -270,6 +272,12 @@ else if (cmd === "turnkey-selftest-limit-orders") {
   const cfg = loadConfig();
   if (!cfg.turnkeyOrgId) { console.error("Set the Turnkey organization id first: node morph-guardian.mjs turnkey-org <id>"); process.exit(1); }
   selftestLimitOrders({ dir: DIR, cfg }).then((r) => process.exit(r.pass ? 0 : 2)).catch((e) => { console.error(`limit-order self-test stopped: ${e.message}`); process.exit(1); });
+}
+else if (cmd === "turnkey-selftest-dlmm-pro") {
+  // DLMM Pro (beta): a separate self-test of the DLMM Pro policy; it never turns hosted keepers on or off
+  const cfg = loadConfig();
+  if (!cfg.turnkeyOrgId) { console.error("Set the Turnkey organization id first: node morph-guardian.mjs turnkey-org <id>"); process.exit(1); }
+  selftestDlmmPro({ dir: DIR, cfg }).then((r) => process.exit(r.pass ? 0 : 2)).catch((e) => { console.error(`DLMM Pro self-test stopped: ${e.message}`); process.exit(1); });
 }
 else if (cmd === "turnkey-diag") {
   // Builds the hosted keeper's first deposit the way the keeper does, has Turnkey sign it, and checks the result

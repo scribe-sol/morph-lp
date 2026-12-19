@@ -16,6 +16,11 @@
 //   - Only for a wallet made with limitOrders: true (the Sniper, beta; off by default, and then the policy text is
 //     exactly what it was before): Meteora limit orders in the user's own pool, owned, paid and sent by the keeper
 //     wallet, paid from and cancelled back into its own token accounts, closed with the rent back to it.
+//   - Only for a wallet made with dlmmPro: true and its owner's DLMM Pro pool (DLMM Pro, beta; off by default, and then
+//     the policy text is exactly what it was before): Meteora DLMM Pro positions in that one pool, owned and paid for by
+//     the keeper wallet, liquidity added only to a position opened in the same transaction (the same rule as DLMM),
+//     fees and withdrawals only into the keeper wallet's own coin and wrapped-SOL accounts, slots and positions closed
+//     with the rent back to it. No expand_position (an open must fit in one transaction), no swaps, no delegates.
 // Address lookup tables are refused (their addresses can't be checked).
 import { PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
@@ -44,6 +49,20 @@ const MOVES_TOKENS = ["add_liquidity_by_strategy2", "remove_liquidity_by_range2"
 const CLOSES = ["close_position_if_empty", "close_position2"];
 // Meteora limit orders (keeper-src/sniper.mjs, netlify/lib/sniper-tx.mjs): only in a policy made with limitOrders: true
 export const DLMM_LIMIT_ORDERS = ["place_limit_order", "cancel_limit_order", "close_limit_order_if_empty"];
+// Meteora DLMM Pro (netlify/lib/dlmmpro.mjs, keeper-src/dlmmprorun.mjs): only in a policy made with dlmmPro: true.
+// The named accounts each rule reads are exactly those each instruction has in the pinned SDK's IDL (checked in
+// test/guardian-dlmmpro.test.mjs), so no rule ever reads an account an instruction doesn't name.
+export const DLMM_PRO = "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n";
+export const DLMM_PRO_OK = ["open_position", "add_liquidity_by_weight", "refresh_fees_and_rewards", "claim_fee", "remove_liquidity_by_bps", "remove_position", "close_position"];
+export const PRO_ACCOUNTS = {
+  open_position: ["pool", "owner", "payer", "position"],
+  add_liquidity_by_weight: ["pool", "signer", "user_token_x", "user_token_y", "position"],
+  refresh_fees_and_rewards: ["pool", "signer"],
+  claim_fee: ["pool", "signer", "user_token_x", "user_token_y"],
+  remove_liquidity_by_bps: ["pool", "signer", "user_token_x", "user_token_y"],
+  remove_position: ["pool", "signer", "rent_receiver"],
+  close_position: ["pool", "owner", "rent_receiver"],
+};
 
 // Field names in Turnkey's Solana policy language. Kept in one place: the live tests (test/turnkey-policy.mjs) check them.
 export const F = { prog: "program_key", data: "instruction_data_hex", accts: "accounts", key: "account_key", parsed: "parsed_instruction_data" };
@@ -53,8 +72,11 @@ const list = (a) => `[${a.map(q).join(", ")}]`;
 const names = (a) => `[${a.map((n) => `'${n.replace(/[^a-z0-9_]/g, "")}'`).join(", ")}]`;
 
 /** Every address the policy names, worked out from the inputs. coinProgram: the coin's token program (classic or Token-2022). */
-export function addresses({ keeper, owner, pool, mintX, mintY, coinProgram = P.TOKEN, limitOrders = false }) {
+export function addresses({ keeper, owner, pool, mintX, mintY, coinProgram = P.TOKEN, limitOrders = false, dlmmPro = false, proPool = null }) {
   for (const [k, v] of Object.entries({ keeper, owner, pool, mintX, mintY })) new PublicKey(v); // throws on a bad address
+  // DLMM Pro: only with a real true AND the owner's DLMM Pro pool (a separate pool from the DLMM one)
+  const pro = dlmmPro === true;
+  if (pro) { new PublicKey(proPool); if (proPool === pool) throw new Error("the DLMM Pro pool must be a separate pool"); }
   if (keeper === owner) throw new Error("the keeper wallet must be a separate wallet from the owner's");
   if (coinProgram !== P.TOKEN && coinProgram !== P.TOKEN22) throw new Error("unknown token program for the coin");
   const coin = mintX === SOL_MINT ? mintY : mintX;
@@ -68,6 +90,7 @@ export function addresses({ keeper, owner, pool, mintX, mintY, coinProgram = P.T
     ownerCoin: ata(coin, owner),
     // (only named when on, so a wallet without it gets exactly the policy it always had)
     ...(limitOrders === true ? { limitOrders: true } : {}),
+    ...(pro ? { dlmmPro: true, proPool } : {}),
   };
 }
 
@@ -80,12 +103,17 @@ export function condition(a) {
   const na = (v, n) => `${v}.${parsed}.named_accounts['${n}']`;
   const toks = list([...new Set([P.TOKEN, a.coinProgram])]); // token programs: classic, plus Token-2022 for such a coin
   const lo = a.limitOrders === true; // the Sniper's limit orders (beta): off unless the wallet was made with them
+  const pro = a.dlmmPro === true && !!a.proPool; // DLMM Pro (beta): off unless the wallet was made with it
+  const dp = `${ix}.filter(i, i.${prog} == ${q(DLMM_PRO)})`;
+  // the keeper's own coin and wrapped-SOL accounts (a DLMM Pro pool is always coin = X, SOL = Y)
+  const kCoin = a.coin === a.mintX ? a.keeperX : a.keeperY;
+  const proMust = { pool: a.proPool, owner: a.keeper, payer: a.keeper, signer: a.keeper, rent_receiver: a.keeper, user_token_x: kCoin, user_token_y: a.keeperWsol };
   const parts = [
     `activity.kind == 'SIGN_TRANSACTION'`,
     `wallet_account.address == ${q(a.keeper)}`,
     `solana.tx.address_table_lookups.count() == 0`,
     // only these programs, anywhere in the transaction
-    `solana.tx.program_keys.all(p, p in ${list([...new Set([P.DLMM, P.SYSTEM, P.TOKEN, a.coinProgram, P.ATA, P.BUDGET])])})`,
+    `solana.tx.program_keys.all(p, p in ${list([...new Set([P.DLMM, P.SYSTEM, P.TOKEN, a.coinProgram, P.ATA, P.BUDGET, ...(pro ? [DLMM_PRO] : [])])])})`,
     // SOL: only into the keeper's own wrapped-SOL account, or out to the owner
     `solana.tx.transfers.all(t, t.from == ${q(a.keeper)} && (t.to == ${q(a.keeperWsol)} || t.to == ${q(a.owner)}))`,
     // every System Program instruction is one of those transfers (no assign, allocate, create account...)
@@ -125,6 +153,14 @@ export function condition(a) {
       `${dl}.filter(i, ${nm("i")} == 'cancel_limit_order').all(i, ${na("i", "owner")} == ${q(a.keeper)} && ${na("i", "owner_token_x")} == ${q(a.keeperX)} && ${na("i", "owner_token_y")} == ${q(a.keeperY)})`,
       // an empty order closed by the keeper, its rent back to the keeper
       `${dl}.filter(i, ${nm("i")} == 'close_limit_order_if_empty').all(i, ${na("i", "owner")} == ${q(a.keeper)} && ${na("i", "rent_receiver")} == ${q(a.keeper)})`,
+    ] : []),
+    ...(pro ? [
+      // DLMM Pro: only these instructions
+      `${dp}.all(i, ${nm("i")} in ${names(DLMM_PRO_OK)})`,
+      // ...each in the owner's DLMM Pro pool, owned, paid, signed and paid out to the keeper's own accounts, rent back to it
+      ...DLMM_PRO_OK.map((n) => `${dp}.filter(i, ${nm("i")} == '${n}').all(i, ${PRO_ACCOUNTS[n].filter((k) => k !== "position").map((k) => `${na("i", k)} == ${q(proMust[k])}`).join(" && ")})`),
+      // liquidity goes only into a DLMM Pro position this same transaction opens
+      `${dp}.filter(i, ${nm("i")} == 'add_liquidity_by_weight').all(i, ${ix}.any(j, j.${prog} == ${q(DLMM_PRO)} && ${nm("j")} == 'open_position' && ${na("j", "position")} == ${na("i", "position")}))`,
     ] : []),
   ];
   // every rule in its own brackets: a rule with || inside must never swallow the rules around it

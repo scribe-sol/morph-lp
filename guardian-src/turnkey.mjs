@@ -10,8 +10,12 @@ import { p256 } from "@noble/curves/p256";
 import bs58 from "bs58";
 import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { client, run, hex, loadTurnkeyKey, signTx, refusedByTurnkey } from "./tk-sign.mjs";
-import { keeperPolicy, P } from "./policy.mjs";
+import { keeperPolicy, P, DLMM_PRO } from "./policy.mjs";
 import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
+import proPkg from "../netlify/lib/dlmmpro-sdk.cjs";
+
+// DLMM Pro's program interface (only registered in a keeper wallet made with dlmmPro: true)
+const proIdl = () => (proPkg.default && proPkg.DlmmProClient === undefined ? proPkg.default : proPkg).DlmmProIDL;
 
 export { loadTurnkeyKey, signTx, refusedByTurnkey };
 
@@ -36,7 +40,7 @@ export function initTurnkeyKey(dir) {
  *  3. the root quorum set to the owner alone: from then on Guardian can do only what the policy allows.
  * Returns what Guardian needs to remember. The owner can check all of it on Turnkey with their own wallet.
  */
-export async function createKeeperWallet({ key, orgId, owner, pool, mintX, mintY, coinProgram, limitOrders = false, onSubOrg }) {
+export async function createKeeperWallet({ key, orgId, owner, pool, mintX, mintY, coinProgram, limitOrders = false, dlmmPro = false, proPool = null, onSubOrg }) {
   const c = client(key);
   const ownerHex = hex(bs58.decode(owner));
   const sub = await run(c, "createSubOrganization", "ACTIVITY_TYPE_CREATE_SUB_ORGANIZATION_V7", orgId, {
@@ -53,23 +57,28 @@ export async function createKeeperWallet({ key, orgId, owner, pool, mintX, mintY
   const subOrgId = r.subOrganizationId, keeper = r.wallet?.addresses?.[0];
   if (!subOrgId || !keeper) throw new Error("Turnkey didn't return the new keeper wallet");
   try { onSubOrg?.(subOrgId, keeper); } catch {}
-  try { return await lockDown({ c, key, subOrgId, keeper, owner, ownerHex, pool, mintX, mintY, coinProgram, limitOrders }); }
+  try { return await lockDown({ c, key, subOrgId, keeper, owner, ownerHex, pool, mintX, mintY, coinProgram, limitOrders, dlmmPro, proPool }); }
   catch (e) { e.subOrgId = subOrgId; e.keeper = keeper; throw e; }
 }
 
-async function lockDown({ c, key, subOrgId, keeper, owner, ownerHex, pool, mintX, mintY, coinProgram, limitOrders = false }) {
+async function lockDown({ c, key, subOrgId, keeper, owner, ownerHex, pool, mintX, mintY, coinProgram, limitOrders = false, dlmmPro = false, proPool = null }) {
   // Who is who: matched by each user's own key, never by the order Turnkey lists them in.
   const { ownerUserId, daUserId } = await mapUsers(c, subOrgId, ownerHex, key.publicKey);
   const IDL = (dlmmPkg.default ?? dlmmPkg).IDL ?? dlmmPkg.IDL;
   await run(c, "createSmartContractInterface", "ACTIVITY_TYPE_CREATE_SMART_CONTRACT_INTERFACE", subOrgId, {
     smartContractAddress: P.DLMM, smartContractInterface: JSON.stringify(IDL), type: "SMART_CONTRACT_INTERFACE_TYPE_SOLANA", label: "Meteora DLMM", notes: "Lets the keeper policy read Meteora instruction names.",
   });
-  // limitOrders (the Sniper, beta): only when asked for; otherwise exactly the policy every keeper wallet always had
-  const pol = await run(c, "createPolicy", "ACTIVITY_TYPE_CREATE_POLICY_V3", subOrgId, keeperPolicy({ keeper, owner, pool, mintX, mintY, coinProgram, limitOrders }, daUserId));
+  // DLMM Pro (beta): its program interface too, so the policy can read DLMM Pro instruction names
+  if (dlmmPro === true) await run(c, "createSmartContractInterface", "ACTIVITY_TYPE_CREATE_SMART_CONTRACT_INTERFACE", subOrgId, {
+    smartContractAddress: DLMM_PRO, smartContractInterface: JSON.stringify(proIdl()), type: "SMART_CONTRACT_INTERFACE_TYPE_SOLANA", label: "Meteora DLMM Pro", notes: "Lets the keeper policy read Meteora DLMM Pro instruction names.",
+  });
+  // limitOrders (the Sniper, beta) / dlmmPro (DLMM Pro, beta): only when asked for; otherwise exactly the policy every
+  // keeper wallet always had
+  const pol = await run(c, "createPolicy", "ACTIVITY_TYPE_CREATE_POLICY_V3", subOrgId, keeperPolicy({ keeper, owner, pool, mintX, mintY, coinProgram, limitOrders, dlmmPro, proPool }, daUserId));
   await run(c, "updateRootQuorum", "ACTIVITY_TYPE_UPDATE_ROOT_QUORUM", subOrgId, { threshold: 1, userIds: [ownerUserId] });
   const out = { subOrgId, keeper, ownerUserId, daUserId, policyId: pol.result?.createPolicyResult?.policyId || null };
   // Read everything back from Turnkey and refuse to use the wallet unless it is exactly what was asked for.
-  await verifyKeeperWallet({ key, ...out, owner, pool, mintX, mintY, coinProgram, limitOrders });
+  await verifyKeeperWallet({ key, ...out, owner, pool, mintX, mintY, coinProgram, limitOrders, dlmmPro, proPool });
   // and a behaviour check whatever Turnkey does to the policy text: a 1-lamport theft must be refused
   await canary({ key, subOrgId, keeper });
   return out;
@@ -127,7 +136,13 @@ export function checkKeeperWallet(got, want) {
   const accts = got.accounts || [];
   if (accts.length !== 1 || accts[0].address !== want.keeper || accts[0].addressFormat !== "ADDRESS_FORMAT_SOLANA") bad.push("keeper wallet address doesn't match");
   const ifs = got.interfaces || [];
-  if (ifs.length !== 1 || ifs[0].smartContractAddress !== want.dlmm || idlHash(ifs[0].smartContractInterface) !== idlHash(want.idl)) bad.push("Meteora program interface doesn't match");
+  if (!want.pro) {
+    if (ifs.length !== 1 || ifs[0].smartContractAddress !== want.dlmm || idlHash(ifs[0].smartContractInterface) !== idlHash(want.idl)) bad.push("Meteora program interface doesn't match");
+  } else {
+    // a DLMM Pro wallet: exactly the two interfaces, DLMM and DLMM Pro, each with its own pinned IDL
+    const one = (addr, idl) => ifs.filter((f) => f.smartContractAddress === addr && idlHash(f.smartContractInterface) === idlHash(idl)).length === 1;
+    if (ifs.length !== 2 || !one(want.dlmm, want.idl) || !one(want.pro.address, want.pro.idl)) bad.push("Meteora program interfaces don't match");
+  }
   if ((got.privateKeys || []).length) bad.push("sub-organization has loose private keys");
   return bad;
 }
@@ -145,13 +160,14 @@ async function fetchKeeperWallet(c, subOrgId) {
 }
 
 /** Read a keeper wallet back from Turnkey and throw if anything about it is off. */
-export async function verifyKeeperWallet({ key, subOrgId, keeper, ownerUserId, daUserId, policyId, owner, pool, mintX, mintY, coinProgram, limitOrders = false }) {
+export async function verifyKeeperWallet({ key, subOrgId, keeper, ownerUserId, daUserId, policyId, owner, pool, mintX, mintY, coinProgram, limitOrders = false, dlmmPro = false, proPool = null }) {
   const c = client(key);
   const IDL = (dlmmPkg.default ?? dlmmPkg).IDL ?? dlmmPkg.IDL;
   const got = await fetchKeeperWallet(c, subOrgId);
   const bad = checkKeeperWallet(got, {
     ownerUserId, daUserId, policyId, keeper, ownerHex: hex(bs58.decode(owner)), guardianHex: key.publicKey,
-    policy: keeperPolicy({ keeper, owner, pool, mintX, mintY, coinProgram, limitOrders }, daUserId), dlmm: P.DLMM, idl: JSON.stringify(IDL),
+    policy: keeperPolicy({ keeper, owner, pool, mintX, mintY, coinProgram, limitOrders, dlmmPro, proPool }, daUserId), dlmm: P.DLMM, idl: JSON.stringify(IDL),
+    ...(dlmmPro === true ? { pro: { address: DLMM_PRO, idl: JSON.stringify(proIdl()) } } : {}),
   });
   if (bad.length) throw new Error("keeper wallet check failed: " + bad.join("; "));
   return true;
