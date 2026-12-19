@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "@meteora-ag/dlmm": "1.9.14",
-    "@meteora-ag/dlmm-pro-sdk": "0.1.4",
+    "@meteora-ag/dlmm-pro-sdk": "0.2.0",
     "@netlify/blobs": "11.1.13",
     "@noble/curves": "1.9.7",
     "@pump-fun/pump-sdk": "^4.3.1",
