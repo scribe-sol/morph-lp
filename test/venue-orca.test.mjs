@@ -4,7 +4,7 @@
 // @coral-xyz/anchor 0.32.1) in a throwaway directory outside the repo, so these tests prove byte-equality with Orca's SDK
 // without depending on it: instruction data and account order, PDAs, tick-array starts, tick -> sqrt price, liquidity
 // for amounts and the amounts the program takes for it, and the Whirlpool account layout.
-// Not yet tested on chain: a small real-money deploy by the owner comes before this is shown to users.
+// The owner's small real-money deploy (Dec 19, 2026) opened Orca positions as expected; /live offers it as a beta.
 // Run: node --test test/venue-orca.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";

@@ -1,6 +1,6 @@
-// Raydium CLMM deploys (roadmap Phase 8 "Atlas"): netlify/lib/venue-raydium.mjs, POST /api/venue-build and the hidden
-// ?atlas=1 beta on /live. Fully offline: the pool is encoded with the Raydium SDK's own layout and read through a mock
-// connection; nothing here touches a network. Not yet tested on chain (see the report): a small real test comes first.
+// Raydium CLMM deploys (roadmap Phase 8 "Atlas"): netlify/lib/venue-raydium.mjs, POST /api/venue-build and the Atlas
+// beta on /live. Fully offline: the pool is encoded with the Raydium SDK's own layout and read through a mock
+// connection; nothing here touches a network.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -397,7 +397,7 @@ test("/api/venue-build: checks the request, refusals are 400s, Orca answers 501 
 });
 
 // ---- the page ----
-test("/live without ?atlas=1 renders exactly as before; with it, only verified coin/SOL CLMM and Orca rows get the action", () => {
+test("/live: verified coin/SOL CLMM and Orca rows get the Atlas action; a panel without one is exactly as before and loads nothing of Atlas", () => {
   const v = {
     mint: pk(7), main: { pool: pk(101), venue: "meteora-dlmm", label: "Meteora DLMM", tvlUsd: 52000, sharePct: 61.2, curve: false },
     graduation: { launchpad: "pump.fun", stage: "graduated", pool: { label: "PumpSwap" }, hoursAgo: 30 },
@@ -411,23 +411,34 @@ test("/live without ?atlas=1 renders exactly as before; with it, only verified c
     ],
     notes: ["Orca's pool list didn't answer just now."],
   };
-  // sha256 of venuesPanelHtml's output for these inputs at HEAD 98ee554 (before the Atlas beta existed)
   const sha = (s) => createHash("sha256").update(s).digest("hex");
-  const before = ["43ca4038ae01ff8dcca30f81d0c0cf402a6912104ef5377cb6c7e92a7c07b8e9", "e9040228d1bd3a5b56fc22a2af5a8ea269edf06d6bb3e3f854f5583305daf80f", "40e8d1e1f0ac32789c5615d293fbe61f7d65816fab87c322b048eb02e10ddf69"];
-  const cases = [[v, { currentPool: pk(101) }], [v, undefined], [{ ...v, venues: [] }, undefined]];
+  // without a verified coin/SOL Raydium CLMM or Orca row: byte-identical to before Atlas (sha256 at HEAD 1ae1b6e, flag off)
+  const plain = { ...v, venues: v.venues.filter((r) => !atlasEligible(r)) };
+  assert.equal(plain.venues.length, 3);
+  const before = ["46e86cd3c7700fcd2ae42d9f6dcd8efb2764421cbacf8400edddb53e4c94cf38", "032b8d130f114dc2a407f8c84d48c7dba18c3ab8d06972c6b057e66a28002070", "40e8d1e1f0ac32789c5615d293fbe61f7d65816fab87c322b048eb02e10ddf69"];
+  const cases = [[plain, { currentPool: pk(101) }], [plain, undefined], [{ ...v, venues: [] }, undefined]];
   cases.forEach(([x, o], i) => {
-    assert.equal(sha(venuesPanelHtml(x, o)), before[i], `case ${i} unchanged`);
-    assert.equal(venuesPanelHtml(x, { ...(o || {}), atlas: false }), venuesPanelHtml(x, o));
-    assert.ok(!venuesPanelHtml(x, o).includes("data-atlas"));
+    const html = venuesPanelHtml(x, o);
+    assert.equal(sha(html), before[i], `case ${i} unchanged`);
+    assert.ok(!html.includes("data-atlas") && !html.includes("Deploy Morph shape"), "no Atlas button, so /live never loads /atlas.js");
   });
-  const on = venuesPanelHtml(v, { currentPool: pk(101), atlas: true });
+  assert.ok(venuesPanelHtml(plain).includes("read-only: Morph doesn&#39;t deploy here yet"), "an unverified / USDC row stays read-only");
+  // launched: no ?atlas=1 needed
+  const on = venuesPanelHtml(v, { currentPool: pk(101) });
+  assert.equal(on, venuesPanelHtml(v, { currentPool: pk(101), atlas: false }), "the old flag does nothing");
   assert.equal((on.match(/Deploy Morph shape here \(beta\)/g) || []).length, 2);
   assert.ok(on.includes(`data-atlas-pool="${pk(102)}" data-atlas-venue="raydium"`)); assert.ok(on.includes(`data-atlas-pool="${pk(103)}" data-atlas-venue="orca"`));
   assert.ok(!on.includes(`data-atlas-pool="${pk(104)}"`) && !on.includes(`data-atlas-pool="${pk(101)}"`) && !on.includes(`data-atlas-pool="${pk(105)}"`));
+  assert.equal((on.match(/Morph can open its shape here from your wallet; its keeper doesn&#39;t manage these positions yet/g) || []).length, 2);
+  assert.equal((on.match(/read-only: Morph doesn&#39;t deploy here yet/g) || []).length, 1, "only the USDC row");
+  assert.ok(on.includes("from your own wallet (beta). Morph's keeper doesn't manage those positions yet."));
+  assert.ok(!on.includes("shown read-only"));
   assert.ok(!atlasEligible({ ...v.venues[1], checked: "raydium" }) && !atlasEligible({ ...v.venues[1], pool: "x<y" }));
-  // the page wiring: the flag is read from the URL, the beta's code loads only with it, live.html is untouched
+  // the page wiring: no flag; /atlas.js loads only once an Atlas button is on the page; live.html is untouched
   const live = readFileSync(new URL("../site/live.ts", import.meta.url), "utf8");
-  assert.ok(live.includes('const ATLAS = q.get("atlas") === "1"') && live.includes("atlas: ATLAS") && /if \(ATLAS\)[\s\S]*s\.src = "\/atlas\.js"/.test(live));
+  assert.ok(!live.includes('q.get("atlas")') && !live.includes("ATLAS"));
+  assert.ok(/if \(!atlasMounted && box\.querySelector\("button\[data-atlas-pool\]"\)\) \{[\s\S]*?s\.src = "\/atlas\.js"/.test(live));
+  assert.equal((live.match(/"\/atlas\.js"/g) || []).length, 1, "the only place /atlas.js is loaded");
   // the beta's code is its own bundle: nothing from it is imported into live.ts
   assert.ok(!/from "\.\/atlas|import\("\.\/atlas/.test(live));
   assert.ok(readFileSync(new URL("../site/build.ts", import.meta.url), "utf8").includes('"arena", "atlas"]'));
@@ -435,6 +446,9 @@ test("/live without ?atlas=1 renders exactly as before; with it, only verified c
   assert.ok(!readFileSync(new URL("../site/live.html", import.meta.url), "utf8").includes("atlas"));
   const ui = readFileSync(new URL("../site/atlas-deploy.ts", import.meta.url), "utf8");
   assert.ok(ui.includes("signEachInOrder(") && ui.includes("/api/venue-build") && ui.includes("nftMints"));
+  // the panel copy: beta, the keeper line, no "not tested on chain"
+  assert.ok(ui.includes("Deploy Morph shape here (beta)") && ui.includes("Morph's keeper doesn't manage these positions yet"));
+  assert.ok(!/tested on chain/i.test(ui));
 
   // the shape and its amounts
   assert.equal(atlasBinStep(v, pk(101)), 100); assert.equal(atlasBinStep({ venues: [{ venue: "meteora-dlmm", binStep: 80, pool: pk(1) }] }, pk(101)), 80); assert.equal(atlasBinStep(null), 100);
@@ -462,7 +476,7 @@ test("preview: plain numbers, escaped text, every position and note listed", asy
   assert.ok(!html.includes("<img") && !html.includes("<b>X</b>"));
   assert.ok(!/\de-\d/.test(html), "no scientific notation");
   assert.equal((html.match(/<tr><td>\d+<\/td>/g) || []).length, r.positions.length);
-  assert.ok(html.includes("Not yet tested on chain"));
+  assert.ok(html.includes("Beta: start with a small amount.") && !/tested on chain/i.test(html));
   assert.match(html, /At today&#39;s price|At today's price/);
   assert.match(atlasPreviewHtml(null), /Nothing to open/);
   // rent in the headline: tick arrays (kept by the pool) and the positions' own accounts

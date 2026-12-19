@@ -17,6 +17,7 @@ import { buildOpenPosition, buildClosePosition } from "../netlify/lib/dlmmpro.mj
 import { compileShape } from "../netlify/lib/dlmmpro-shape.mjs";
 import { world, withPosition, bell, seeded, sdk as proSdk } from "./dlmmpro-mock.mjs";
 import { allows, refusedBy } from "./turnkey-eval.mjs";
+const sdk = proSdk;
 
 const DLMM = dlmmPkg.default ?? dlmmPkg;
 const IDL = DLMM.IDL ?? dlmmPkg.IDL, PRO_IDL = proSdk.DlmmProIDL;
@@ -153,4 +154,84 @@ test("Turnkey read-back: a DLMM Pro wallet must have exactly the DLMM and DLMM P
   assert.ok(checkKeeperWallet(got([dl, { ...dp, smartContractInterface: idl }]), wantPro).length, "wrong DLMM Pro IDL");
   assert.ok(checkKeeperWallet(got([dl, dp, dp]), wantPro).length, "a duplicate");
   assert.equal(idlHash(pro), idlHash(JSON.stringify(JSON.parse(pro))));
+});
+
+// ---- the real-money failure of Dec 19 2026 (hosted keeper, FRONTIER/WSOL DLMM Pro pool): "0.05 SOL + 0 coin in 5
+// ranges (1 transaction)" failed with "Instruction 6: AnchorError caused by account: position. AccountOwnedByWrongProgram".
+// Cause: the program's upgrade (SDK 0.2.0, Dec 18) put pool_authority second in add_liquidity_by_weight (SDK 0.2.0); SDK 0.1.4 built
+// the old order, so the program read the position NFT's Token-2022 account where it wants the position.
+import { proGuard } from "../keeper-src/dlmmproguard.mjs";
+import { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
+const POOL_AUTHORITY = "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru";
+const nameOf = (ix) => ix.programId.toBase58() !== DLMM_PRO ? null : PRO_IDL.instructions.find((d) => Buffer.from(d.discriminator).equals(Buffer.from(ix.data).subarray(0, 8)))?.name ?? "?";
+async function failingShape() {
+  const w = await world({ tickSpacing: 10 }); // token X = the coin, token Y = wrapped SOL, as in that pool
+  const weights = bell.map((v, i) => (i - 34 < 0 ? v : 0)); // SOL only: bins below price (as dlmmprorun.mjs does)
+  const compiled = compileShape({ weights, firstOffset: -34, binStepBps: 100, tickSpacing: w.tickSpacing, currentTick: w.tickCurrentId, maxRanges: 5, oneSided: "y" });
+  const nftMint = seeded(4);
+  const r = await buildOpenPosition({ client: w.client, pool: w.pool, owner: w.owner, nftMint, compiled, amountX: "0", amountY: "50000000", oneTx: true });
+  const pool = { address: w.pool.toBase58(), tokenXMint: w.tokenX.toBase58(), tokenYMint: SOL_MINT, tokenXProgram: P.TOKEN, tokenYProgram: P.TOKEN };
+  return { w, r, compiled, nftMint, tx: r.txs[0].tx, pool, exp: { kind: "open", nftMint, maxWrapLamports: 50_000_000n, maxCoin: 0n, oneTx: true }, opt: { me: w.owner.toBase58(), pool } };
+}
+
+test("the program's current layout (SDK 0.2.0) is the pinned IDL's: pool_authority before position in every instruction Morph uses", () => {
+  for (const n of [...DLMM_PRO_OK, "expand_position"]) {
+    const acc = PRO_IDL.instructions.find((d) => d.name === n).accounts, pa = acc.findIndex((a) => a.name === "pool_authority");
+    assert.ok(pa >= 0 && acc[pa].address === POOL_AUTHORITY, `${n} names the pool authority`);
+    if (n !== "close_position") assert.ok(pa < acc.findIndex((a) => a.name === "position"), `${n}: pool_authority before position`);
+  }
+  assert.deepEqual(PRO_IDL.instructions.find((d) => d.name === "add_liquidity_by_weight").accounts.slice(0, 4).map((a) => a.name), ["pool", "pool_authority", "position", "nft_account"]);
+});
+
+test("the failing shape (5 ranges, SOL only, SOL = token Y) in one transaction: instruction 6 funds the position open_position just made", async () => {
+  const { r, compiled, nftMint, tx, exp, opt, w } = await failingShape();
+  assert.equal(compiled.ranges.length, 5); assert.equal(r.txs.length, 1); assert.equal(r.expected.amountX, "0");
+  const kinds = tx.instructions.map((ix) => nameOf(ix) ?? ({ [P.BUDGET]: "budget", [P.ATA]: "ata", [P.SYSTEM]: "wrap", [P.TOKEN]: `token${ix.data[0]}` })[ix.programId.toBase58()]);
+  assert.deepEqual(kinds, ["budget", "open_position", "ata", "ata", "wrap", "token17", "add_liquidity_by_weight", "token9"]);
+  // Anchor checks each account's owner when the instruction starts: replay the owners the chain would have by then
+  const position = sdk.derivePosition(nftMint).toBase58(), nftAccount = sdk.findNftAccount(nftMint, w.owner).toBase58();
+  const owner = new Map([[w.pool.toBase58(), DLMM_PRO], [nftAccount, TOKEN_2022_PROGRAM_ID.toBase58()]]);
+  for (const [i, ix] of tx.instructions.entries()) {
+    const n = nameOf(ix); if (!n) continue;
+    const at = (a) => ix.keys[PRO_IDL.instructions.find((d) => d.name === n).accounts.findIndex((x) => x.name === a)].pubkey.toBase58();
+    assert.equal(at("pool_authority"), POOL_AUTHORITY, `${i} ${n}`);
+    assert.equal(at("position"), position, `${i} ${n}: position is the NFT's position PDA`);
+    if (n === "open_position") { owner.set(position, DLMM_PRO); continue; } // created here
+    assert.equal(i, 6);
+    for (const a of ["pool", "position"]) assert.equal(owner.get(at(a)), DLMM_PRO, `instruction ${i} ${n}: ${a} must be owned by DLMM Pro by now`);
+    assert.equal(at("nft_account"), nftAccount);
+  }
+  assert.equal(proGuard(sdk)(tx, exp, opt).why, null, "the keeper's guard passes it");
+});
+
+test("that transaction in SDK 0.1.4's order (what failed on chain) is refused by the keeper's guard and by the policy", async () => {
+  const { tx, exp, opt, w } = await failingShape();
+  const add = tx.instructions[6];
+  add.keys = add.keys.filter((k) => k.pubkey.toBase58() !== POOL_AUTHORITY); // 0.1.4 had no pool_authority here
+  // the program reads its position (3rd account) from what 0.1.4 put there: the NFT's Token-2022 account
+  assert.equal(add.keys[2].pubkey.toBase58(), sdk.findNftAccount(exp.nftMint, w.owner).toBase58());
+  assert.match(proGuard(sdk)(tx, exp, opt).why, /instruction 7: pool_authority isn't the program's fixed account/);
+  const { keeper, cond } = await realWorld();
+  assert.equal(allows(cond, tx, { keeper, idls }), false);
+});
+
+test("guard: what the program needs: deposit after the open in the same transaction, writable accounts, a current IDL", async () => {
+  const { tx, exp, opt } = await failingShape();
+  const g = proGuard(sdk);
+  const swapped = Transaction.populate(tx.compileMessage());
+  const [o, a] = [1, 6].map((i) => swapped.instructions[i]); swapped.instructions[1] = a; swapped.instructions[6] = o;
+  assert.match(g(swapped, exp, opt).why, /funds the position before the open_position/);
+  const fundOnly = Transaction.populate(tx.compileMessage()); fundOnly.instructions.splice(1, 1);
+  assert.match(g(fundOnly, exp, opt).why, /funds the position before the open_position/, "hosted (oneTx): never a deposit without its open");
+  assert.equal(g(fundOnly, { ...exp, oneTx: undefined }, opt).why, null, "self-run: a later deposit transaction is fine");
+  // writable is per transaction: a deposit transaction where the position is read-only fails on chain
+  fundOnly.instructions[5].keys[2] = { ...fundOnly.instructions[5].keys[2], isWritable: false };
+  assert.match(g(fundOnly, { ...exp, oneTx: undefined }, opt).why, /position must be writable/);
+  // pool_authority is the program's read-only signer PDA: a writable one is refused
+  const wPa = Transaction.populate(tx.compileMessage());
+  wPa.instructions[6].keys[1] = { ...wPa.instructions[6].keys[1], isWritable: true };
+  assert.match(g(wPa, exp, opt).why, /pool_authority must not be writable/); // one key, one writable flag per transaction
+  // an SDK whose IDL predates the program's layout is refused before anything is read
+  const old = { ...sdk, DlmmProIDL: { ...PRO_IDL, instructions: PRO_IDL.instructions.map((d) => ({ ...d, accounts: d.accounts.filter((x) => x.name !== "pool_authority" || d.name === "open_position") })) } };
+  assert.match(proGuard(old)(tx, exp, opt).why, /older than the program on chain/);
 });

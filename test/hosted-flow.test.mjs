@@ -388,7 +388,10 @@ test("/run page: amount boxes start empty and unremembered; deposits go through 
   assert.ok(!/settings\.deposit|s\.deposit|d\.sol|plain\(/.test(row), "the card's boxes are never prefilled from the amounts signed at Start");
   assert.equal((row.match(/<input /g) || []).length, 2);
   assert.equal((row.match(/autocomplete="off" value=""/g) || []).length, 2, "both boxes: empty, no browser autofill");
-  assert.match(run, /id="h-sol" type="number" min="0" step="0\.01" placeholder="0\.6" autocomplete="off"/);
+  // "0.6" alone looked filled in (Send then said "Set how much SOL to send."): the placeholders read as hints; the boxes stay empty
+  assert.match(run, /id="h-sol" type="number" min="0" step="0\.01" placeholder="e\.g\. 0\.6" autocomplete="off"/);
+  assert.match(row, /placeholder="\$\{m === "token" \? "e\.g\. 0\.1" : "e\.g\. 0\.6"\}" autocomplete="off" value=""/);
+  assert.ok(!/placeholder="0\.6"|"0\.1" : "0\.6"/.test(run));
   assert.match(run, /id="h-coin" type="number" min="0" step="any" placeholder="0" autocomplete="off"/);
   assert.match(run, /addEventListener\("pageshow"/, "back/forward empties the boxes too");
   // a deposit: strict parse → balance → depositReview → Confirm → sendDeposit with the amounts as confirmed

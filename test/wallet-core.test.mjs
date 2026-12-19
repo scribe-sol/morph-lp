@@ -3,7 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import bs58 from "bs58";
 import { Keypair, SystemProgram, Transaction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { b64ToBytes, bytesToB64, bs58enc, SIG58, walletOnly, canWalletSend, signAll, addKeySigs, relay, waitConfirmed, walletSendOne } from "../site/wallet-core.mjs";
+import { b64ToBytes, bytesToB64, bs58enc, SIG58, walletOnly, canWalletSend, signAll, addKeySigs, relay, waitConfirmed, walletSendOne, liveAddress, walletMoved, fromWalletText } from "../site/wallet-core.mjs";
+import { readFileSync } from "node:fs";
 
 const blockhash = "EETubP5AKHgjPAhzPAFcb8BAY1hMH639CWCFTqi3hq1k";
 const owner = Keypair.generate(), other = Keypair.generate();
@@ -186,4 +187,64 @@ test("the pages sign batches through signAll or signEachInOrder (no first-only o
     assert.doesNotMatch(src, /\.signAllTransactions\(/, `${page}.ts calls signAllTransactions directly instead of signAll`);
     assert.match(src, /await signAll\(|signEachInOrder\(/, `${page}.ts doesn't use signAll or signEachInOrder`);
   }
+});
+
+// A real-money test: the page built with a stale connection (the user's other Phantom account) and Phantom refused. Pages
+// now read the wallet's account at the moment they build and sign, show it, and drop what was built after a switch.
+test("which wallet: the account the wallet reports now, shown as From wallet ABCD…WXYZ", () => {
+  const A = owner.publicKey.toBase58(), B = other.publicKey.toBase58();
+  const phantom = { publicKey: owner.publicKey };
+  assert.equal(liveAddress(phantom), A);
+  assert.equal(liveAddress({ publicKey: null }), "");
+  assert.equal(liveAddress(null), "");
+  assert.equal(liveAddress({ get publicKey() { throw new Error("locked"); } }), "");
+  assert.equal(walletMoved(phantom, A), false);
+  phantom.publicKey = other.publicKey; // the user switched accounts in Phantom
+  assert.equal(walletMoved(phantom, A), true);
+  assert.equal(walletMoved({}, A), false, "a wallet that reports no key isn't treated as switched");
+  assert.equal(fromWalletText(B), `From wallet ${B.slice(0, 4)}…${B.slice(-4)}`);
+  const w = readFileSync(new URL("../site/wallet.ts", import.meta.url), "utf8");
+  assert.match(w, /export \{ liveAddress, walletMoved, fromWalletText,/);
+});
+
+test("which wallet: Atlas builds for the current account, shows it, and rebuilds after a switch", () => {
+  const ui = readFileSync(new URL("../site/atlas-deploy.ts", import.meta.url), "utf8");
+  // built for the account selected now, after connecting
+  assert.match(ui, /const w = \{ provider: c\.provider, address: liveAddress\(c\.provider\) \|\| c\.address \};/);
+  assert.match(ui, /owner: w\.address, mint: o\.coin/);
+  // the preview names it; a switch (or disconnect) during the build shows no preview
+  assert.match(ui, /building = w\.address;\n      const g0 = gen;/);
+  assert.match(ui, /if \(g0 !== gen \|\| walletMoved\(w\.provider, w\.address\)\) \{ out\.innerHTML = `<p>Your wallet switched[^`]*Press Preview again\.<\/p>`; return; \}\n      out\.innerHTML = `<p style="margin:6px 0"><b>\$\{esc\(fromWalletText\(w\.address\)\)\}<\/b><\/p>` \+ atlasPreviewHtml/);
+  // accountChanged drops what was built; Approve checks again, and so does each step before the wallet is asked
+  assert.match(ui, /p\.on\("accountChanged", /);
+  // compared with what was built or is being built; null (disconnect) counts as a switch; mid-run it stops the run
+  assert.match(ui, /const was = builtFor \|\| building;/);
+  assert.match(ui, /else \{ builtFor = ""; gen\+\+; \}/);
+  assert.match(ui, /dropBuilt\("Your wallet switched to another account/);
+  assert.match(ui, /if \(g === gen\) sign\(/);
+  assert.match(ui, /if \(walletMoved\(w\.provider, w\.address\) \|\| builtFor !== w\.address\) \{ dropBuilt\([^)]*\); return; \}\n    busy = true;/);
+  assert.match(ui, /onStep: \(i: number\) => \{\n\s*if \(walletMoved\(w\.provider, w\.address\) \|\| builtFor !== w\.address\) throw/);
+});
+
+test("which wallet: /run shows it in Start and the deposit confirm, follows a switch, and never sends for another account", () => {
+  const run = readFileSync(new URL("../site/run.ts", import.meta.url), "utf8");
+  assert.ok(!/wallet = c;|wallet = \{ provider: p/.test(run), "every connect goes through setWallet");
+  assert.match(run, /wallet = \{ provider: c\.provider, address: liveAddress\(c\.provider\) \|\| c\.address \};/);
+  assert.match(run, /c\.provider\.on\("accountChanged", /);
+  assert.match(run, /for \(const pool of \[\.\.\.confirmFor\.keys\(\)\]\) cancelDeposit\(pool\);\n    if \(a\) \{ setWallet/);
+  assert.match(run, /<p class="small mute" id="h-from"><\/p>/, "From wallet under Start");
+  assert.match(run, /el\.textContent = wallet \? fromWalletText\(wallet\.address\) : ""/);
+  assert.match(run, /cardMsg\(pool, \{ text: rv\.text!, warns: rv\.warns, from \}\);/, "From wallet in the deposit confirm");
+  assert.match(run, /<p class="cf-from">\$\{esc\(fromWalletText\(m\.from\)\)\}<\/p>/);
+  const conf = run.slice(run.indexOf("async function confirmDeposit("), run.indexOf("async function act("));
+  assert.match(conf, /if \(walletMoved\(wallet\.provider, c\.from\) \|\| wallet\.address !== c\.from\) \{[\s\S]*?Nothing was sent[\s\S]*?return;\n  \}\n  cardMsg\(pool, \{ busy/);
+  assert.ok(conf.indexOf("walletMoved(") < conf.indexOf("sendDeposit("));
+  const sign = run.slice(run.indexOf("async function sign("), run.indexOf("async function find("));
+  assert.ok(sign.indexOf("walletMoved(") > 0 && sign.indexOf("walletMoved(") < sign.indexOf("signHosted("), "Start / Withdraw / Resume check the account before signing");
+  assert.match(run, /if \(wallet\?\.address !== me\) return;/, "a keeper list read for the old account is never shown for the new one");
+  assert.ok(sign.indexOf("if (!wallet) throw") > 0 && sign.indexOf("if (!wallet) throw") < sign.indexOf("walletMoved("), "a disconnected wallet gets a plain message");
+  // every signHosted call on /run (Start/Withdraw/Resume, SOL-only wall, Sniper, DLMM Pro) checks the account first
+  const at = [...run.matchAll(/signHosted\(\{/g)].map((m) => m.index);
+  assert.equal(at.length, 4);
+  for (const i of at) assert.match(run.slice(i - 400, i), /if \(walletMoved\(wallet\.provider, wallet\.address\)\) throw[^\n]*\n[^\n]*\n?[^\n]*\n?[^\n]*$/);
 });

@@ -11,9 +11,10 @@ import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js"
 import { ed25519 } from "@noble/curves/ed25519";
 import { readFileSync } from "node:fs";
 import { Connection } from "@solana/web3.js";
-import { withdrawSequence, clearOpen, MAX_FOREIGN } from "../guardian-src/withdraw.mjs";
+import { withdrawSequence, clearOpen, closeDlmm, MAX_FOREIGN } from "../guardian-src/withdraw.mjs";
 import { cancelOrderTxs, binPieces } from "../guardian-src/ordercancel.mjs";
-import { hostedKeeperSettings, withAtlasRpc, HOSTED_PRO_MAX_RANGES } from "../guardian-src/hosted.mjs";
+import { hostedKeeperSettings, withAtlasRpc, proRequests, HOSTED_PRO_MAX_RANGES } from "../guardian-src/hosted.mjs";
+import { proIdlTag } from "../guardian-src/turnkey.mjs";
 import { sniperKeeperOpts } from "../keeper-src/sniperrun.mjs";
 import { dlmmProKeeperOpts } from "../keeper-src/dlmmprorun.mjs";
 import { turnkeyMessageSigner } from "../keeper-src/hostedsign.mjs";
@@ -108,14 +109,15 @@ test("withdraw: a lagging read that still shows a cancelled order is read again,
 });
 
 test("withdraw: DLMM Pro positions are closed (all their transactions) after orders and before the DLMM positions; foreign ones that fail are left", async () => {
+  const PRO_REC = { dlmmPro: true, proIdl: proIdlTag() };
   const { io, calls } = mockIo({ pros: [{ mint: "N1" }] });
-  await withdrawSequence({ dlmmPro: true }, io);
+  await withdrawSequence(PRO_REC, io);
   assert.deepEqual(calls, ["listPro", "proTx:N1", "send:pro:N1:1", "send:pro:N1:2", "listPro", "closePositions", "tokensHome", "listPro", "solHome", "finalCheck", "listPro"]);
   const stuck = mockIo({ pros: [{ mint: "N1" }], stuckPro: true });
-  await assert.rejects(withdrawSequence({ dlmmPro: true }, stuck.io), /DLMM Pro positions still open/);
+  await assert.rejects(withdrawSequence(PRO_REC, stuck.io), /DLMM Pro positions still open/);
   assert.ok(!stuck.calls.includes("tokensHome"));
   const grief = mockIo({ pros: [{ mint: "X", own: false }], failFor: ["X"] });
-  await withdrawSequence({ dlmmPro: true }, grief.io);
+  await withdrawSequence(PRO_REC, grief.io);
   assert.ok(grief.calls.includes("solHome"));
 });
 
@@ -214,8 +216,14 @@ test("settings: the Sniper on a limit-order wallet; signed off later it winds do
 });
 
 test("settings: DLMM Pro on a DLMM Pro wallet: its pool, few ranges, one-off requests by id; the keeper builds opens as one transaction", () => {
-  const rec = { ...rec0, dlmmPro: true, proPool: PRO, settings: { mix: "sol", dlmmProOpen: { id: "hosted-5", sol: 0.5, coin: 0 } } };
+  const rec = { ...rec0, dlmmPro: true, proPool: PRO, proIdl: proIdlTag(), settings: { mix: "sol", dlmmProOpen: { id: "hosted-5", sol: 0.5, coin: 0 } } };
   const s = withAtlasRpc(hostedKeeperSettings(rec, ctx), "https://rpc.example");
+  // a wallet made with the DLMM Pro interface of SDK 0.1.4 (the program's old layout) (no proIdl, or another one):
+  // Turnkey reads the new layout wrongly, so it gets no DLMM Pro at all
+  for (const proIdl of [undefined, "0123456789abcdef"]) {
+    const old = withAtlasRpc(hostedKeeperSettings({ ...rec, proIdl }, ctx), "https://rpc.example");
+    assert.equal(old.dlmmPro, undefined); assert.equal(old.hosted.dlmmPro, undefined);
+  }
   assert.deepEqual(s.dlmmPro, { enabled: true, pool: PRO, maxRanges: HOSTED_PRO_MAX_RANGES, open: { id: "hosted-5", sol: 0.5, coin: 0 } });
   assert.deepEqual([s.hosted.dlmmPro, s.hosted.proPool], [true, PRO]);
   const o = dlmmProKeeperOpts(s);
@@ -410,4 +418,88 @@ test("hosted keeper, DLMM Pro open: one transaction, signed through Turnkey as t
     signer: { publicKey: owner.publicKey }, signMsg, legs: legsOf(initialGenome()), newKeypair: () => nft, now: 2000,
     get: () => state, put: (p) => { state = { ...state, ...p }; }, say: () => {}, send: async () => { throw new Error("must not send"); } }), /one transaction/);
   assert.equal(sent.length, 0);
+});
+
+// A real withdrawal (Dec 19): the closes landed, but /api/positions (cached up to 40s) still listed the positions, so it
+// logged "stopped (try 1/3): some liquidity is still in the pool", then "/api/manage: no positions for this wallet in
+// this pool" on try 2, before try 3 sent everything home. Now: fresh reads, read again before giving up, and the site's
+// own "no positions" counts as nothing to close. The transactions sent are the same.
+test("withdraw: DLMM positions that a lagging read still lists are not a failure; what is sent is unchanged", async () => {
+  const run = async ({ shows, build = async () => ["close1", "close2"] }) => {
+    const calls = []; let n = 0;
+    const sent = await closeDlmm({ list: async () => { calls.push("list"); return n++ < shows ? [{ address: "P" }] : []; }, build: async () => { calls.push("build"); return build(); },
+      send: async (tx) => { calls.push(`send:${tx}`); return `sig-${tx}`; }, wait: noWait });
+    return { sent, calls };
+  };
+  // closed, and the next three reads still show it (a cached / lagging answer): done, not stopped
+  const lag = await run({ shows: 4 });
+  assert.equal(lag.sent, 2);
+  assert.deepEqual(lag.calls.filter((c) => !c.startsWith("list")), ["build", "send:close1", "send:close2"]);
+  // the site's own fresh chain read finds nothing to close (null): nothing is sent, and the reads still must show none
+  const none = await run({ shows: 2, build: async () => null });
+  assert.equal(none.sent, 0); assert.ok(!none.calls.some((c) => c.startsWith("send")));
+  // nothing listed: nothing built
+  assert.deepEqual((await run({ shows: 0 })).calls, ["list"]);
+  // really still there after every read: stopped, as before
+  await assert.rejects(run({ shows: 99 }), /some liquidity is still in the pool/);
+  await assert.rejects(run({ shows: 99, build: async () => null }), /some liquidity is still in the pool/);
+  // a failed send stops it (nothing more is sent)
+  await assert.rejects(closeDlmm({ list: async () => [{}], build: async () => ["a", "b"], send: async () => { throw new Error("failed on-chain"); }, wait: noWait }), /failed on-chain/);
+});
+
+test("guardian: the withdrawal reads positions fresh, takes the site's 'no positions' as nothing to close, and logs a retry as a retry", () => {
+  const src = readFileSync(new URL("../guardian-src/hosted.mjs", import.meta.url), "utf8");
+  assert.match(src, /\/api\/positions\?pool=\$\{rec\.pool\}&owner=\$\{rec\.keeper\}&fresh=\$\{Date\.now\(\)\}/);
+  assert.match(src, /closePositions: \(\) => closeDlmm\(\{/);
+  assert.match(src, /if \(r\.status === 404 && m\.error === NO_POSITIONS\) return null;/);
+  // the same close transactions as before: /api/manage's "close", each sent as built
+  assert.match(src, /body: JSON\.stringify\(\{ pool: rec\.pool, owner: rec\.keeper, action: "close" \}\)/);
+  assert.match(src, /return m\.txs\.map\(\(t\) => Transaction\.from\(Buffer\.from\(t, "base64"\)\)\);/);
+  const manage = readFileSync(new URL("../netlify/lib/manage.mjs", import.meta.url), "utf8");
+  const said = src.match(/const NO_POSITIONS = "([^"]+)";/)[1];
+  assert.ok(manage.includes(`throw new HttpError(404, "${said}")`), "the exact words /api/manage answers with");
+  assert.ok(!/stopped \(try \$\{tries\}\/3\)/.test(src));
+  assert.match(src, /tries >= 3 \? "stopped after 3 tries" : `not finished yet \(try \$\{tries\}\/3, retrying\)`/);
+});
+
+// A DLMM Pro wallet made before Meteora's DLMM Pro upgrade (no proIdl, or another one): Turnkey's old rules refuse the
+// new layout's close, and its one DLMM Pro open reverted on chain, so there is nothing to close.
+test("withdraw, DLMM Pro wallet made before Meteora's upgrade: the DLMM Pro close is skipped and said; everything else still goes home", async () => {
+  for (const proIdl of [undefined, "0123456789abcdef"]) {
+    const logs = [];
+    const { io, calls } = mockIo({ pros: [] }); io.log = (l) => logs.push(l);
+    await withdrawSequence({ dlmmPro: true, proIdl }, io);
+    assert.deepEqual(calls, ["listPro", "closePositions", "tokensHome", "solHome", "finalCheck"]);
+    assert.deepEqual(logs, ["hosted: DLMM Pro: skipped (keeper wallet made before Meteora's upgrade; no DLMM Pro position)"]);
+  }
+  // one found anyway: never closed (no proTx / send), only reported, and the rest still runs
+  const logs = [];
+  const found = mockIo({ pros: [{ mint: "N1" }] }); found.io.log = (l) => logs.push(l);
+  await withdrawSequence({ dlmmPro: true }, found.io);
+  assert.deepEqual(found.calls, ["listPro", "closePositions", "tokensHome", "solHome", "finalCheck"]);
+  assert.match(logs[0], /DLMM Pro: 1 position\(s\) left open \(keeper wallet made before Meteora's upgrade/);
+  // the read failing doesn't stop it either
+  const bad = mockIo(); bad.io.listPro = async () => { throw new Error("rpc down"); };
+  await withdrawSequence({ dlmmPro: true }, bad.io);
+  assert.ok(bad.calls.includes("solHome"));
+});
+
+test("resume: an old DLMM Pro wallet's DLMM Pro open/close is refused and said, never 'done at the next round'; a current one runs it", () => {
+  const ask = { dlmmProOpen: { sol: 0.5, coin: 0 }, dlmmProClose: true };
+  for (const proIdl of [undefined, "0123456789abcdef"]) {
+    for (const opts of [{ dlmmProOpen: ask.dlmmProOpen }, { dlmmProClose: true }]) {
+      const r = proRequests({ dlmmPro: true, proIdl }, opts, 7);
+      assert.deepEqual([r.proOpen, r.proClose], [null, null]);
+      assert.equal(r.proRefused, "This keeper wallet was made before Meteora's DLMM Pro upgrade: it needs a new keeper wallet for DLMM Pro.");
+    }
+  }
+  // nothing asked, or a wallet without DLMM Pro: nothing said (unchanged)
+  assert.equal(proRequests({ dlmmPro: true }, {}, 7).proRefused, null);
+  assert.deepEqual(proRequests({ ...rec0 }, ask, 7), { proOpen: null, proClose: null, proRefused: null });
+  // a current wallet: the request reaches the keeper's settings
+  const rec = { ...rec0, dlmmPro: true, proPool: PRO, proIdl: proIdlTag() };
+  const r = proRequests(rec, { dlmmProOpen: ask.dlmmProOpen }, 7);
+  assert.deepEqual(r, { proOpen: { id: "hosted-7", sol: 0.5, coin: 0 }, proClose: null, proRefused: null });
+  assert.deepEqual(hostedKeeperSettings({ ...rec, settings: { mix: "sol", dlmmProOpen: r.proOpen } }, ctx).dlmmPro.open, r.proOpen);
+  assert.deepEqual(proRequests(rec, { dlmmProClose: true }, 8).proClose, { id: "hosted-8" });
 });
