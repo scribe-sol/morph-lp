@@ -1,7 +1,7 @@
 // Hosted keepers on Morph Guardian: make each user's Turnkey keeper wallet, run a keeper for it, and send everything
 // back to the owner when they ask. The keeper is the same program people download (keeper-src/), started here with
 // "hosted" settings, so it signs through Turnkey and Turnkey's policy (guardian-src/policy.mjs) has the last word.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, appendFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, appendFileSync, rmSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -42,8 +42,36 @@ export function proRequests(rec, opts, rAt) {
   return {
     proOpen: ok && opts.dlmmProOpen ? { id: `hosted-${rAt}`, sol: opts.dlmmProOpen.sol, coin: opts.dlmmProOpen.coin } : null,
     proClose: ok && opts.dlmmProClose ? { id: `hosted-${rAt}` } : null,
-    proRefused: rec.dlmmPro === true && !ok && (opts.dlmmProOpen || opts.dlmmProClose) ? "This keeper wallet was made before Meteora's DLMM Pro upgrade: it needs a new keeper wallet for DLMM Pro." : null,
+    proRefused: rec.dlmmPro === true && !ok && (opts.dlmmProOpen || opts.dlmmProClose) ? "This keeper wallet was made before Meteora's DLMM Pro upgrade. Withdraw, then press Start with DLMM Pro ticked: you get a new keeper wallet." : null,
   };
+}
+
+/** Whether this server's record of a keeper may be put aside for a new keeper wallet in the same pool (the owner signed
+ * an enroll at enrollAt): the keeper is stopped and not running, its last withdraw finished (rec.withdrawn: true; a
+ * record from before that flag counts when no withdraw failed), nothing is broken, and the enroll was signed after the
+ * last request handled here (the withdraw). The record put aside is never run or signed for again. */
+export function canArchive(rec, enrollAt, running) {
+  return !!rec && !rec.broken && rec.stopped === true && !running && rec.withdrawn !== false && !rec.wFailAt && Number(enrollAt) > Number(rec.handled || 0);
+}
+
+/** Read from the chain, right before a record is put aside: why it may not be (the note for the owner), or null. The
+ * old keeper wallet must be empty (at most 5000 lamports, as a withdrawal's final check; no coin or wrapped-SOL account;
+ * no pool position; no limit order or DLMM Pro position when it was made with them), and the new wallet's own checks
+ * (io.checks: what create() runs first) must pass, so a request that would fail keeps the old wallet. Any read that
+ * fails refuses too. io: { balance, tokenAccount, positions, orders, pro, checks } */
+export async function prepareArchive(rec, io) {
+  try {
+    const left = [], n = (x, one) => `${x.length} ${one}${x.length > 1 ? "s" : ""}`;
+    const lamports = await io.balance();
+    if (lamports > 5000) left.push(`${+(lamports / 1e9).toFixed(9)} SOL`);
+    if (await io.tokenAccount()) left.push("a token account");
+    const pos = await io.positions(); if (pos.length) left.push(n(pos, "pool position"));
+    if (rec.limitOrders === true) { const o = await io.orders(); if (o.length) left.push(n(o, "limit order")); }
+    if (rec.dlmmPro === true) { const p = await io.pro(); if (p.length) left.push(n(p, "DLMM Pro position")); }
+    if (left.length) return `No new keeper wallet was made: the old one still holds ${left.join(", ")}. Withdraw again first.`;
+    await io.checks();
+    return null;
+  } catch (e) { return `No new keeper wallet was made: ${String(e?.message || e)}`; }
 }
 
 // what POST /api/manage answers (404) when the keeper has no position in the pool (netlify/lib/manage.mjs)
@@ -456,16 +484,43 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           if (k.status === "creating") await report({ owner: k.owner, pool: k.pool, status: "failed", note: "This keeper wallet needs a manual check by Morph before it can run. No funds were sent to it." });
           continue;
         }
+        // a new keeper wallet asked for in this pool (the site takes such an enroll only for a keeper stopped with
+        // everything sent back: netlify/lib/hosted.mjs renewsKeeper), checked here again. This record is kept under
+        // another name (never loaded, run or signed for again; still found by the turnkey-diag / fees-check commands)
+        // and the new wallet is made. A keeper that isn't stopped is left as it is below, and the site gets it back.
+        if (k.status === "creating" && !k.keeper && rec.stopped === true) {
+          const eAt = signedBy(k, "enroll");
+          // every refusal names the old keeper wallet, so the site hands its record back (functions/hosted.mjs update)
+          const back = (note) => report({ owner: rec.owner, pool: rec.pool, status: "failed", keeper: rec.keeper, note });
+          if (!eAt) { await back("Your request expired before Morph Guardian got to it. Your keeper wallet is unchanged; no new one was made."); continue; }
+          if (!canArchive(rec, eAt, kids.has(rec.keeper))) { await back("No new keeper wallet was made: this one's last withdraw didn't finish. Withdraw again first."); continue; }
+          const why = await prepareArchive(rec, {
+            balance: () => conn.getBalance(new PublicKey(rec.keeper), "confirmed"),
+            tokenAccount: async () => {
+              const keeper = new PublicKey(rec.keeper);
+              const coinAta = getAssociatedTokenAddressSync(new PublicKey(rec.coin), keeper, true, new PublicKey(rec.coinProgram || TOKEN));
+              return (await conn.getMultipleAccountsInfo([coinAta, getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), keeper, true)], "confirmed")).some(Boolean);
+            },
+            positions: () => positionsOf(rec), orders: () => ordersOf(rec), pro: () => proPositionsOf(rec),
+            checks: async () => { const m = await readPoolMints(k.pool); await atlasChecks(signedOptions(k), { pool: k.pool, ...m }); },
+          });
+          if (why) { say(`hosted: keeper ${rec.keeper?.slice(0, 4)}… kept: ${why}`); await back(why); continue; }
+          renameSync(recFile(rec.owner, rec.pool), join(HDIR, `${rec.owner}_${rec.pool}.old-${Number(rec.createdAt) || Date.now()}.json`));
+          appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "archive", owner: rec.owner, pool: rec.pool, keeper: rec.keeper, at: Date.now() }) + "\n", { mode: 0o600 });
+          say(`hosted: keeper ${rec.keeper?.slice(0, 4)}… put aside for a new keeper wallet in ${rec.pool.slice(0, 4)}…`);
+          await create(k);
+          continue;
+        }
         const wAt = signedBy(k, "withdraw"), rAt = signedBy(k, "resume");
         // a withdraw that was asked for but is too old to act on: never start the keeper again because of it
         if (k.status === "withdrawing" && !wAt) {
-          rec = { ...rec, stopped: true }; saveRec(rec); await stopKid(rec.keeper);
+          rec = { ...rec, stopped: true, withdrawn: false }; saveRec(rec); await stopKid(rec.keeper);
           await report({ owner: rec.owner, pool: rec.pool, status: "failed", keeper: rec.keeper, note: "Your withdraw request expired before it finished. The keeper is stopped. Ask again to withdraw." });
           continue;
         }
         if (wAt && wAt > (rec.handled || 0) && !(rec.wFailAt === wAt && rec.wTries >= 3)) {
           // stop the keeper first and keep it stopped; the request counts as handled only once everything is home
-          rec = { ...rec, stopped: true }; saveRec(rec);
+          rec = { ...rec, stopped: true, withdrawn: false }; saveRec(rec);
           await stopKid(rec.keeper);
           // a Sniper order or DLMM Pro open the keeper sent just before it stopped can land for about a minute: such a
           // wallet's withdrawal waits for a later tick (the request stays good for 30 minutes), never holding up the
@@ -479,7 +534,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
             await withdrawAll(rec);
             // one-off DLMM Pro requests are done with: the keeper's memory of them goes with state.json below
             const { dlmmProOpen: _o, dlmmProClose: _c, ...settingsLeft } = rec.settings || {};
-            rec = { ...rec, handled: wAt, wFailAt: 0, wTries: 0, ...(rec.settings ? { settings: settingsLeft } : {}) }; saveRec(rec);
+            rec = { ...rec, handled: wAt, wFailAt: 0, wTries: 0, withdrawn: true, ...(rec.settings ? { settings: settingsLeft } : {}) }; saveRec(rec);
             // a fresh start next time: the keeper's memory of the old positions and SOL would size the next deploy wrong
             try { rmSync(join(HDIR, rec.keeper, "state.json"), { force: true }); } catch {}
             await report({ owner: rec.owner, pool: rec.pool, status: "withdrawn", keeper: rec.keeper, note: "Everything was sent back to your wallet." });
@@ -516,7 +571,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           const sniperChanged = typeof opts.sniper === "boolean" && opts.sniper !== (rec.settings?.sniper === true);
           let settings = Object.keys(opts).length ? { ...(rec.settings || {}), ...opts } : rec.settings;
           if (proOpen || proClose) { const { dlmmProOpen: _o, dlmmProClose: _c, ...rest } = settings || {}; settings = { ...rest, ...(proOpen ? { dlmmProOpen: proOpen } : { dlmmProClose: proClose }) }; }
-          rec = { ...rec, stopped: false, handled: rAt, settings, restartFor: running && (routerChanged || wallChanged) ? rAt : 0 }; saveRec(rec);
+          rec = { ...rec, stopped: false, withdrawn: false, handled: rAt, settings, restartFor: running && (routerChanged || wallChanged) ? rAt : 0 }; saveRec(rec);
           // the Sniper switch and DLMM Pro requests are read at the keeper's start too: restarted between rounds the same way
           if (running && (sniperChanged || proOpen || proClose)) { rec = { ...rec, restartFor: rAt }; saveRec(rec); }
           // the settings file is brought up to date now, so any later start of this keeper uses what the owner chose
@@ -527,7 +582,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
             // notes are cut at 160 characters: the shorter genome line when the router line is there too
             opts.genome ? (routerChanged || wallChanged ? "Genome saved for the next fresh Swarm; a running Swarm keeps its own shape." : "Genome saved: it seeds the Swarm the next time this keeper starts fresh; a running Swarm keeps evolving its own shape.") : null,
             mixChanged && !routerChanged && !wallChanged && !opts.genome ? `Deposit choice saved: ${opts.mix === "sol" ? "SOL only" : opts.mix === "token" ? "tokens only" : "SOL + tokens"}.` : null,
-            sniperRefused ? "This keeper wallet was made without the Sniper's rules: it needs a new keeper wallet to run the Sniper." : null,
+            sniperRefused ? "This keeper wallet was made without the Sniper's rules. Withdraw, then press Start with the Sniper ticked: you get a new keeper wallet." : null,
             sniperChanged ? `Sniper (beta) ${opts.sniper ? "on" : "off: its open orders are cancelled back into the keeper wallet"}${running ? " at the keeper's next round." : "."}` : null,
             proRefused,
             proOpen ? `DLMM Pro open asked for${running ? ": done at the keeper's next round." : "."}` : null,
