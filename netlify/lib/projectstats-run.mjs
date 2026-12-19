@@ -11,6 +11,7 @@ import { computeProjectStats, verificationCandidates, volumeCandidates, PROJECT 
 import { poolVolumes, POOL_VOLUME_STORE, POOL_VOLUME_KEY } from "./poolvolume.mjs";
 import { verifyKeepers, VERIFY_STORE, VERIFY_KEY } from "./verifypositions.mjs";
 import { DEPOSITS_STORE, SUMMARY_KEY } from "./backfill.mjs";
+import { shapePnl, SHAPES_STORE, SHAPES_KEY, SENT_CUTOVER } from "./shapepnl.mjs";
 import lp from "../../results/evolution2/lp.json" with { type: "json" };
 import coin from "../../results/evolution2/coin.json" with { type: "json" };
 
@@ -20,6 +21,8 @@ const SEED = [{ pool: PROJECT.mainPool, owner: PROJECT.wallets[0], mint: PROJECT
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 // more wallets that count as the project's own (comma separated), e.g. a team member's own keeper wallet
 const projectWallets = [...new Set([...PROJECT.wallets, ...String(process.env.MORPH_PROJECT_WALLETS || "").split(",").map((x) => x.trim()).filter((x) => B58.test(x))])];
+// wallets whose results never appear in the shapes top list (they still count in the totals), comma separated
+const privateWallets = String(process.env.MORPH_PRIVATE_WALLETS || "").split(",").map((x) => x.trim()).filter((x) => B58.test(x));
 
 async function readAll(store, keys, batch = 50) {
   const out = [];
@@ -69,6 +72,24 @@ export async function buildProjectStats(now = Date.now()) {
         now, opts: { startedAt: now } });
     } catch { return { volumes: null, summary: { error: true } }; }
   })();
+  // every wallet+pool Morph built a shape for, from Meteora's indexer (netlify/lib/shapepnl.mjs): wallets that never send
+  // a report show here too. Bounded the same way; a failure = no shapes section this run.
+  const shapesRun = (async () => {
+    try {
+      const sstore = getStore({ name: SHAPES_STORE, consistency: "strong" });
+      // the pools each registry wallet really sent a Morph transaction for (netlify/functions/send.mjs), one read per wallet,
+      // only for entries that need it (newer than the cut-over, not ours, no signed report); bounded like the other reads
+      const reported = new Set(wanted);
+      const owners = [...new Set(coins.filter((c) => (Number(c?.first) || 0) >= SENT_CUTOVER && !projectWallets.includes(c.owner) && !reported.has(`${c.pool}:${c.owner}`))
+        .map((c) => c.owner).filter((w) => B58.test(w || "")))].slice(0, 200);
+      let st;
+      const sentRecs = await Promise.race([readAll(getStore({ name: "sent" }), owners), new Promise((r) => { st = setTimeout(() => r([]), 1_500); })]);
+      clearTimeout(st);
+      const sent = Object.fromEntries(owners.map((w, i) => [w, new Set(Array.isArray(sentRecs[i]?.keys) ? sentRecs[i].keys : [])]));
+      return await shapePnl({ coins, hosted: base.hosted, projectWallets, symbols, sent, reported, privateWallets,
+        cache: { load: () => sstore.get(SHAPES_KEY, { type: "json" }), save: (v) => sstore.setJSON(SHAPES_KEY, v) }, now, opts: { startedAt: now } });
+    } catch { return null; }
+  })();
   try {
     const vstore = getStore({ name: VERIFY_STORE });
     ({ verdicts, summary } = await verifyKeepers({
@@ -87,6 +108,7 @@ export async function buildProjectStats(now = Date.now()) {
   const out = computeProjectStats({ ...base, dailyKeys, referrals: referrals.filter(Boolean),
     guardianEvents: guardianEvents.filter(Array.isArray), backtests: { lp, coin }, symbols, onchain: verdicts,
     deposits: dep && typeof dep.entries === "object" ? dep.entries : null, poolVolume: vol.volumes });
+  out.shapes = await shapesRun;
   out.sample.poolVolume = vol.summary;
   out.sample.depositBackfill = dep && typeof dep.entries === "object"
     ? { at: dep.at || null, keepers: Object.keys(dep.entries).length, complete: Object.values(dep.entries).filter((e) => e?.complete).length } : null;
