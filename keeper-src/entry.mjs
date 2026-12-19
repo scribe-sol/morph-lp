@@ -16,6 +16,7 @@ import { minWidthOpt, floorWidth } from "./width.mjs";
 import { pumpOpts, pumpHold, stepShift, stepCentre, upMarket, pumpReport, describePump } from "./chase.mjs";
 import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport, sleepGenome } from "./quiet.mjs";
 import { treasuryTxOk } from "./feesplit.mjs";
+import { refreshHolder, holderActive, holderSplit, holderBalance, holderNote } from "./holder.mjs";
 import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJarvis } from "./jarvis.mjs";
 import { ladderOpts, ladderTarget, ladderPlan, initLadder, recordLadder, ladderReport } from "./ladder.mjs";
 import { routerOpts, routerLadder, routerPools, routerTargets, routerReport, routerIdle, readRouterVolumes } from "./router.mjs";
@@ -384,13 +385,28 @@ async function main() {
       say(`  ${label} share sent: ${sendSol.toFixed(4)} SOL${sendCoin ? ` + ${Math.round(sendCoin).toLocaleString()} coin` : ""}  https://solscan.io/tx/${sig}`);
     } catch (e) { say(`  ${label} share not sent yet (${e.message}); it stays in your wallet and is tried again next re-morph.`); }
   }
+  // Holder rate (keeper-src/holder.mjs): the fee split for this re-morph. Only read when the split pays Morph a cut;
+  // a wallet holding 2,000,000+ Morph (seen on reads 6h apart) pays half of it. A failed read = the normal split.
+  async function splitNow() {
+    if (!split?.treasuryWallet) return split;
+    const prev = state.holder || null, now = Date.now();
+    const rec = await refreshHolder(prev, { now, read: async () => holderBalance(await Promise.race([api(`/api/holder?wallet=${me}`), sleep(15_000).then(() => { throw new Error("timed out"); })]), me) });
+    if (rec !== prev) { state = { ...state, holder: rec }; saveState(state); }
+    const on = holderActive(rec, now);
+    // said once when it turns on and once when it turns off (the last state is kept in state.holderOn)
+    const note = holderNote(state.holderOn, on, rec);
+    if (note) { say(`  ${note}`); state = { ...state, holderOn: on }; saveState(state); }
+    return holderSplit(split, on);
+  }
   async function payTreasury(price) {
     if (split?.treasuryWallet) await payOne(price, split.treasuryWallet, "", "treasury");
     if (split?.referrer) await payOne(price, split.referrer, "Ref", "referrer");
   }
   const splitReport = () => split ? { pool: split.pool, owner: split.owner, treasury: split.treasury, treasuryWallet: split.treasuryWallet,
     toPool: state.split?.toPool || 0, toOwner: state.split?.toOwner || 0, toTreasury: (state.split?.paidSol || 0), treasuryCoin: state.split?.paidCoin || 0, owedSol: state.split?.owedSol || 0,
-    referral: split.referral || 0, referrer: split.referrer || null, toReferrer: state.split?.paidRefSol || 0, referrerCoin: state.split?.paidRefCoin || 0, owedRefSol: state.split?.owedRefSol || 0 } : null;
+    referral: split.referral || 0, referrer: split.referrer || null, toReferrer: state.split?.paidRefSol || 0, referrerCoin: state.split?.paidRefCoin || 0, owedRefSol: state.split?.owedRefSol || 0, ...holderReport() } : null;
+  // the holder rate in the report, only while it applies (else nothing is added: the report is as before)
+  const holderReport = () => { const h = holderSplit(split, holderActive(state.holder, Date.now())); return h === split ? {} : { owner: h.owner, treasury: h.treasury, referral: h.referral, holder: { normalCut: h.normalCut, holderCut: h.holderCut } }; };
   // Instinct summary for the report: fees vs what price moves took, all time and this generation, and the outside price gap
   function instinctReport() {
     const g = state.swarm; if (!g) return null;
@@ -1510,12 +1526,13 @@ async function main() {
             say(`Re-morphed. New shape around bin ${r.activeBinId}${pct ? ` (${pct > 0 ? pct + "% wider" : -pct + "% tighter"} for current volatility)` : ""}, ${split ? pctS(split.pool) + " of" : ""} LP fees put back in${r.creatorFees > 0 ? `, plus ${r.creatorFees.toFixed(4)} SOL of creator fees` : ""}.`);
             if (split && r.before) {
               const fx = Number(r.before.feeX) || 0, fy = Number(r.before.feeY) || 0, px = Number(r.price) || pos.price, v = fy + fx * px;
+              const sx = await splitNow(); // the holder rate, when it applies; else the same split
               const sp = state.split || {};
-              state.split = { ...sp, toPool: (sp.toPool || 0) + v * split.pool, toOwner: (sp.toOwner || 0) + v * split.owner,
-                owedSol: (sp.owedSol || 0) + fy * split.treasury, owedCoin: (sp.owedCoin || 0) + fx * split.treasury,
-                owedRefSol: (sp.owedRefSol || 0) + fy * (split.referral || 0), owedRefCoin: (sp.owedRefCoin || 0) + fx * (split.referral || 0) };
+              state.split = { ...sp, toPool: (sp.toPool || 0) + v * sx.pool, toOwner: (sp.toOwner || 0) + v * sx.owner,
+                owedSol: (sp.owedSol || 0) + fy * sx.treasury, owedCoin: (sp.owedCoin || 0) + fx * sx.treasury,
+                owedRefSol: (sp.owedRefSol || 0) + fy * (sx.referral || 0), owedRefCoin: (sp.owedRefCoin || 0) + fx * (sx.referral || 0) };
               saveState(state);
-              if (v > 0) say(`  fee split: ${(v * split.pool).toFixed(4)} SOL back in, ${(v * split.owner).toFixed(4)} SOL to you${split.treasury ? `, ${(v * split.treasury).toFixed(4)} SOL owed to the treasury` : ""}${split.referral ? `, ${(v * split.referral).toFixed(4)} SOL owed to your referrer` : ""} (worth, at today's price).`);
+              if (v > 0) say(`  fee split: ${(v * sx.pool).toFixed(4)} SOL back in, ${(v * sx.owner).toFixed(4)} SOL to you${sx.treasury ? `, ${(v * sx.treasury).toFixed(4)} SOL owed to the treasury` : ""}${sx.referral ? `, ${(v * sx.referral).toFixed(4)} SOL owed to your referrer` : ""} (worth, at today's price)${sx.holder ? " at the holder rate" : ""}.`);
               await payTreasury(px);
             }
             if (r.volatility?.factor) { state = { ...state, lastVolFactor: r.volatility.factor }; saveState(state); }
