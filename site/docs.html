@@ -35,6 +35,7 @@
 .doc table{width:100%;border-collapse:collapse;font-size:15px;margin:10px 0}.doc .tw{overflow-x:auto}
 .doc th,.doc td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
 .doc th{color:var(--mute);font-weight:500}
+.doc td[style*=nowrap] code{white-space:nowrap;overflow-wrap:normal} /* styles.css code{overflow-wrap:anywhere} still broke MCP tool names */
 .doc nav{max-height:calc(100vh - 40px);overflow:auto}
 </style>
 </head>
@@ -272,6 +273,7 @@
 
     <h2 id="router">Multi-pool Router</h2>
     <p>A coin can have more than one Meteora pool. The Router is <b>off by default</b>; opt in with <code>"router": { "enabled": true }</code>. When on, the keeper weights its liquidity across the coin's pools by each pool's last 24 hours of volume, so more of it sits where the trading is. Moves between the main pool and the 2% pool use the same path as the <a href="#instinct">Fee Ladder</a>, with the same limits. The keeper's report shows the current weights under <code>router</code>.</p>
+    <p><b>Hosted keepers (Run it here):</b> a keeper wallet's Turnkey policy names every pool it may use, and nobody can add one later (you are its only root user). So the Router's other pool is picked when your keeper wallet is made: the deepest other Meteora pool of the same coin/SOL pair and bin step that is open for trading, with at least 5 SOL in it and at least a quarter of the main pool's SOL, at most 1 pool. The site and Morph Guardian both check it on chain first, and it is written into the policy you sign for. The keeper then keeps part of its liquidity there (as its Backstop pool) and moves value between the two pools by volume; withdraw empties both. Money still only ever goes back to your wallet. A keeper wallet made without the other pool can't get it: withdraw, then press Start again with the Router ticked to get a new keeper wallet. Until Morph Guardian 1.4.2 has passed its Router self-test, the Router box on /run says "not yet" and a hosted keeper's Router only reports. One risk stays: the other pool can be thinner than the main pool, so its price is easier to push; the keeper won't move into or within it while its price is more than 3 bins away from the main pool's.</p>
 
     <h2 id="api">API and webhooks</h2>
     <p>Public, read-only JSON endpoints. <code>/api/genomes</code> and <code>/api/webhooks</code> can be called from any website; the others are meant for servers.</p>
