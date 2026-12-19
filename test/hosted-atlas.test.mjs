@@ -490,7 +490,7 @@ test("resume: an old DLMM Pro wallet's DLMM Pro open/close is refused and said, 
     for (const opts of [{ dlmmProOpen: ask.dlmmProOpen }, { dlmmProClose: true }]) {
       const r = proRequests({ dlmmPro: true, proIdl }, opts, 7);
       assert.deepEqual([r.proOpen, r.proClose], [null, null]);
-      assert.equal(r.proRefused, "This keeper wallet was made before Meteora's DLMM Pro upgrade: it needs a new keeper wallet for DLMM Pro.");
+      assert.equal(r.proRefused, "This keeper wallet was made before Meteora's DLMM Pro upgrade. Withdraw, then press Start with DLMM Pro ticked: you get a new keeper wallet.");
     }
   }
   // nothing asked, or a wallet without DLMM Pro: nothing said (unchanged)
