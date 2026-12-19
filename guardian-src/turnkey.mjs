@@ -16,6 +16,9 @@ import proPkg from "../netlify/lib/dlmmpro-sdk.cjs";
 
 // DLMM Pro's program interface (only registered in a keeper wallet made with dlmmPro: true)
 const proIdl = () => (proPkg.default && proPkg.DlmmProClient === undefined ? proPkg.default : proPkg).DlmmProIDL;
+// which DLMM Pro interface a keeper wallet registered (saved with it): Turnkey reads instructions with that IDL forever,
+// so a wallet made with SDK 0.1.4's interface (the program's old layout) can't sign the new layout and gets no DLMM Pro
+export const proIdlTag = () => idlHash(JSON.stringify(proIdl())).slice(0, 16);
 
 export { loadTurnkeyKey, signTx, refusedByTurnkey };
 
@@ -76,7 +79,7 @@ async function lockDown({ c, key, subOrgId, keeper, owner, ownerHex, pool, mintX
   // keeper wallet always had
   const pol = await run(c, "createPolicy", "ACTIVITY_TYPE_CREATE_POLICY_V3", subOrgId, keeperPolicy({ keeper, owner, pool, mintX, mintY, coinProgram, limitOrders, dlmmPro, proPool }, daUserId));
   await run(c, "updateRootQuorum", "ACTIVITY_TYPE_UPDATE_ROOT_QUORUM", subOrgId, { threshold: 1, userIds: [ownerUserId] });
-  const out = { subOrgId, keeper, ownerUserId, daUserId, policyId: pol.result?.createPolicyResult?.policyId || null };
+  const out = { subOrgId, keeper, ownerUserId, daUserId, policyId: pol.result?.createPolicyResult?.policyId || null, ...(dlmmPro === true ? { proIdl: proIdlTag() } : {}) };
   // Read everything back from Turnkey and refuse to use the wallet unless it is exactly what was asked for.
   await verifyKeeperWallet({ key, ...out, owner, pool, mintX, mintY, coinProgram, limitOrders, dlmmPro, proPool });
   // and a behaviour check whatever Turnkey does to the policy text: a 1-lamport theft must be refused

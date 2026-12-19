@@ -13,11 +13,11 @@ import { hostedMessage, guardianMessage, cleanHostedOptions, hostedGenome, SIGN_
 import { solWallPolicy } from "../netlify/lib/solwall.mjs";
 // Evolution 2 risk genes for a dev's own coin (scripts/export-policy.mjs), bundled into the guardian program
 import coinPolicy from "../site/policy/coin.json" with { type: "json" };
-import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile } from "./turnkey.mjs";
+import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile, proIdlTag } from "./turnkey.mjs";
 import { payOutSharedFees } from "./sharedfees.mjs";
 import { SOL_MINT, P, DLMM_PRO } from "./policy.mjs";
 import { policyVersion, selftestFile, hostedFeatures } from "./selftest.mjs";
-import { withdrawSequence } from "./withdraw.mjs";
+import { withdrawSequence, closeDlmm } from "./withdraw.mjs";
 import { ATLAS_ONE_ONLY } from "../netlify/lib/hosted.mjs";
 import { cancelOrderTxs } from "./ordercancel.mjs";
 import { proClient, loadProPool, readPosition, buildClosePosition } from "../netlify/lib/dlmmpro.mjs";
@@ -34,6 +34,20 @@ const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export const HOSTED_PRO_MAX_RANGES = 5;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** DLMM Pro requests signed with a resume, each once (id from the request's time): only on a wallet made with DLMM Pro
+ * after Meteora's DLMM Pro upgrade (rec.proIdl), as hostedKeeperSettings runs them; an older DLMM Pro wallet is told why. */
+export function proRequests(rec, opts, rAt) {
+  const ok = rec.dlmmPro === true && rec.proIdl === proIdlTag();
+  return {
+    proOpen: ok && opts.dlmmProOpen ? { id: `hosted-${rAt}`, sol: opts.dlmmProOpen.sol, coin: opts.dlmmProOpen.coin } : null,
+    proClose: ok && opts.dlmmProClose ? { id: `hosted-${rAt}` } : null,
+    proRefused: rec.dlmmPro === true && !ok && (opts.dlmmProOpen || opts.dlmmProClose) ? "This keeper wallet was made before Meteora's DLMM Pro upgrade: it needs a new keeper wallet for DLMM Pro." : null,
+  };
+}
+
+// what POST /api/manage answers (404) when the keeper has no position in the pool (netlify/lib/manage.mjs)
+const NO_POSITIONS = "no positions for this wallet in this pool";
 
 /** The last step of a hosted withdrawal: all the keeper wallet's SOL to the owner, minus the network fee. The balance
  * is read until two reads a moment apart agree (a node that hasn't caught up with the transaction before reports a
@@ -81,7 +95,8 @@ export function hostedKeeperSettings(rec, { site, dir, coinPolicy = null }) {
   const wall = solWallPolicy(rec.settings?.solBelow === true);
   // Phase 8 (beta): only for a keeper wallet made with the matching Turnkey rules (rec.limitOrders / rec.dlmmPro).
   // A wallet made without them gets none of this: exactly the settings it always had.
-  const lo = rec.limitOrders === true, pro = rec.dlmmPro === true && B58.test(rec.proPool || "");
+  // (DLMM Pro also needs the wallet made with today's DLMM Pro interface: rec.proIdl, see turnkey.mjs proIdlTag)
+  const lo = rec.limitOrders === true, pro = rec.dlmmPro === true && B58.test(rec.proPool || "") && rec.proIdl === proIdlTag();
   // the Sniper: on when the owner signed it on; signed off later, or with the SOL-only wall on, it winds down (cancels
   // its own orders back into the keeper wallet, places none)
   const sniper = lo && typeof rec.settings?.sniper === "boolean" ? { enabled: true, ...(rec.settings.sniper && !wall.solBelow ? {} : { windDown: true }) } : null;
@@ -309,8 +324,10 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     if (c?.value?.err) throw new Error(`transaction ${sig} failed on-chain: ${JSON.stringify(c.value.err)}`);
     return sig;
   }
+  // fresh=: a query the CDN hasn't seen, so the answer is a new chain read, not the cached one (/api/positions is cached
+  // for up to 40 seconds, which showed positions a withdrawal had just closed)
   const positionsOf = async (rec) => {
-    const r = await fetch(`${cfg.site}/api/positions?pool=${rec.pool}&owner=${rec.keeper}`);
+    const r = await fetch(`${cfg.site}/api/positions?pool=${rec.pool}&owner=${rec.keeper}&fresh=${Date.now()}`);
     if (!r.ok) throw new Error(`couldn't read the keeper's positions (${r.status})`);
     const j = await r.json();
     if (!Array.isArray(j.positions)) throw new Error("couldn't read the keeper's positions");
@@ -385,14 +402,18 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       // a Sniper order or DLMM Pro open the keeper sent just before it stopped can land until its blockhash expires
       listOrders: () => ordersOf(rec), cancelOrderTxs: (o) => cancelTxsOf(rec, o),
       listPro: () => proPositionsOf(rec), closeProTxs: (x) => closeProTxs(rec, x),
-      async closePositions() {
-        if (!(await positionsOf(rec)).length) return;
-        const m = await (await fetch(`${cfg.site}/api/manage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: rec.pool, owner: rec.keeper, action: "close" }) })).json();
-        if (!Array.isArray(m.txs)) throw new Error(m.error || "couldn't build the withdrawal");
-        for (const t of m.txs) { const sig = await sendSigned(rec, Transaction.from(Buffer.from(t, "base64"))); say(`hosted: withdraw ${sig}`); }
-        // checked again (the site reads the chain), not assumed: every position must be gone before the tokens and SOL go home
-        if ((await positionsOf(rec)).length) throw new Error("some liquidity is still in the pool");
-      },
+      // checked again (the site reads the chain), not assumed: every position must be gone before the tokens and SOL go home
+      closePositions: () => closeDlmm({
+        list: () => positionsOf(rec), send: (tx) => sendSigned(rec, tx), log: say,
+        async build() {
+          const r = await fetch(`${cfg.site}/api/manage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: rec.pool, owner: rec.keeper, action: "close" }) });
+          const m = await r.json();
+          // the site's own fresh chain read found nothing to close: an earlier read was behind (closeDlmm reads again)
+          if (r.status === 404 && m.error === NO_POSITIONS) return null;
+          if (!Array.isArray(m.txs)) throw new Error(m.error || "couldn't build the withdrawal");
+          return m.txs.map((t) => Transaction.from(Buffer.from(t, "base64")));
+        },
+      }),
       async tokensHome() {
         const tx = new Transaction();
         if (await conn.getAccountInfo(wsol)) tx.add(createCloseAccountInstruction(wsol, keeper, keeper));
@@ -465,7 +486,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           } catch (e) {
             const tries = rec.wFailAt === wAt ? (rec.wTries || 0) + 1 : 1;
             rec = { ...rec, wFailAt: wAt, wTries: tries }; saveRec(rec);
-            say(`hosted: withdraw for ${rec.owner.slice(0, 4)}… stopped (try ${tries}/3): ${e.message}`);
+            say(`hosted: withdraw for ${rec.owner.slice(0, 4)}… ${tries >= 3 ? "stopped after 3 tries" : `not finished yet (try ${tries}/3, retrying)`}: ${e.message}`);
             await report({ owner: rec.owner, pool: rec.pool, status: "failed", keeper: rec.keeper,
               note: tries >= 3 ? "Withdraw didn't finish after 3 tries. Ask again to retry. You can also move everything yourself: your Phantom wallet is the only owner of the keeper wallet on Turnkey." : "Withdraw didn't finish yet. Retrying in a minute." });
           }
@@ -490,8 +511,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           const sniperRefused = opts.sniper === true && rec.limitOrders !== true;
           if (rec.limitOrders !== true) delete opts.sniper;
           delete opts.dlmmPro;
-          const proOpen = rec.dlmmPro === true && opts.dlmmProOpen ? { id: `hosted-${rAt}`, sol: opts.dlmmProOpen.sol, coin: opts.dlmmProOpen.coin } : null;
-          const proClose = rec.dlmmPro === true && opts.dlmmProClose ? { id: `hosted-${rAt}` } : null;
+          const { proOpen, proClose, proRefused } = proRequests(rec, opts, rAt);
           delete opts.dlmmProOpen; delete opts.dlmmProClose;
           const sniperChanged = typeof opts.sniper === "boolean" && opts.sniper !== (rec.settings?.sniper === true);
           let settings = Object.keys(opts).length ? { ...(rec.settings || {}), ...opts } : rec.settings;
@@ -509,6 +529,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
             mixChanged && !routerChanged && !wallChanged && !opts.genome ? `Deposit choice saved: ${opts.mix === "sol" ? "SOL only" : opts.mix === "token" ? "tokens only" : "SOL + tokens"}.` : null,
             sniperRefused ? "This keeper wallet was made without the Sniper's rules: it needs a new keeper wallet to run the Sniper." : null,
             sniperChanged ? `Sniper (beta) ${opts.sniper ? "on" : "off: its open orders are cancelled back into the keeper wallet"}${running ? " at the keeper's next round." : "."}` : null,
+            proRefused,
             proOpen ? `DLMM Pro open asked for${running ? ": done at the keeper's next round." : "."}` : null,
             proClose ? `DLMM Pro close asked for${running ? ": done at the keeper's next round." : "."}` : null,
           ].filter(Boolean).join(" ") || null;

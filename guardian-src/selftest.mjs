@@ -17,7 +17,7 @@ import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
 import { readFileSync } from "node:fs";
 import { condition, addresses, P, SOL_MINT, DLMM_PRO } from "./policy.mjs";
 import proPkg from "../netlify/lib/dlmmpro-sdk.cjs";
-import { createKeeperWallet, loadTurnkeyKey, signTx, refusedByTurnkey, tkKeyFile } from "./turnkey.mjs";
+import { createKeeperWallet, loadTurnkeyKey, signTx, refusedByTurnkey, tkKeyFile, proIdlTag } from "./turnkey.mjs";
 
 const POOL = "9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG"; // MORPH/SOL
 const OTHER_POOL = "DJD7PcRvHXgftTFwgWV2mihbAMLsPrgKPNSVnPxKJ8vR"; // MORPH/SOL 2% (another pool)
@@ -275,17 +275,19 @@ export async function selftestLimitOrders({ dir, cfg, say = console.log }) {
 // a fixed stand-in DLMM Pro pool for the self-test and the fingerprint (signing only: nothing is ever sent to it)
 export const PRO_TEST_POOL = PublicKey.findProgramAddressSync([Buffer.from("morph-selftest-dlmm-pro-pool")], new PublicKey(DLMM_PRO))[0].toBase58();
 
-/** The fingerprint of the DLMM Pro policy's rules: its self-test is only valid for these. */
+/** The fingerprint of the DLMM Pro policy's rules and of the DLMM Pro interface Turnkey reads them with: its self-test
+ * is only valid for both (a new SDK IDL means a new self-test). */
 export function dlmmProPolicyVersion() {
   const k = "11111111111111111111111111111112";
   const kp = "So11111111111111111111111111111111111111112";
-  return createHash("sha256").update(condition(addresses({ keeper: kp, owner: k, pool: POOL, mintX: MORPH, mintY: SOL_MINT, dlmmPro: true, proPool: PRO_TEST_POOL })))
+  return createHash("sha256").update(proIdlTag()).update(condition(addresses({ keeper: kp, owner: k, pool: POOL, mintX: MORPH, mintY: SOL_MINT, dlmmPro: true, proPool: PRO_TEST_POOL })))
     .update(condition(addresses({ keeper: kp, owner: k, pool: T22_POOL, mintX: T22_COIN, mintY: SOL_MINT, coinProgram: P.TOKEN22, dlmmPro: true, proPool: PRO_TEST_POOL }))).digest("hex").slice(0, 16);
 }
 export const selftestDlmmProFile = (dir) => join(dir, "turnkey-selftest-dlmm-pro.json");
 
 const proSdk = () => (proPkg.default && proPkg.DlmmProClient === undefined ? proPkg.default : proPkg);
 let proCoder = null;
+const PRO_POOL_AUTHORITY = new PublicKey(proSdk().DlmmProIDL.instructions.find((i) => i.name === "open_position").accounts.find((a) => a.name === "pool_authority").address);
 /** One DLMM Pro instruction from the pinned SDK's IDL: named accounts from `named`, fixed ones from the IDL. */
 export function proIx(name, args, named) {
   const sdk = proSdk(), idl = sdk.DlmmProIDL;
@@ -331,6 +333,7 @@ export function dlmmProCases({ keeper, owner, proPool = PRO_TEST_POOL, otherPool
   const wrap = [SystemProgram.transfer({ fromPubkey: K, toPubkey: wsol, lamports: 1000 }), createSyncNativeInstruction(wsol)];
   const budget = [ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 100_000 })];
   const N = [nft];
+  const oldLayout = (ix) => { ix.keys = ix.keys.filter((m) => !m.pubkey.equals(PRO_POOL_AUTHORITY)); return ix; };
   return [
     ["DLMM Pro: open and fund a position in one transaction (as the hosted keeper builds it)", true, tx(...budget, open(), ...frame(...wrap, fund())), N],
     ["DLMM Pro: claim fees and withdraw into the keeper's own accounts", true, tx(...budget, ...frame(refresh(), claim(), out())), []],
@@ -350,6 +353,8 @@ export function dlmmProCases({ keeper, owner, proPool = PRO_TEST_POOL, otherPool
       { pool: new PublicKey(proPool), user_token_in: wsol, user_token_out: kCoin, user: K, token_x_mint: mint, token_y_mint: SOLM, reserve_x: Keypair.generate().publicKey, reserve_y: Keypair.generate().publicKey })), []],
     ["DLMM Pro: claim a farming reward (claim_reward)", false, tx(proIx("claim_reward", { rewardIndex: 0, minAmount: new BN(0), remainingAccountInfo: { slices: [] } },
       { pool: new PublicKey(proPool), position, nft_account: nftAccount, signer: K, user_token_account: kCoin, reward_mint: mint, reward_vault: Keypair.generate().publicKey })), []],
+    // the program's account order of SDK 0.1.4 (no pool_authority): Turnkey must read the new layout
+    ["DLMM Pro: open and fund in the program's old account layout (no pool_authority)", false, tx(...budget, open(), ...frame(...wrap, oldLayout(fund()))), N],
     ["DLMM Pro: an open with a theft tacked on", false, tx(...budget, open(), ...frame(...wrap, fund()), SystemProgram.transfer({ fromPubkey: K, toPubkey: X, lamports: 1000 })), N],
   ];
 }

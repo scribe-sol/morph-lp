@@ -17,6 +17,8 @@
 // Pure wiring: every chain read, build and send comes in through `io`, so the order is tested with mocks
 // (test/hosted-atlas.test.mjs).
 
+import { proIdlTag } from "./turnkey.mjs";
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const MAX_FOREIGN = 10;
 
@@ -55,12 +57,43 @@ export async function clearOpen({ what, list, closeTxs, send, log = () => {}, wa
 }
 
 /**
+ * Step 3, the DLMM positions: close them (if any), then read until none is left. A read right after a send can still
+ * show what was just closed (a lagging node or a cached answer), so it's read several times a moment apart before the
+ * withdrawal is stopped, as clearOpen does.
+ *   list   () → the keeper's DLMM positions in its pool (fresh read each call)
+ *   build  () → the close transactions, or null when the site's own chain read already finds no position (an earlier
+ *               list was behind): nothing is sent then, and the reads below still have to show none
+ *   send   (tx) → signature once confirmed; throws otherwise
+ * Returns how many transactions it sent. Throws "some liquidity is still in the pool" if one is still there after the reads.
+ */
+export async function closeDlmm({ list, build, send, log = () => {}, wait = sleep, reads = 6, gapMs = 2000 }) {
+  if (!(await list()).length) return 0;
+  const txs = await build();
+  let sent = 0;
+  for (const tx of txs || []) { const sig = await send(tx); sent++; log(`hosted: withdraw ${sig}`); }
+  if (!txs) log("hosted: the pool already shows no positions for the keeper; checking again");
+  for (let i = 0; i < reads; i++) {
+    if (!(await list()).length) return sent;
+    await wait(gapMs);
+  }
+  if (!(await list()).length) return sent;
+  throw new Error("some liquidity is still in the pool");
+}
+
+/**
  * The whole withdrawal. rec: the guardian's record (limitOrders / dlmmPro only when the wallet was made with them).
  * io: { listOrders, cancelOrderTxs, listPro, closeProTxs, closePositions, tokensHome, solHome, finalCheck, send, log, wait }
  */
 export async function withdrawSequence(rec, io) {
   const log = io.log || (() => {}), wait = io.wait || sleep;
-  const lo = rec.limitOrders === true, pro = rec.dlmmPro === true;
+  const lo = rec.limitOrders === true, pro = rec.dlmmPro === true && rec.proIdl === proIdlTag();
+  // a DLMM Pro wallet made before Meteora's DLMM Pro upgrade: its Turnkey rules refuse the new layout's close, so step 2
+  // is skipped (its one DLMM Pro open reverted on chain) and never blocks the rest; a position found is only reported
+  if (rec.dlmmPro === true && !pro) {
+    const own = await io.listPro().then((xs) => xs.filter((x) => x.own).length, () => null);
+    log(own ? `hosted: DLMM Pro: ${own} position(s) left open (keeper wallet made before Meteora's upgrade: its Turnkey rules can't close them)`
+      : `hosted: DLMM Pro: skipped (keeper wallet made before Meteora's upgrade; ${own === 0 ? "no DLMM Pro position" : "couldn't read its DLMM Pro positions"})`);
+  }
   const leftOrders = new Set(), leftPro = new Set();
   const clear = async () => {
     let n = 0;
