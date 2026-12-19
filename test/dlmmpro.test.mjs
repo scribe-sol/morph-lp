@@ -2,12 +2,12 @@
 // the mock answers only account reads and a blockhash, and throws on anything else.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Keypair, PublicKey, ComputeBudgetProgram } from "@solana/web3.js";
+import { Keypair, PublicKey, ComputeBudgetProgram, SYSVAR_CLOCK_PUBKEY } from "@solana/web3.js";
 import { AccountLayout, MintLayout, NATIVE_MINT, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import BN from "bn.js";
 import sdkPkg from "../netlify/lib/dlmmpro-sdk.cjs";
 import { CU_LIMITS, CU_PRICES } from "../netlify/lib/dlmm.mjs";
-import { proClient, buildOpenPosition, readPosition, buildClosePosition, serializeUnsigned, TX_MAX_BYTES, DLMM_PRO_PROGRAM_ID } from "../netlify/lib/dlmmpro.mjs";
+import { proClient, proOpenRefusal, buildOpenPosition, readPosition, buildClosePosition, serializeUnsigned, TX_MAX_BYTES, DLMM_PRO_PROGRAM_ID } from "../netlify/lib/dlmmpro.mjs";
 import { compileShape, priceFromTick, tickArrayIndex, sqrtPriceX64FromTickApprox, tickRanges } from "../netlify/lib/dlmmpro-shape.mjs";
 
 const sdk = sdkPkg;
@@ -199,6 +199,57 @@ test("open refuses what it should", async () => {
   const wsol = getAssociatedTokenAddressSync(NATIVE_MINT, w3.owner, true);
   w3.conn.set(wsol, acct(TOKEN_PROGRAM_ID, tokenAccountData(NATIVE_MINT, w3.owner, 5n)));
   await assert.rejects(buildOpenPosition({ ...base, client: w3.client, compiled: fine }), /wrapped SOL/);
+});
+
+// ---------- who may add liquidity (the program's InvalidActivationAccess gate) ----------
+// A pool account as the program lays it out: the Pool struct (IDL coder), then the ActivationAccess extension
+// (3 whitelisted keys + 2 activation slots of mode + 15 bytes, the SDK's POOL_ACTIVATION_LAYOUT).
+async function gatedPool({ poolStatus = 0, activationType = 1, activations = null, whitelisted = seeded(9) } = {}) {
+  const buf = Buffer.alloc(coder.size("pool"));
+  coder.accountDiscriminator("pool").copy(buf);
+  const o = coder.decode("pool", buf);
+  Object.assign(o, { tickSpacing: 10, tickCurrentId: -1234, tokenXMint: seeded(3), tokenYMint: NATIVE_MINT, poolStatus, activationType,
+    extensions: activations ? 1 << sdk.PoolExtension.ActivationAccess : 0, sqrtPrice: sdk.getSqrtPriceFromTickId(-1234).addn(1) });
+  const head = await coder.encode("pool", o);
+  if (!activations) return head;
+  const ext = Buffer.concat([seeded(10).toBuffer(), whitelisted.toBuffer(), seeded(11).toBuffer(), ...activations.map((a) => Buffer.from([a.activationMode, ...a.data]))]);
+  return Buffer.concat([head, ext]);
+}
+function clockConn(slot, timestamp) {
+  const conn = mockConn(), b = Buffer.alloc(40);
+  b.writeBigUInt64LE(BigInt(slot), 0); b.writeBigInt64LE(BigInt(timestamp), 32);
+  conn.set(SYSVAR_CLOCK_PUBKEY, acct(PublicKey.default, b));
+  return conn;
+}
+
+test("who may open: permissionless passes; creator-only, switched off and not-yet are refused", async () => {
+  const client = proClient(clockConn(5_000, 1_800_000_000));
+  const open = sdk.openActivationParameters();
+  const curve = (reached) => { const a = sdk.bondingCurveActivationParameters({ targetIncreaseBps: 20_000 }); a.data[0] = reached ? 1 : 0; return a; };
+  const timed = (at) => sdk.timeBasedActivationParameters({ swapPoint: new BN(at), addLiquidityPoint: new BN(at), removeLiquidityPoint: new BN(at) });
+  // the SDK reads our fabricated extension back the way we wrote it
+  const ext = sdk.decodePoolExtensionsFromData(await gatedPool({ activations: [open, curve(false)] })).activation;
+  assert.ok(ext.whitelistedAddLiquidity.equals(seeded(9)));
+  assert.deepEqual(ext.activations.map((a) => a.activationMode), [sdk.ActivationMode.Open, sdk.ActivationMode.BondingCurve]);
+
+  assert.equal(await proOpenRefusal(client, await gatedPool()), null, "no extension: anyone");
+  assert.equal(await proOpenRefusal(client, await gatedPool({ activations: [open, open] })), null);
+  assert.equal(await proOpenRefusal(client, await gatedPool({ activations: [open, curve(true)] })), null, "launch target reached");
+  assert.equal(await proOpenRefusal(client, await gatedPool({ activations: [open, timed(1_799_999_999)] })), null, "already open");
+  assert.match(await proOpenRefusal(client, await gatedPool({ activations: [open, curve(false)] })), /only lets its creator add liquidity.*Pick another DLMM Pro pool/);
+  assert.equal(await proOpenRefusal(client, await gatedPool({ activations: [open, curve(false)] }), seeded(9)), null, "the whitelisted wallet may");
+  assert.match(await proOpenRefusal(client, await gatedPool({ activations: [curve(true), timed(1_800_003_600)] })), /isn't open for new liquidity yet \(it opens 2027-01-15 09:00 UTC\)/);
+  assert.match(await proOpenRefusal(client, await gatedPool({ activationType: 0, activations: [open, timed(5_001)] })), /isn't open for new liquidity yet, so/, "by slot");
+  assert.equal(await proOpenRefusal(client, await gatedPool({ activationType: 0, activations: [open, timed(5_000)] })), null);
+  assert.match(await proOpenRefusal(client, await gatedPool({ poolStatus: 1 << sdk.PoolStatus.AddLiquidity })), /switched off/);
+  assert.equal(await proOpenRefusal(client, await gatedPool({ poolStatus: 1 << sdk.PoolStatus.Swap })), null, "swaps paused doesn't stop adding");
+
+  // the builder refuses before building anything, so a keeper logs why and sends nothing
+  const w = await world();
+  w.conn.set(w.pool, acct(DLMM_PRO_PROGRAM_ID, await gatedPool({ activations: [open, curve(false)] })));
+  const compiled = compileShape({ weights: bell, binStepBps: 100, tickSpacing: 10, currentTick: w.tickCurrentId });
+  await assert.rejects(buildOpenPosition({ client: w.client, pool: w.pool, owner: w.owner, nftMint: seeded(4), compiled, amountX: 1_000_000, amountY: 1_000_000 }),
+    (e) => e.code === "POOL_ACCESS" && /only lets its creator/.test(e.message));
 });
 
 // ---------- read + close ----------
