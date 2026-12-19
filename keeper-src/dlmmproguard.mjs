@@ -14,6 +14,11 @@
 // Signers: this wallet, plus the position NFT's new mint on an open. Nobody else. Legacy transactions only, no durable
 // nonce, fee payer set. The check runs on the compiled message (as sniperguard.mjs does) and returns exactly the bytes
 // the keeper signs.
+// What the program itself needs, checked too (a build in the wrong layout fails on chain after the keeper has signed):
+// every account at its place in the IDL's order, writable / signing where the IDL says, the program's fixed accounts
+// (pool_authority) where they belong, and in one transaction add_liquidity_by_weight only after the open_position
+// that creates its position (hosted, oneTx: always in the same transaction). The IDL must be the program's layout since
+// its upgrade to the SDK 0.2.0 layout (Dec 2026: pool_authority in every allowed instruction); an older SDK is refused.
 // (no @solana/spl-token here: the keeper imports this at start-up, and spl-token loads native bindings it doesn't need)
 import { PublicKey, Transaction } from "@solana/web3.js";
 import { PROGRAMS, priorityLamports, DEFAULT_MAX_PRIORITY_SOL } from "./txguard.mjs";
@@ -28,7 +33,8 @@ export const PRO_KINDS = {
  * sdk: the DLMM Pro SDK (netlify/lib/dlmmpro-sdk.cjs): its IDL (names, discriminators, account order) and its
  * position / NFT-account derivations. Returns check(tx, expect, opts) → { why, bytes }.
  *   expect: { kind: "open" | "close", nftMint, maxWrapLamports (open: the most SOL it may wrap or deposit, base units),
- *             maxCoin (open: the most coin it may deposit, base units) }
+ *             maxCoin (open: the most coin it may deposit, base units), oneTx (open on a hosted keeper: every deposit
+ *             after an open_position in the same transaction) }
  *   opts:   { me, pool: { address, tokenXMint, tokenYMint, tokenXProgram, tokenYProgram } (base58, read from chain by
  *           the keeper), maxPrioritySol }
  */
@@ -36,8 +42,12 @@ export function proGuard(sdk) {
   const idl = sdk.DlmmProIDL;
   const program = new PublicKey(idl.address).toBase58();
   const defs = new Map(idl.instructions.map((d) => [Buffer.from(d.discriminator).toString("hex"), d]));
+  // the program in its SDK 0.2.0 layout names pool_authority in every instruction allowed here; an IDL without it
+  // (SDK 0.1.4 or older) builds transactions the program refuses
+  const stale = [...PRO_KINDS.open, ...PRO_KINDS.close].filter((n) => !idl.instructions.find((d) => d.name === n)?.accounts.some((a) => a.name === "pool_authority" && a.address));
   return function proMessage(tx, expect, opts = {}) {
     try {
+      if (stale.length) return { why: `this DLMM Pro SDK is older than the program on chain (${stale[0]} has no pool_authority); update the keeper`, bytes: null };
       if (!tx || typeof tx !== "object" || tx.version !== undefined || "message" in tx || typeof tx.compileMessage !== "function") return { why: "only legacy transactions are checked", bytes: null };
       if (tx.nonceInfo) return { why: "durable-nonce transactions are refused", bytes: null };
       if (!tx.feePayer) return { why: "no fee payer set", bytes: null };
@@ -71,7 +81,9 @@ export function proGuard(sdk) {
     // pool, position and nft_account)
     const must = { pool: pool.address, position, nft_account: nftAccount, nft_mint: nftMint, owner: me, payer: me, signer: me, rent_receiver: me,
       user_token_x: myX, user_token_y: myY, token_x_mint: pool.tokenXMint, token_y_mint: pool.tokenYMint, token_x_program: pool.tokenXProgram, token_y_program: pool.tokenYProgram };
-    let wrapped = 0n, pro = 0;
+    let wrapped = 0n, pro = 0, opened = false;
+    const nameOf = (ix) => ix.programId.toBase58() === program ? defs.get(Buffer.from(ix.data).subarray(0, 8).toString("hex"))?.name : null;
+    const opensHere = tx.instructions.some((ix) => nameOf(ix) === "open_position");
     for (const [i, ix] of tx.instructions.entries()) {
       const pid = ix.programId.toBase58(), d = Buffer.from(ix.data), k = ix.keys.map((x) => x.pubkey.toBase58());
       const where = `instruction ${i + 1}`;
@@ -92,14 +104,21 @@ export function proGuard(sdk) {
       if (pid !== program) return `${where}: program ${pid} is not allowed`;
       const def = defs.get(d.subarray(0, 8).toString("hex"));
       if (!def || !allowed.has(def.name)) return `${where}: DLMM Pro instruction ${def?.name || "unknown"} is not allowed for this ${expect.kind}`;
+      if (def.name === "open_position") opened = true;
       if (def.name === "add_liquidity_by_weight") { // parameters start with max_amount_x, max_amount_y (u64)
         if (d.length < 24) return `${where}: deposit data too short`;
+        if (!opened && (opensHere || expect.oneTx)) return `${where}: funds the position before the open_position that creates it`;
         tot.maxX += d.readBigUInt64LE(8); tot.maxY += d.readBigUInt64LE(16);
       }
       for (const [n, a] of def.accounts.entries()) {
-        if (a.address) { if (k[n] !== a.address) return `${where}: ${a.name} isn't the program's fixed account`; continue; }
         if (n >= k.length) return `${where}: missing account ${a.name}`;
+        if (a.address) {
+          if (k[n] !== a.address) return `${where}: ${a.name} isn't the program's fixed account`;
+          if (a.name === "pool_authority" && ix.keys[n].isWritable) return `${where}: pool_authority must not be writable`;
+          continue;
+        }
         if (must[a.name] !== undefined && k[n] !== must[a.name]) return `${where}: ${a.name} isn't this keeper's (${k[n].slice(0, 6)}…)`;
+        if (!a.optional && ((a.writable && !ix.keys[n].isWritable) || (a.signer && !ix.keys[n].isSigner))) return `${where}: ${a.name} must be ${a.signer ? "a signer" : "writable"}`;
       }
       pro++;
     }

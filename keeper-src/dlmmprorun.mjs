@@ -177,7 +177,7 @@ export async function dlmmProRound({ o, me, coin, lib, conn, wallet, signer, sig
     } catch (e) { throw new Error(`DLMM Pro: open "${id}" couldn't be built (${String(e?.message || e)}); nothing sent. Ask again with a new id.`); }
     // a hosted keeper's open is one transaction or nothing (its policy refuses liquidity into a position opened earlier)
     if (o.oneTx && r.txs.length !== 1) throw new Error(`DLMM Pro: open "${id}" refused: a hosted keeper can only open a position that fits in one transaction; nothing sent.`);
-    const batch = checkProBatch(check, r.txs.map((t) => t.tx), { kind: "open", nftMint: nft.publicKey, maxWrapLamports: amountY, maxCoin: amountX }, { me, pool, maxPrioritySol });
+    const batch = checkProBatch(check, r.txs.map((t) => t.tx), { kind: "open", nftMint: nft.publicKey, maxWrapLamports: amountY, maxCoin: amountX, ...(o.oneTx ? { oneTx: true } : {}) }, { me, pool, maxPrioritySol });
     if (batch.why) throw new Error(`DLMM Pro: refusing to sign an open (${batch.why}); nothing sent. Ask again with a new id.`);
     const checked = batch.list;
     save({ nftMint: nft.publicKey.toBase58(), last: null, openedAt: now });
