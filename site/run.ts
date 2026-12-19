@@ -85,8 +85,31 @@ function setSolWallReady(ok: unknown) {
   if (n) n.style.display = solWallReady ? "" : "none";
   if (!solWallReady) { const b = wallBox(); if (b) b.checked = false; wallTouched = false; wallUI(); }
 }
-function startOptions(action: "enroll" | "resume", pool: string, at: number): { genome?: any; router?: boolean; mix?: Mix; deposit?: any; solBelow?: boolean } {
-  const out: { genome?: any; router?: boolean; mix?: Mix; deposit?: any; solBelow?: boolean } = {};
+// ---- Sniper (beta) and DLMM Pro (beta) for hosted keepers: offered only once /api/hosted says Morph Guardian can take
+// them (atlas in its answers: a guardian of 1.4.0 or later whose own Turnkey self-test for that feature passed). Until
+// then the boxes stay hidden, unticked and never sent. Both are chosen when the keeper wallet is made (they go into its
+// Turnkey policy); a keeper wallet made without one can't get it later without a new keeper wallet.
+const SNIPER_LABEL = "Sniper (beta)", PRO_LABEL = "DLMM Pro (beta)";
+const SNIPER_WHAT = "Places limit orders in your pool from your keeper wallet: dip buys below the price, and take-profits that only sell coin it bought, above what it paid. It uses up to 0.25 SOL of the keeper wallet. Withdraw cancels its orders first.";
+const PRO_WHAT = "Lets your keeper wallet also hold one position in a Meteora DLMM Pro pool for this coin, in your Morph shape. It opens or closes it only when you ask on this page, and never moves it by itself. Withdraw closes it first.";
+const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+let atlas = { sniper: false, dlmmPro: false };
+const sniperBox = () => document.getElementById("h-sniper") as HTMLInputElement | null;
+const proBox = () => document.getElementById("h-pro") as HTMLInputElement | null;
+function setAtlasReady(a: any) {
+  atlas = { sniper: a?.sniper === true, dlmmPro: a?.dlmmPro === true };
+  const show = (id: string, on: boolean) => { const el = document.getElementById(id); if (el) el.style.display = on ? "" : "none"; };
+  show("h-sniper-l", atlas.sniper); show("h-pro-l", atlas.dlmmPro);
+  if (!atlas.sniper) { const b = sniperBox(); if (b) b.checked = false; }
+  if (!atlas.dlmmPro) { const b = proBox(); if (b) b.checked = false; }
+  proUI();
+}
+function proUI() {
+  const row = document.getElementById("h-pro-pool-l");
+  if (row) row.style.display = proBox()?.checked ? "block" : "none";
+}
+function startOptions(action: "enroll" | "resume", pool: string, at: number): { genome?: any; router?: boolean; mix?: Mix; deposit?: any; solBelow?: boolean; sniper?: boolean; dlmmPro?: string } {
+  const out: { genome?: any; router?: boolean; mix?: Mix; deposit?: any; solBelow?: boolean; sniper?: boolean; dlmmPro?: string } = {};
   const g = genomeSetting(hostedGenome); if (g !== undefined) out.genome = g;
   if (routerTouched) {
     const want = !!routerBox()?.checked;
@@ -99,6 +122,15 @@ function startOptions(action: "enroll" | "resume", pool: string, at: number): { 
   const cur = keepers.find((k) => k.pool === pool)?.settings?.mix;
   if (action === "enroll" || (mixTouched && chosenMix() !== cur)) out.mix = chosenMix();
   const d = typedDeposit(pool, at); if (d) out.deposit = d;
+  // the Sniper / DLMM Pro: only on a new keeper wallet (they're part of its Turnkey policy), only when offered and ticked
+  if (action === "enroll") {
+    if (atlas.sniper && sniperBox()?.checked) out.sniper = true;
+    if (atlas.dlmmPro && proBox()?.checked) {
+      const p = ((document.getElementById("h-pro-pool") as HTMLInputElement | null)?.value || "").trim();
+      if (!B58.test(p)) throw new Error("Paste the DLMM Pro pool's address, or untick DLMM Pro.");
+      out.dlmmPro = p;
+    }
+  }
   // the SOL-only wall needs SOL: also with this keeper's current deposit choice when it isn't being changed here
   if ((out.solBelow ?? wallOf(pool)) === true && (out.mix ?? cur) === "token") throw new Error(SOL_WALL_NEEDS_SOL);
   // the exact values both sides print in the signed message (12 significant digits, whole ms)
@@ -141,7 +173,7 @@ async function find() {
     const r = await fetch(`/api/hosted?find=${encodeURIComponent(coin)}`); const j = await r.json();
     if (!r.ok) throw new Error(j.error || "couldn't find a pool");
     found = j;
-    setSolWallReady(j.solWall);
+    setSolWallReady(j.solWall); setAtlasReady(j.atlas);
     const m0 = (document.getElementById("h-mix") as HTMLSelectElement | null)?.value || urlMix || "sol";
     const sol0 = urlDep?.sol ? plain(urlDep.sol) : "", coin0 = urlDep?.coin ? plain(urlDep.coin) : "";
     $("found").innerHTML = `<div class="card"><b>${esc(j.name)}</b> <span class="mute">pool ${esc(short(j.pool))}</span>
@@ -304,7 +336,7 @@ async function refresh() {
   let list: any[] | null = null;
   try {
     const r = await fetch(`/api/hosted?owner=${wallet.address}`); const j = await r.json();
-    if (r.ok) { list = (j.keepers || []) as any[]; setSolWallReady(j.solWall); }
+    if (r.ok) { list = (j.keepers || []) as any[]; setSolWallReady(j.solWall); setAtlasReady(j.atlas); }
   } catch { /* a missed read: try again */ }
   if (list) {
     // a keeper wallet just asked for may not be in the list yet: show the record the request returned until it is
@@ -350,6 +382,8 @@ function keeperCard(k: any) {
         ${k.note && ["failed", "withdrawing"].includes(k.status) ? `<p class="small mute">${esc(k.note)}</p>` : ""}
         ${settingsLine(k.settings, !(solWallReady && k.keeper && ["ready", "running"].includes(k.status)))}
         ${solWallReady && k.keeper && ["ready", "running"].includes(k.status) ? wallRow(k) : ""}
+        ${atlas.sniper && k.keeper && k.settings?.sniperWallet === true && ["ready", "running"].includes(k.status) ? sniperRow(k) : ""}
+        ${atlas.dlmmPro && k.keeper && k.settings?.dlmmPro && ["ready", "running"].includes(k.status) ? proRow(k) : ""}
         ${k.keeper && ["ready", "running"].includes(k.status) ? sendRow(k) : ""}
         <div class="acts">${k.keeper && k.status !== "withdrawn" ? `<button class="btn" data-act="withdraw" data-pool="${esc(k.pool)}">${k.status === "withdrawing" ? "Ask again to withdraw" : "Withdraw"}</button>` : ""}
         ${k.keeper && ["withdrawn", "failed"].includes(k.status) ? `<button class="btn" data-act="resume" data-pool="${esc(k.pool)}">Start again</button>` : ""}
@@ -394,12 +428,66 @@ async function setWall(pool: string, want: boolean) {
 // what a hosted keeper was started with (genome, Router, deposit choice), from the site's public summary
 // (wall: name the SOL-only wall here too; a ready or running keeper's card has its own row for it)
 function settingsLine(s: any, wall = true) {
-  if (!s || (!s.genome && s.router == null && !s.mix && !(wall && s.solBelow === true))) return "";
+  if (!s || (!s.genome && s.router == null && !s.mix && !(wall && s.solBelow === true) && !s.sniperWallet && !s.dlmmPro)) return "";
   const g = s.genome ? (s.genome.id ? `genome <a href="/genomes">${esc(short(s.genome.id.split(":")[0]))}</a> (Copy-Swarm)` : `genome \u201c${esc(s.genome.name || "from a file")}\u201d (file)`) : "";
   const r = s.router == null ? "" : `Multi-pool Router ${s.router ? "on" : "off"}`;
   const m = (MIXES as string[]).includes(s.mix) ? `deposit ${MIX_NAME[s.mix as Mix]}` : "";
   const w = wall && s.solBelow === true ? "SOL-only wall on" : "";
-  return `<p class="small mute">Started with: ${[m, g, r, w].filter(Boolean).join(" · ")}</p>`;
+  const sn = s.sniperWallet ? `${SNIPER_LABEL} ${s.sniper === true ? "on" : "off"}` : "", dp = s.dlmmPro ? PRO_LABEL : "";
+  return `<p class="small mute">Started with: ${[m, g, r, w, sn, dp].filter(Boolean).join(" · ")}</p>`;
+}
+
+// The Sniper on a keeper whose wallet was made with it: its setting and one button to change it (a signed "resume"
+// carrying only this switch; free, moves nothing). Turned off, the keeper cancels its open orders back into the wallet.
+function sniperRow(k: any) {
+  const on = k.settings?.sniper === true;
+  return `<div class="row small" style="margin-top:10px"><span>${esc(SNIPER_LABEL)}: <b>${on ? "on" : "off"}</b></span>
+    <button class="btn" type="button" data-sniper="${esc(k.pool)}" data-on="${on ? "0" : "1"}">${on ? "Turn off" : "Turn on"}</button></div>`;
+}
+async function setSniper(pool: string, want: boolean) {
+  const k = keepers.find((x) => x.pool === pool); if (!k?.keeper || !wallet || !atlas.sniper) return;
+  const ask = want ? `Turn on the ${SNIPER_LABEL}?\n\n${SNIPER_WHAT}\n\nYour wallet signs a message (free, moves nothing).`
+    : `Turn off the ${SNIPER_LABEL}?\n\nAt its next round the keeper cancels the Sniper's open orders; what was in them comes back into your keeper wallet. Your wallet signs a message (free, moves nothing).`;
+  if (!confirm(ask)) return;
+  try {
+    const { options, error } = cleanHostedOptions({ sniper: want });
+    if (error) throw new Error(error);
+    await signHosted({ provider: wallet.provider, owner: wallet.address, action: "resume", pool, options, at: Date.now() });
+    toast(want ? "Sniper on from the keeper's next round." : "Sniper off: its orders are cancelled at the keeper's next round.");
+    refresh();
+  } catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
+}
+// DLMM Pro on a keeper whose wallet was made with it: open (up to the amounts typed, from the keeper wallet) or close.
+function proRow(k: any) {
+  const p = esc(k.pool), s = k.settings || {};
+  const last = s.dlmmProClose ? "close asked for" : s.dlmmProOpen ? `open asked for (up to ${esc(plain(Number(s.dlmmProOpen.sol) || 0))} SOL + ${esc(plain(Number(s.dlmmProOpen.coin) || 0))} coins)` : "";
+  return `<div class="small" style="margin-top:10px"><span>${esc(PRO_LABEL)} pool <a href="https://solscan.io/account/${esc(s.dlmmPro)}" target="_blank" rel="noopener">${esc(short(String(s.dlmmPro)))}</a>${last ? ` · <span class="mute">${last}</span>` : ""}</span>
+    <div class="dep"><label>SOL <input id="pro-sol-${p}" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0" autocomplete="off" value=""></label>
+    <label>Tokens <input id="pro-coin-${p}" type="number" min="0" step="any" inputmode="decimal" placeholder="0" autocomplete="off" value=""></label>
+    <button class="btn" type="button" data-pro-open="${p}">Open on DLMM Pro</button> <button class="btn" type="button" data-pro-close="${p}">Close DLMM Pro position</button></div></div>`;
+}
+async function proAsk(pool: string, kind: "open" | "close") {
+  const k = keepers.find((x) => x.pool === pool); if (!k?.keeper || !wallet || !atlas.dlmmPro) return;
+  try {
+    let opts: any;
+    if (kind === "open") {
+      const sol = parseAmount((document.getElementById(`pro-sol-${pool}`) as HTMLInputElement | null)?.value || "", { maxDecimals: 9, what: "SOL" });
+      const coin = parseAmount((document.getElementById(`pro-coin-${pool}`) as HTMLInputElement | null)?.value || "", { what: "token" });
+      if (sol.error || coin.error) { toast(esc(sol.error || coin.error)); return; }
+      const solN = sol.value, coinN = coin.value;
+      if (!(solN > 0) && !(coinN > 0)) { toast("Type how much SOL and/or tokens to put in from the keeper wallet."); return; }
+      if (!confirm(`Open a DLMM Pro position with up to ${plain(solN)} SOL and ${plain(coinN)} tokens from your keeper wallet?\n\nIt is opened in one transaction at the keeper's next round. If your Morph shape doesn't fit in one transaction, nothing is sent and the SOL and tokens stay in your keeper wallet. Your wallet signs a message (free, moves nothing).`)) return;
+      opts = { dlmmProOpen: { sol: solN, coin: coinN } };
+    } else {
+      if (!confirm("Close the DLMM Pro position? Its fees and liquidity come back into your keeper wallet at the keeper's next round. Your wallet signs a message (free, moves nothing).")) return;
+      opts = { dlmmProClose: true };
+    }
+    const { options, error } = cleanHostedOptions(opts);
+    if (error) throw new Error(error);
+    await signHosted({ provider: wallet.provider, owner: wallet.address, action: "resume", pool, options, at: Date.now() });
+    toast(kind === "open" ? "DLMM Pro open asked for: done at the keeper's next round." : "DLMM Pro close asked for: done at the keeper's next round.");
+    refresh();
+  } catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
 }
 
 // ---- options for the next start: a genome to start from, and the opt-in Multi-pool Router ----
@@ -407,9 +495,16 @@ function settingsLine(s: any, wall = true) {
   const box = $("hopts") as unknown as HTMLElement;
   box.innerHTML = `<div id="h-genome"></div>${routerCheckbox("h-router", "A hosted keeper wallet's Turnkey policy only allows its own pool, so moves into the coin's other pools are refused for now.")}
     <label class="gopt" id="h-solwall-l" style="display:none"><input type="checkbox" id="h-solwall"> <span>${esc(SOL_WALL_LABEL)} <span class="mute">(off unless you tick it)</span><small>${esc(SOL_WALL_WHAT)} ${esc(SOL_WALL_TRADEOFF)} <a href="/docs#sol-wall">How it works</a></small><small id="h-solwall-mix" style="color:var(--bad);display:none">${esc(SOL_WALL_NEEDS_SOL)}</small></span></label>
+    <label class="gopt" id="h-sniper-l" style="display:none"><input type="checkbox" id="h-sniper"> <span>${esc(SNIPER_LABEL)} <span class="mute">(off unless you tick it; only when your keeper wallet is made)</span><small>${esc(SNIPER_WHAT)} <a href="/docs#hosted-atlas">How it works</a></small></span></label>
+    <label class="gopt" id="h-pro-l" style="display:none"><input type="checkbox" id="h-pro"> <span>${esc(PRO_LABEL)} <span class="mute">(off unless you tick it; only when your keeper wallet is made)</span><small>${esc(PRO_WHAT)} <a href="/docs#hosted-atlas">How it works</a></small>
+      <small id="h-pro-pool-l" style="display:none">DLMM Pro pool address <input id="h-pro-pool" type="text" autocomplete="off" spellcheck="false" placeholder="the coin's DLMM Pro pool"></small></span></label>
     <p class="small mute" style="margin:6px 0 0">These go with your next Start (or Start again). Hosted keepers: newborn agents inherit from similar coins' genomes. The Router box shows your keeper's current setting; it only changes if you change it.<span id="h-solwall-note" style="display:none"> A running keeper's SOL-only wall is switched on its own card below.</span></p>`;
   routerBox()?.addEventListener("change", () => { routerTouched = true; });
   wallBox()?.addEventListener("change", () => { wallTouched = true; wallUI(); });
+  proBox()?.addEventListener("change", proUI);
+  // the keeper runs one of them at a time
+  sniperBox()?.addEventListener("change", () => { if (sniperBox()?.checked && proBox()) { proBox()!.checked = false; proUI(); } });
+  proBox()?.addEventListener("change", () => { if (proBox()?.checked && sniperBox()) sniperBox()!.checked = false; });
   picker = genomePicker(document.getElementById("h-genome")!, {
     initial: QS.get("genome"),
     onChange: (c) => { hostedGenome = c; },
@@ -429,6 +524,9 @@ $("mine").addEventListener("click", (e: Event) => {
   const cn = t.closest("button[data-cancel]") as HTMLButtonElement | null; if (cn) { cancelDeposit(cn.dataset.cancel!); return; }
   const a = t.closest("button[data-act]") as HTMLButtonElement | null; if (a) { act(a.dataset.act as any, a.dataset.pool!); return; }
   const w = t.closest("button[data-wall]") as HTMLButtonElement | null; if (w) { setWall(w.dataset.wall!, w.dataset.on === "1"); return; }
+  const sn = t.closest("button[data-sniper]") as HTMLButtonElement | null; if (sn) { setSniper(sn.dataset.sniper!, sn.dataset.on === "1"); return; }
+  const po = t.closest("button[data-pro-open]") as HTMLButtonElement | null; if (po) { proAsk(po.dataset.proOpen!, "open"); return; }
+  const pc = t.closest("button[data-pro-close]") as HTMLButtonElement | null; if (pc) { proAsk(pc.dataset.proClose!, "close"); return; }
   const r = t.closest("button[data-retry]") as HTMLButtonElement | null;
   if (r) { const pool = r.dataset.retry!; sign("enroll", pool).then((j: any) => watchSetup(pool, j?.keeper))
     .catch((e: any) => toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err")); }
