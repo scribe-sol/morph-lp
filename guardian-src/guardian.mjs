@@ -23,11 +23,11 @@ import { OP_OFFSET, DEFAULTS, cleanSettings } from "../netlify/lib/guardian.mjs"
 import { sides, addSample, dropPct, decide } from "./rules.mjs";
 import { hostedEnabled, startHosted } from "./hosted.mjs";
 import { initTurnkeyKey } from "./turnkey.mjs";
-import { selftest, selftestLimitOrders, selftestDlmmPro, hostedFeatures } from "./selftest.mjs";
+import { selftest, selftestLimitOrders, selftestDlmmPro, selftestRouter, hostedFeatures } from "./selftest.mjs";
 
 // 1.3.0: hosted keepers take the SOL-only wall switch (netlify/lib/solwall.mjs SOL_WALL_GUARDIAN; the site waits for it)
 // 1.3.1: a hosted withdrawal waits for a settled balance before sending the SOL home, and retries a transfer that comes up a few lamports short
-const VERSION = "1.4.1";
+const VERSION = "1.4.2";
 const DLMM = dlmmPkg.default ?? dlmmPkg;
 const { createProgram, decodeAccount, wrapPosition, IDL } = dlmmPkg;
 const LB = new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
@@ -278,6 +278,12 @@ else if (cmd === "turnkey-selftest-dlmm-pro") {
   const cfg = loadConfig();
   if (!cfg.turnkeyOrgId) { console.error("Set the Turnkey organization id first: node morph-guardian.mjs turnkey-org <id>"); process.exit(1); }
   selftestDlmmPro({ dir: DIR, cfg }).then((r) => process.exit(r.pass ? 0 : 2)).catch((e) => { console.error(`DLMM Pro self-test stopped: ${e.message}`); process.exit(1); });
+}
+else if (cmd === "turnkey-selftest-router") {
+  // the Multi-pool Router: a separate self-test of the Router policy (a second pool fixed at creation); it never turns hosted keepers on or off
+  const cfg = loadConfig();
+  if (!cfg.turnkeyOrgId) { console.error("Set the Turnkey organization id first: node morph-guardian.mjs turnkey-org <id>"); process.exit(1); }
+  selftestRouter({ dir: DIR, cfg }).then((r) => process.exit(r.pass ? 0 : 2)).catch((e) => { console.error(`Router self-test stopped: ${e.message}`); process.exit(1); });
 }
 else if (cmd === "turnkey-diag") {
   // Builds the hosted keeper's first deposit the way the keeper does, has Turnkey sign it, and checks the result

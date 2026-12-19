@@ -21,9 +21,16 @@
 //     the keeper wallet, liquidity added only to a position opened in the same transaction (the same rule as DLMM),
 //     fees and withdrawals only into the keeper wallet's own coin and wrapped-SOL accounts, slots and positions closed
 //     with the rent back to it. No expand_position (an open must fit in one transaction), no swaps, no delegates.
+//   - Only for a wallet made with routerPools (the Multi-pool Router; none by default, and then the policy text is
+//     exactly what it was before): the same Meteora DLMM moves, by the same rules, also in those pools. The list is
+//     fixed when the wallet is made (the owner is the only root user, so nobody can add a pool later): at most
+//     ROUTER_MAX_POOLS pools of this exact pair (same coin and SOL, same order, so the same keeper token accounts),
+//     checked on chain by the site and again by the Guardian before the wallet is made. Limit orders stay in the
+//     owner's own pool.
 // Address lookup tables are refused (their addresses can't be checked).
 import { PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { ROUTER_MAX_POOLS } from "../netlify/lib/hosted.mjs";
 
 export const P = {
   DLMM: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
@@ -72,8 +79,13 @@ const list = (a) => `[${a.map(q).join(", ")}]`;
 const names = (a) => `[${a.map((n) => `'${n.replace(/[^a-z0-9_]/g, "")}'`).join(", ")}]`;
 
 /** Every address the policy names, worked out from the inputs. coinProgram: the coin's token program (classic or Token-2022). */
-export function addresses({ keeper, owner, pool, mintX, mintY, coinProgram = P.TOKEN, limitOrders = false, dlmmPro = false, proPool = null }) {
+export function addresses({ keeper, owner, pool, mintX, mintY, coinProgram = P.TOKEN, limitOrders = false, dlmmPro = false, proPool = null, routerPools = null }) {
   for (const [k, v] of Object.entries({ keeper, owner, pool, mintX, mintY })) new PublicKey(v); // throws on a bad address
+  // Multi-pool Router: the coin's other pools of this pair, fixed at creation (none: the policy every wallet always had)
+  const rp = routerPools == null ? [] : routerPools;
+  if (!Array.isArray(rp) || rp.length > ROUTER_MAX_POOLS) throw new Error(`the Router takes at most ${ROUTER_MAX_POOLS} other pool${ROUTER_MAX_POOLS > 1 ? "s" : ""}`);
+  for (const x of rp) { new PublicKey(x); if (x === pool || x === proPool) throw new Error("a Router pool must be another DLMM pool of this coin"); }
+  if (new Set(rp).size !== rp.length) throw new Error("a Router pool is listed twice");
   // DLMM Pro: only with a real true AND the owner's DLMM Pro pool (a separate pool from the DLMM one)
   const pro = dlmmPro === true;
   if (pro) { new PublicKey(proPool); if (proPool === pool) throw new Error("the DLMM Pro pool must be a separate pool"); }
@@ -91,6 +103,7 @@ export function addresses({ keeper, owner, pool, mintX, mintY, coinProgram = P.T
     // (only named when on, so a wallet without it gets exactly the policy it always had)
     ...(limitOrders === true ? { limitOrders: true } : {}),
     ...(pro ? { dlmmPro: true, proPool } : {}),
+    ...(rp.length ? { routerPools: [...rp] } : {}),
   };
 }
 
@@ -104,6 +117,7 @@ export function condition(a) {
   const toks = list([...new Set([P.TOKEN, a.coinProgram])]); // token programs: classic, plus Token-2022 for such a coin
   const lo = a.limitOrders === true; // the Sniper's limit orders (beta): off unless the wallet was made with them
   const pro = a.dlmmPro === true && !!a.proPool; // DLMM Pro (beta): off unless the wallet was made with it
+  const rp = Array.isArray(a.routerPools) && a.routerPools.length > 0; // Multi-pool Router: off unless made with its pools
   const dp = `${ix}.filter(i, i.${prog} == ${q(DLMM_PRO)})`;
   // the keeper's own coin and wrapped-SOL accounts (a DLMM Pro pool is always coin = X, SOL = Y)
   const kCoin = a.coin === a.mintX ? a.keeperX : a.keeperY;
@@ -132,8 +146,11 @@ export function condition(a) {
     `${ix}.filter(i, i.${prog} != ${q(P.BUDGET)}).count() > 0`,
     // Meteora: only these instructions
     `${dl}.all(i, ${nm("i")} in ${names(lo ? [...DLMM_OK, ...DLMM_LIMIT_ORDERS] : DLMM_OK)})`,
-    // ...in the owner's pool
-    `${dl}.filter(i, ${nm("i")} in ${names(lo ? [...WITH_PAIR, "place_limit_order", "cancel_limit_order"] : WITH_PAIR)}).all(i, ${na("i", "lb_pair")} == ${q(a.pool)})`,
+    // ...in the owner's pool (a Router wallet: or one of its fixed Router pools; limit orders still only in the owner's pool)
+    ...(rp ? [
+      `${dl}.filter(i, ${nm("i")} in ${names(WITH_PAIR)}).all(i, ${na("i", "lb_pair")} in ${list([a.pool, ...a.routerPools])})`,
+      ...(lo ? [`${dl}.filter(i, ${nm("i")} in ${names(["place_limit_order", "cancel_limit_order"])}).all(i, ${na("i", "lb_pair")} == ${q(a.pool)})`] : []),
+    ] : [`${dl}.filter(i, ${nm("i")} in ${names(lo ? [...WITH_PAIR, "place_limit_order", "cancel_limit_order"] : WITH_PAIR)}).all(i, ${na("i", "lb_pair")} == ${q(a.pool)})`]),
     // positions are owned and paid for by the keeper
     `${dl}.filter(i, ${nm("i")} == 'initialize_position').all(i, ${na("i", "owner")} == ${q(a.keeper)} && ${na("i", "payer")} == ${q(a.keeper)})`,
     `${dl}.filter(i, ${nm("i")} == 'initialize_bin_array').all(i, ${na("i", "funder")} == ${q(a.keeper)})`,
@@ -175,6 +192,6 @@ export function keeperPolicy(inputs, daUserId) {
     effect: "EFFECT_ALLOW",
     consensus: `approvers.any(user, user.id == '${String(daUserId).replace(/[^A-Za-z0-9-]/g, "")}')`,
     condition: condition(a),
-    notes: `Keeper ${a.keeper} for owner ${a.owner} in pool ${a.pool}. Generated by morph-guardian (guardian-src/policy.mjs).`,
+    notes: `Keeper ${a.keeper} for owner ${a.owner} in pool ${a.pool}${a.routerPools ? ` (Router pools: ${a.routerPools.join(", ")})` : ""}. Generated by morph-guardian (guardian-src/policy.mjs).`,
   };
 }

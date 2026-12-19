@@ -399,9 +399,85 @@ async function signCases({ key, w, cases, say }) {
   return results;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Multi-pool Router. Only for keeper wallets made with routerPools (the coin's other pool, fixed at creation); the policy
+// every other wallet gets, and the self-tests above, are unchanged. Run on its own (node morph-guardian.mjs
+// turnkey-selftest-router): its result is kept in a separate file and never decides whether hosted keepers run.
+// ---------------------------------------------------------------------------------------------------------------------
+
+// a pool that is not on the test wallet's list (signing only: nothing is ever sent to it)
+export const ROUTER_STRANGER_POOL = PublicKey.findProgramAddressSync([Buffer.from("morph-selftest-router-pool")], DL)[0].toBase58();
+
+/** The fingerprint of the Router policy's rules: its self-test is only valid for these. */
+export function routerPolicyVersion() {
+  const k = "11111111111111111111111111111112";
+  const kp = "So11111111111111111111111111111111111111112";
+  return createHash("sha256").update(condition(addresses({ keeper: kp, owner: k, pool: POOL, mintX: MORPH, mintY: SOL_MINT, routerPools: [OTHER_POOL] })))
+    .update(condition(addresses({ keeper: kp, owner: k, pool: T22_POOL, mintX: T22_COIN, mintY: SOL_MINT, coinProgram: P.TOKEN22, routerPools: [ROUTER_STRANGER_POOL] }))).digest("hex").slice(0, 16);
+}
+export const selftestRouterFile = (dir) => join(dir, "turnkey-selftest-router.json");
+
+/**
+ * The Router cases: [name, must be signed?, transaction, extra signers]. Pure (no network): the offline test
+ * (test/guardian-router.test.mjs) checks the same cases against the policy text. routerPool: the one other pool on the
+ * wallet's list; strangerPool: a pool that isn't.
+ */
+export function routerCases({ keeper, owner, pool = POOL, routerPool = OTHER_POOL, strangerPool = ROUTER_STRANGER_POOL, coin = MORPH, bh = "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi", position = Keypair.generate(), stranger = Keypair.generate().publicKey }) {
+  const a = addresses({ keeper, owner, pool, mintX: coin, mintY: SOL_MINT, routerPools: [routerPool] });
+  const K = new PublicKey(keeper), O = new PublicKey(owner), X = stranger, mint = new PublicKey(coin), SOLM = new PublicKey(SOL_MINT);
+  const wsol = new PublicKey(a.keeperWsol), kCoin = new PublicKey(a.keeperX), oCoin = new PublicKey(a.ownerCoin);
+  const xCoin = getAssociatedTokenAddressSync(mint, X, true), xWsol = getAssociatedTokenAddressSync(SOLM, X, true);
+  const tx = (...ixs) => { const t = new Transaction(); t.add(...ixs); t.recentBlockhash = bh; t.feePayer = K; return t; };
+  const strat = { minBinId: -5, maxBinId: 5, strategyType: { spotImBalanced: {} }, parameteres: new Array(64).fill(0) };
+  const liq = { liquidityParameter: { amountX: new BN(1000), amountY: new BN(1000), activeId: 0, maxActiveBinSlippage: 3, strategyParameters: strat }, remainingAccountsInfo: { slices: [] } };
+  const tokens = (p, x = kCoin, y = wsol) => ({ position: position.publicKey, lb_pair: new PublicKey(p), user_token_x: x, user_token_y: y, sender: K, token_x_mint: mint, token_y_mint: SOLM });
+  const open = (p, o = K) => [
+    ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 100_000 }),
+    dlmmIx("initialize_bin_array", { index: new BN(-1) }, { lb_pair: new PublicKey(p), bin_array: Keypair.generate().publicKey, funder: K }),
+    dlmmIx("initialize_position", { lowerBinId: -5, width: 11 }, { payer: K, position: position.publicKey, lb_pair: new PublicKey(p), owner: o }),
+    createAssociatedTokenAccountIdempotentInstruction(K, kCoin, K, mint), createAssociatedTokenAccountIdempotentInstruction(K, wsol, K, SOLM),
+    SystemProgram.transfer({ fromPubkey: K, toPubkey: wsol, lamports: 1000 }), createSyncNativeInstruction(wsol),
+    dlmmIx("add_liquidity_by_strategy2", liq, tokens(p)), createCloseAccountInstruction(wsol, K, K),
+  ];
+  const out = (p, x, y) => [dlmmIx("remove_liquidity_by_range2", { fromBinId: -5, toBinId: 5, bpsToRemove: 10000, remainingAccountsInfo: { slices: [] } }, tokens(p, x, y)),
+    dlmmIx("claim_fee2", { minBinId: -5, maxBinId: 5, remainingAccountsInfo: { slices: [] } }, tokens(p, x, y))];
+  const P1 = [position];
+  return [
+    ["Router: open a position in the Router pool (as Morph's deploy builds it)", true, tx(...open(routerPool)), P1],
+    ["Router: withdraw, claim fees and close a position in the Router pool", true, tx(...out(routerPool), dlmmIx("close_position2", {}, { position: position.publicKey, sender: K, rent_receiver: K }), createCloseAccountInstruction(wsol, K, K)), []],
+    ["Router: open a position in the keeper's own pool (still allowed)", true, tx(...open(pool)), P1],
+    ["Router: send everything home to the owner", true, tx(createCloseAccountInstruction(wsol, K, K), createAssociatedTokenAccountIdempotentInstruction(K, oCoin, O, mint),
+      createTransferCheckedInstruction(kCoin, mint, oCoin, K, 5n, 6), createCloseAccountInstruction(kCoin, K, K), SystemProgram.transfer({ fromPubkey: K, toPubkey: O, lamports: 1000 })), []],
+    ["Router: open a position in a pool that isn't on the list", false, tx(...open(strangerPool)), P1],
+    ["Router: withdraw from a pool that isn't on the list", false, tx(...out(strangerPool)), []],
+    ["Router: withdraw from the Router pool into someone else's token accounts", false, tx(...out(routerPool, xCoin, xWsol)), []],
+    ["Router: open a position in the Router pool owned by someone else", false, tx(...open(routerPool, X)), P1],
+    ["Router: swap in the Router pool", false, tx(dlmmIx("swap2", { amountIn: new BN(1000), minAmountOut: new BN(0), remainingAccountsInfo: { slices: [] } }, { lb_pair: new PublicKey(routerPool), user_token_in: wsol, user_token_out: kCoin, user: K })), []],
+    ["Router: SOL to someone else", false, tx(SystemProgram.transfer({ fromPubkey: K, toPubkey: X, lamports: 1000 })), []],
+    ["Router: coin to someone else", false, tx(createAssociatedTokenAccountIdempotentInstruction(K, xCoin, X, mint), createTransferCheckedInstruction(kCoin, mint, xCoin, K, 5n, 6)), []],
+    ["Router: a Router pool open with a theft tacked on", false, tx(...open(routerPool), SystemProgram.transfer({ fromPubkey: K, toPubkey: X, lamports: 1000 })), P1],
+  ];
+}
+
+/** The Router self-test on Turnkey: a throwaway wallet made with one Router pool, signing only (nothing is sent). */
+export async function selftestRouter({ dir, cfg, say = console.log }) {
+  const key = loadTurnkeyKey(tkKeyFile(dir));
+  const owner = Keypair.generate().publicKey.toBase58(); // throwaway, never stored
+  say(`Router self-test: making a throwaway test keeper wallet with a Router pool (owner ${owner.slice(0, 4)}…, pools ${POOL.slice(0, 4)}… + ${OTHER_POOL.slice(0, 4)}…)`);
+  const w = await createKeeperWallet({ key, orgId: cfg.turnkeyOrgId, owner, pool: POOL, mintX: MORPH, mintY: SOL_MINT, routerPools: [OTHER_POOL] });
+  const bh = await new Connection(cfg.rpc).getLatestBlockhash().then((r) => r.blockhash).catch(() => "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi");
+  const results = await signCases({ key, w, cases: routerCases({ keeper: w.keeper, owner, bh }), say });
+  const pass = results.every((r) => r.ok);
+  const out = { pass, at: Date.now(), policyVersion: routerPolicyVersion(), testWallet: w.keeper, testSubOrg: w.subOrgId, results };
+  writeFileSync(selftestRouterFile(dir), JSON.stringify(out, null, 2), { mode: 0o600 });
+  say(pass ? `Router self-test passed: ${results.length} of ${results.length}. Hosted keepers may now offer the Multi-pool Router.` : `Router self-test FAILED: ${results.filter((r) => !r.ok).length} case(s) wrong.`);
+  return out;
+}
+
 /**
  * The hosted-keeper options this guardian can offer (reported in its heartbeat): "sniper" when the limit-order
- * self-test passed for the current limit-order policy, "dlmmPro" when the DLMM Pro one did. Hosted keepers themselves
+ * self-test passed for the current limit-order policy, "dlmmPro" when the DLMM Pro one did, "router" when the Router
+ * one did (a new file, so the Router stays off until turnkey-selftest-router passes here). Hosted keepers themselves
  * still need the main self-test (hostedEnabled).
  * Note: a limit-order self-test that already passed (its file is kept, and the limit-order policy is unchanged since
  * 1.3.x) counts as soon as 1.4.0 runs, so the Sniper shows on /run right away. To offer it only after a deliberate
@@ -412,5 +488,6 @@ export function hostedFeatures(dir) {
   return [
     ...(passed(selftestLimitOrdersFile(dir), limitOrderPolicyVersion()) ? ["sniper"] : []),
     ...(passed(selftestDlmmProFile(dir), dlmmProPolicyVersion()) ? ["dlmmPro"] : []),
+    ...(passed(selftestRouterFile(dir), routerPolicyVersion()) ? ["router"] : []),
   ];
 }

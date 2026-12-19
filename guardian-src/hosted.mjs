@@ -9,7 +9,7 @@ import bs58 from "bs58";
 import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, createCloseAccountInstruction, getMint } from "@solana/spl-token";
 import { coinRefusal, TOKEN } from "../netlify/lib/token22.mjs";
-import { hostedMessage, guardianMessage, cleanHostedOptions, hostedGenome, SIGN_WINDOW_MS } from "../netlify/lib/hosted.mjs";
+import { hostedMessage, guardianMessage, cleanHostedOptions, hostedGenome, SIGN_WINDOW_MS, ROUTER_MAX_POOLS, routerThin, routerPoolClosed } from "../netlify/lib/hosted.mjs";
 import { solWallPolicy } from "../netlify/lib/solwall.mjs";
 // Evolution 2 risk genes for a dev's own coin (scripts/export-policy.mjs), bundled into the guardian program
 import coinPolicy from "../site/policy/coin.json" with { type: "json" };
@@ -18,7 +18,7 @@ import { payOutSharedFees } from "./sharedfees.mjs";
 import { SOL_MINT, P, DLMM_PRO } from "./policy.mjs";
 import { policyVersion, selftestFile, hostedFeatures } from "./selftest.mjs";
 import { withdrawSequence, closeDlmm } from "./withdraw.mjs";
-import { ATLAS_ONE_ONLY } from "../netlify/lib/hosted.mjs";
+import { ATLAS_ONE_ONLY, ROUTER_NOT_WITH_ATLAS } from "../netlify/lib/hosted.mjs";
 import { cancelOrderTxs } from "./ordercancel.mjs";
 import { proClient, loadProPool, readPosition, buildClosePosition } from "../netlify/lib/dlmmpro.mjs";
 import { proGuard, checkProBatch } from "../keeper-src/dlmmproguard.mjs";
@@ -34,6 +34,8 @@ const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export const HOSTED_PRO_MAX_RANGES = 5;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Every DLMM pool a keeper wallet's policy names: its own pool, then the Router pools it was made with (if any). */
+export const poolsOf = (rec) => [rec.pool, ...(Array.isArray(rec.routerPools) ? rec.routerPools.filter((x) => B58.test(x) && x !== rec.pool).slice(0, ROUTER_MAX_POOLS) : [])];
 
 /** DLMM Pro requests signed with a resume, each once (id from the request's time): only on a wallet made with DLMM Pro
  * after Meteora's DLMM Pro upgrade (rec.proIdl), as hostedKeeperSettings runs them; an older DLMM Pro wallet is told why. */
@@ -130,15 +132,21 @@ export function hostedKeeperSettings(rec, { site, dir, coinPolicy = null }) {
   const sniper = lo && typeof rec.settings?.sniper === "boolean" ? { enabled: true, ...(rec.settings.sniper && !wall.solBelow ? {} : { windDown: true }) } : null;
   const req = (r, keys) => (r && typeof r.id === "string" && r.id ? Object.fromEntries(keys.filter((k) => r[k] != null).map((k) => [k, r[k]])) : null);
   const proOpen = pro ? req(rec.settings?.dlmmProOpen, ["id", "sol", "coin"]) : null, proClose = pro ? req(rec.settings?.dlmmProClose, ["id"]) : null;
+  // Multi-pool Router pools (only a keeper wallet made with them, rec.routerPools): the keeper's Backstop pool is the
+  // first of them (the Router moves value between the main pool and that pool, keeper-src/router.mjs), and the
+  // keeper's own transaction check takes no other pool (keeper-src/entry.mjs guardOpts). It stays on whatever the
+  // Router box says, so liquidity already in that pool keeps being looked after; the box turns the volume weighting
+  // on or off. Without them: exactly the settings it always had (no Backstop pool).
+  const rp = poolsOf(rec).slice(1);
   return {
     site, pool: rec.pool, coin: rec.coin, devWallet: rec.keeper,
     hosted: { keeper: rec.keeper, owner: rec.owner, subOrgId: rec.subOrgId, turnkeyKeyFile: tkKeyFile(dir), guardianKeyFile: join(dir, "guardian-key.json"),
-      ...(lo ? { limitOrders: true } : {}), ...(pro ? { dlmmPro: true, proPool: rec.proPool } : {}) },
+      ...(lo ? { limitOrders: true } : {}), ...(pro ? { dlmmPro: true, proPool: rec.proPool } : {}), ...(rp.length ? { routerPools: rp } : {}) },
     ...(sniper ? { sniper } : {}),
     ...(pro && !sniper ? { dlmmPro: { enabled: true, pool: rec.proPool, maxRanges: HOSTED_PRO_MAX_RANGES, ...(proOpen ? { open: proOpen } : {}), ...(proClose ? { close: proClose } : {}) } } : {}),
     checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 8, slippagePct: 1, // the downloadable keeper's defaults
     swarm: { enabled: true, generationMinutes: 60, netFitness: true }, jarvis: { enabled: true },
-    creatorFeesToPool: false, topUpAtSol: 0, marketMaker: { enabled: false }, backstopPool: { enabled: false }, lastStand: { enabled: false },
+    creatorFeesToPool: false, topUpAtSol: 0, marketMaker: { enabled: false }, backstopPool: rp.length ? { enabled: true, pool: rp[0] } : { enabled: false }, lastStand: { enabled: false },
     armor: { enabled: true, rangeRescue: true, rescuePerDay: 6, autoCompound: true, compoundAtSol: 0.03, compoundEveryHours: 3 },
     launchArmor: { enabled: true }, feeLadder: { enabled: false }, auto: { enabled: true, locked: [] },
     // pool economics: re-read every 6h; sets the next re-morph's width and side, never withdraws (keeper-src/econ.mjs)
@@ -218,6 +226,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     const out = {};
     if (options.genome != null) { const g = hostedGenome(options.genome); if (g) out.genome = g; }
     if (typeof options.router === "boolean") out.router = options.router;
+    if (options.routerPools) out.routerPools = options.routerPools;
     if (options.mix) out.mix = options.mix;
     if (options.deposit) out.deposit = options.deposit;
     if (typeof options.solBelow === "boolean") out.solBelow = options.solBelow;
@@ -243,7 +252,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     const mint = await getMint(conn, new PublicKey(coin), "confirmed", m.owner);
     const why = coinRefusal(coinProgram, mint.tlvData);
     if (why) throw new Error(why);
-    return { mintX, mintY, coin, coinProgram, decimals: mint.decimals };
+    return { mintX, mintY, coin, coinProgram, decimals: mint.decimals, binStep: lb.binStep, solReserve: mintX === SOL_MINT ? lb.reserveX : lb.reserveY };
   }
 
   // The Sniper / DLMM Pro asked for at enroll: refused (before any wallet is made) unless this guardian's self-test for
@@ -273,23 +282,55 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     return { limitOrders, proPool };
   }
 
+  // The Multi-pool Router's pools asked for at enroll, read on chain again here (not trusting the site): each a Meteora
+  // DLMM pool of exactly this pair (same coin and SOL, same order, so the same keeper token accounts and token
+  // programs) and the same bin step (the keeper places its bands there by the main pool's bin numbers), no farming rewards,
+  // enabled and activated, at least ROUTER_MIN_SOL SOL and ROUTER_MIN_SHARE of the main pool's SOL (solReserve) in its SOL
+  // reserve. Refused before any wallet is made
+  // unless this guardian's Router self-test passed. Returns the pools the new wallet's policy gets ([] for none).
+  async function routerChecks(opts, { pool, mintX, mintY, binStep, solReserve }) {
+    const rp = Array.isArray(opts.routerPools) ? opts.routerPools : [];
+    if (!rp.length) return [];
+    if (!hostedFeatures(dir).includes("router")) throw new Error("the Multi-pool Router isn't open for hosted keepers yet. Sign again without it.");
+    if (opts.router !== true || rp.length > ROUTER_MAX_POOLS || new Set(rp).size !== rp.length) throw new Error("the Router's pools don't fit");
+    if (opts.sniper === true || opts.dlmmPro) throw new Error(ROUTER_NOT_WITH_ATLAS);
+    const solOf = async (acct) => Number((await conn.getTokenAccountBalance(acct, "confirmed"))?.value?.amount) / 1e9;
+    const mainSol = await solOf(solReserve);
+    for (const x of rp) {
+      if (x === pool) throw new Error("the Router's other pool must be another pool");
+      const info = await conn.getAccountInfo(new PublicKey(x));
+      if (!info || info.owner.toBase58() !== P.DLMM) throw new Error("the Router's other pool isn't a Meteora DLMM pool");
+      const lb = decodeAccount(createProgram(conn), "lbPair", info.data);
+      if (lb.tokenXMint.toBase58() !== mintX || lb.tokenYMint.toBase58() !== mintY) throw new Error("the Router's other pool isn't the same coin/SOL pair");
+      if ((lb.rewardInfos || []).some((r) => r?.mint && !r.mint.equals(PublicKey.default))) throw new Error("pools with farming rewards aren't supported for hosted keepers yet");
+      if (Number(lb.binStep) !== Number(binStep)) throw new Error("the Router's other pool must have the same bin step as the main pool");
+      const closed = await routerPoolClosed(lb, () => conn.getSlot("confirmed"));
+      if (closed) throw new Error(`the Router's other pool ${closed}`);
+      const thin = routerThin(await solOf(mintX === SOL_MINT ? lb.reserveX : lb.reserveY), mainSol);
+      if (thin) throw new Error(`the Router's other pool ${thin}`);
+    }
+    return [...rp];
+  }
+
   async function create(k) {
     const at = signedBy(k, "enroll");
     // a request too old to trust (Guardian was down or busy): say so, so the owner can simply sign again
     if (!at) { if (k.signed?.action === "enroll") await report({ owner: k.owner, pool: k.pool, status: "failed", note: "Your request expired before Morph Guardian got to it. Sign again to make your keeper wallet." }); return; }
     try {
-      const { mintX, mintY, coin, coinProgram, decimals } = await readPoolMints(k.pool);
+      const { mintX, mintY, coin, coinProgram, decimals, binStep, solReserve } = await readPoolMints(k.pool);
       // Phase 8 (beta), opted in at enroll only: the keeper wallet gets the matching Turnkey rules, checked first
       const opts = signedOptions(k);
       const { limitOrders, proPool } = await atlasChecks(opts, { pool: k.pool, mintX, mintY, coin, coinProgram });
+      const routerPools = await routerChecks(opts, { pool: k.pool, mintX, mintY, binStep, solReserve });
       say(`hosted: making a Turnkey keeper wallet for ${k.owner.slice(0, 4)}… in ${k.pool.slice(0, 4)}…`);
       appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "create", owner: k.owner, pool: k.pool, at: Date.now() }) + "\n", { mode: 0o600 });
       const w = await createKeeperWallet({ key: tk, orgId: cfg.turnkeyOrgId, owner: k.owner, pool: k.pool, mintX, mintY, coinProgram,
-        ...(limitOrders ? { limitOrders: true } : {}), ...(proPool ? { dlmmPro: true, proPool } : {}),
+        ...(limitOrders ? { limitOrders: true } : {}), ...(proPool ? { dlmmPro: true, proPool } : {}), ...(routerPools.length ? { routerPools } : {}),
         onSubOrg: (subOrgId, keeper) => appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "sub-org", owner: k.owner, pool: k.pool, subOrgId, keeper, at: Date.now() }) + "\n") });
       // a new keeper deploys SOL only unless its owner signed another deposit choice
-      const { dlmmPro: _p, dlmmProOpen: _o, dlmmProClose: _c, ...kept } = opts;
+      const { dlmmPro: _p, dlmmProOpen: _o, dlmmProClose: _c, routerPools: _r, ...kept } = opts;
       saveRec({ owner: k.owner, pool: k.pool, mintX, mintY, coin, coinProgram, decimals, ...w, ...(limitOrders ? { limitOrders: true } : {}), ...(proPool ? { dlmmPro: true, proPool } : {}),
+        ...(routerPools.length ? { routerPools } : {}),
         createdAt: Date.now(), stopped: false, handled: at, settings: { ...kept, mix: opts.mix || "sol" } });
       await report({ owner: k.owner, pool: k.pool, status: "ready", keeper: w.keeper, subOrgId: w.subOrgId, note: "Send SOL to your keeper wallet to start." });
     } catch (e) {
@@ -354,8 +395,8 @@ export function startHosted({ dir, cfg, me, conn, say }) {
   }
   // fresh=: a query the CDN hasn't seen, so the answer is a new chain read, not the cached one (/api/positions is cached
   // for up to 40 seconds, which showed positions a withdrawal had just closed)
-  const positionsOf = async (rec) => {
-    const r = await fetch(`${cfg.site}/api/positions?pool=${rec.pool}&owner=${rec.keeper}&fresh=${Date.now()}`);
+  const positionsOf = async (rec, pool = rec.pool) => {
+    const r = await fetch(`${cfg.site}/api/positions?pool=${pool}&owner=${rec.keeper}&fresh=${Date.now()}`);
     if (!r.ok) throw new Error(`couldn't read the keeper's positions (${r.status})`);
     const j = await r.json();
     if (!Array.isArray(j.positions)) throw new Error("couldn't read the keeper's positions");
@@ -431,17 +472,18 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       listOrders: () => ordersOf(rec), cancelOrderTxs: (o) => cancelTxsOf(rec, o),
       listPro: () => proPositionsOf(rec), closeProTxs: (x) => closeProTxs(rec, x),
       // checked again (the site reads the chain), not assumed: every position must be gone before the tokens and SOL go home
-      closePositions: () => closeDlmm({
-        list: () => positionsOf(rec), send: (tx) => sendSigned(rec, tx), log: say,
+      // (in every pool the wallet's policy names: a Router wallet's other pool too)
+      closePositions: async () => { for (const pool of poolsOf(rec)) await closeDlmm({
+        list: () => positionsOf(rec, pool), send: (tx) => sendSigned(rec, tx), log: say,
         async build() {
-          const r = await fetch(`${cfg.site}/api/manage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool: rec.pool, owner: rec.keeper, action: "close" }) });
+          const r = await fetch(`${cfg.site}/api/manage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pool, owner: rec.keeper, action: "close" }) });
           const m = await r.json();
           // the site's own fresh chain read found nothing to close: an earlier read was behind (closeDlmm reads again)
           if (r.status === 404 && m.error === NO_POSITIONS) return null;
           if (!Array.isArray(m.txs)) throw new Error(m.error || "couldn't build the withdrawal");
           return m.txs.map((t) => Transaction.from(Buffer.from(t, "base64")));
         },
-      }),
+      }); },
       async tokensHome() {
         const tx = new Transaction();
         if (await conn.getAccountInfo(wsol)) tx.add(createCloseAccountInstruction(wsol, keeper, keeper));
@@ -501,8 +543,9 @@ export function startHosted({ dir, cfg, me, conn, say }) {
               const coinAta = getAssociatedTokenAddressSync(new PublicKey(rec.coin), keeper, true, new PublicKey(rec.coinProgram || TOKEN));
               return (await conn.getMultipleAccountsInfo([coinAta, getAssociatedTokenAddressSync(new PublicKey(SOL_MINT), keeper, true)], "confirmed")).some(Boolean);
             },
-            positions: () => positionsOf(rec), orders: () => ordersOf(rec), pro: () => proPositionsOf(rec),
-            checks: async () => { const m = await readPoolMints(k.pool); await atlasChecks(signedOptions(k), { pool: k.pool, ...m }); },
+            positions: async () => { const out = []; for (const pool of poolsOf(rec)) out.push(...(await positionsOf(rec, pool))); return out; },
+            orders: () => ordersOf(rec), pro: () => proPositionsOf(rec),
+            checks: async () => { const m = await readPoolMints(k.pool); await atlasChecks(signedOptions(k), { pool: k.pool, ...m }); await routerChecks(signedOptions(k), { pool: k.pool, ...m }); },
           });
           if (why) { say(`hosted: keeper ${rec.keeper?.slice(0, 4)}… kept: ${why}`); await back(why); continue; }
           renameSync(recFile(rec.owner, rec.pool), join(HDIR, `${rec.owner}_${rec.pool}.old-${Number(rec.createdAt) || Date.now()}.json`));
@@ -565,7 +608,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           // Pro (each once, by the request's time); the DLMM Pro pool is fixed at enroll. Anything else is dropped here.
           const sniperRefused = opts.sniper === true && rec.limitOrders !== true;
           if (rec.limitOrders !== true) delete opts.sniper;
-          delete opts.dlmmPro;
+          delete opts.dlmmPro; delete opts.routerPools; // (Router pools are fixed at enroll: rec.routerPools)
           const { proOpen, proClose, proRefused } = proRequests(rec, opts, rAt);
           delete opts.dlmmProOpen; delete opts.dlmmProClose;
           const sniperChanged = typeof opts.sniper === "boolean" && opts.sniper !== (rec.settings?.sniper === true);
