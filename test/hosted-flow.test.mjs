@@ -285,7 +285,7 @@ test("profit check: wired on /app (row line, Deploy's economics step) and /run",
   assert.match(app, /deployProfit\(econ\.input, posSol, legs\.length\)/);
   assert.match(run, /profitCheck\(\{ \.\.\.\(found as any\), tvlUsd: found\.tvl \}, depSol\)/);
   const fn = src("netlify/functions/hosted.mjs");
-  for (const f of ["volume24Usd", "fees24Usd", "solUsd", "hosted }"]) assert.ok(fn.includes(f), f);
+  for (const f of ["volume24Usd", "fees24Usd", "solUsd", "hosted, routerPools }"]) assert.ok(fn.includes(f), f);
 });
 
 // ---------------- live: /app?ca=&pool= ----------------
@@ -409,8 +409,8 @@ test("/run page: amount boxes start empty and unremembered; deposits go through 
   assert.match(run, /data-confirm="\$\{p\}">Confirm<\/button><button class="btn" type="button" data-cancel="\$\{p\}">Cancel<\/button>/);
   assert.match(html, /\.confirm\{[^}]*overflow-wrap:anywhere/);
   // Start: the status line in place, then the list every SETUP_POLL_MS until setupStep says done
-  assert.match(run, /const j = await sign\("enroll", pool\); watchSetup\(pool, j\?\.keeper\);/);
-  assert.match(run, /sign\("enroll", pool\)\.then\(\(j: any\) => watchSetup\(pool, j\?\.keeper\)\)/, "Sign again waits the same way");
+  assert.match(run, /const j = await sign\("enroll", pool\); watchSetup\(pool, j\?\.keeper, j\?\.note\);/);
+  assert.match(run, /sign\("enroll", pool\)\.then\(\(j: any\) => watchSetup\(pool, j\?\.keeper, j\?\.note\)\)/, "Sign again waits the same way");
   assert.match(run, /const waiting = setupTick\(list\);/);
   assert.match(run, /if \(busy\) timer = window\.setTimeout\(refresh, SETUP_POLL_MS\);/);
   assert.match(run, /scrollIntoView\(/);

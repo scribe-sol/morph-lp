@@ -293,11 +293,11 @@ test("options: only clean values; one of Sniper / DLMM Pro; the Sniper never wit
 
 test("the site offers Sniper / DLMM Pro only when the guardian's heartbeat says 1.4.0+ AND reports that feature", () => {
   assert.equal(ATLAS_GUARDIAN, "1.4.0");
-  assert.deepEqual(atlasReady(null), { sniper: false, dlmmPro: false });
-  assert.deepEqual(atlasReady({ version: "1.3.1", features: ["sniper", "dlmmPro"] }), { sniper: false, dlmmPro: false });
-  assert.deepEqual(atlasReady({ version: "1.4.0" }), { sniper: false, dlmmPro: false }, "a self-test that hasn't passed hides it");
-  assert.deepEqual(atlasReady({ version: "1.4.0", features: ["sniper"] }), { sniper: true, dlmmPro: false });
-  assert.deepEqual(atlasReady({ version: "1.10.2", features: ["dlmmPro", "sniper"] }), { sniper: true, dlmmPro: true });
+  assert.deepEqual(atlasReady(null), { sniper: false, dlmmPro: false, router: false });
+  assert.deepEqual(atlasReady({ version: "1.3.1", features: ["sniper", "dlmmPro"] }), { sniper: false, dlmmPro: false, router: false });
+  assert.deepEqual(atlasReady({ version: "1.4.0" }), { sniper: false, dlmmPro: false, router: false }, "a self-test that hasn't passed hides it");
+  assert.deepEqual(atlasReady({ version: "1.4.0", features: ["sniper"] }), { sniper: true, dlmmPro: false, router: false });
+  assert.deepEqual(atlasReady({ version: "1.10.2", features: ["dlmmPro", "sniper"] }), { sniper: true, dlmmPro: true, router: false });
   for (const v of ["", "1.4", "x.y.z", "1.4.0-beta", null]) assert.equal(versionAtLeast(v, "1.4.0"), false, String(v));
 });
 
@@ -449,11 +449,13 @@ test("withdraw: DLMM positions that a lagging read still lists are not a failure
 
 test("guardian: the withdrawal reads positions fresh, takes the site's 'no positions' as nothing to close, and logs a retry as a retry", () => {
   const src = readFileSync(new URL("../guardian-src/hosted.mjs", import.meta.url), "utf8");
-  assert.match(src, /\/api\/positions\?pool=\$\{rec\.pool\}&owner=\$\{rec\.keeper\}&fresh=\$\{Date\.now\(\)\}/);
-  assert.match(src, /closePositions: \(\) => closeDlmm\(\{/);
+  assert.match(src, /const positionsOf = async \(rec, pool = rec\.pool\) => \{/);
+  assert.match(src, /\/api\/positions\?pool=\$\{pool\}&owner=\$\{rec\.keeper\}&fresh=\$\{Date\.now\(\)\}/);
+  // every pool the wallet's policy names (a Router wallet's other pool too), each closed and read again
+  assert.match(src, /closePositions: async \(\) => \{ for \(const pool of poolsOf\(rec\)\) await closeDlmm\(\{\n        list: \(\) => positionsOf\(rec, pool\),/);
   assert.match(src, /if \(r\.status === 404 && m\.error === NO_POSITIONS\) return null;/);
   // the same close transactions as before: /api/manage's "close", each sent as built
-  assert.match(src, /body: JSON\.stringify\(\{ pool: rec\.pool, owner: rec\.keeper, action: "close" \}\)/);
+  assert.match(src, /body: JSON\.stringify\(\{ pool, owner: rec\.keeper, action: "close" \}\)/);
   assert.match(src, /return m\.txs\.map\(\(t\) => Transaction\.from\(Buffer\.from\(t, "base64"\)\)\);/);
   const manage = readFileSync(new URL("../netlify/lib/manage.mjs", import.meta.url), "utf8");
   const said = src.match(/const NO_POSITIONS = "([^"]+)";/)[1];

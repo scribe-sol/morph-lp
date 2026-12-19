@@ -265,7 +265,7 @@ test("bad input is refused", () => {
 test("compileShape caps the search size (keeps a Netlify function inside its time limit)", () => {
   const w = Array.from({ length: 30_000 }, (_, i) => 1 + (i % 7));
   assert.throws(() => compileShape({ weights: w, binStepBps: 1, tickSpacing: 1, currentTick: 0, maxAtoms: 20_000 }), /maxAtoms/);
-  const t = Date.now();
-  compileShape({ weights: w, binStepBps: 1, tickSpacing: 1, currentTick: 0, maxAtoms: 2000 });
-  assert.ok(Date.now() - t < 5000);
+  // the cap itself, not the wall time (a busy machine took 4 s of the 5 s that was asserted): the search is O(45 * atoms^2)
+  const c = compileShape({ weights: w, binStepBps: 1, tickSpacing: 1, currentTick: 0, maxAtoms: 2000 });
+  assert.ok(c.atoms <= 2000 && c.columns > 2000, `${c.atoms} atoms from ${c.columns} columns`);
 });

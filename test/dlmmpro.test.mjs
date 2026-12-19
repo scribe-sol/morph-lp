@@ -244,6 +244,17 @@ test("who may open: permissionless passes; creator-only, switched off and not-ye
   assert.match(await proOpenRefusal(client, await gatedPool({ poolStatus: 1 << sdk.PoolStatus.AddLiquidity })), /switched off/);
   assert.equal(await proOpenRefusal(client, await gatedPool({ poolStatus: 1 << sdk.PoolStatus.Swap })), null, "swaps paused doesn't stop adding");
 
+  // at enroll (notes given): not open YET is taken with a note; switched off and unknown modes are still refused
+  const enrollCheck = async (o) => { const notes = []; return { why: await proOpenRefusal(client, await gatedPool(o), null, notes), notes }; };
+  assert.deepEqual(await enrollCheck({ activations: [curve(true), timed(1_800_003_600)] }), { why: null, notes: ["That DLMM Pro pool isn't open for new liquidity yet (opens 2027-01-15 09:00 UTC); your keeper can open there once it is."] });
+  assert.deepEqual(await enrollCheck({ activations: [open, curve(false)] }), { why: null, notes: ["That DLMM Pro pool isn't open for new liquidity yet (opens once its launch target is reached); your keeper can open there once it is."] });
+  assert.deepEqual(await enrollCheck({ activationType: 0, activations: [open, timed(5_001)] }), { why: null, notes: ["That DLMM Pro pool isn't open for new liquidity yet (opens at slot 5001); your keeper can open there once it is."] });
+  assert.deepEqual(await enrollCheck({ activations: [open, timed(1_799_999_999)] }), { why: null, notes: [] });
+  assert.match((await enrollCheck({ poolStatus: 1 << sdk.PoolStatus.AddLiquidity })).why, /switched off/);
+  assert.match((await enrollCheck({ activations: [open, { activationMode: 9, data: Array(15).fill(0) }] })).why, /limits who can add liquidity/);
+  // a clock that can't be read is marked as such (the API says "try again", not "check the address")
+  await assert.rejects(proOpenRefusal(proClient(mockConn()), await gatedPool({ activations: [open, timed(5)] })), (e) => e.clock === true);
+
   // the builder refuses before building anything, so a keeper logs why and sends nothing
   const w = await world();
   w.conn.set(w.pool, acct(DLMM_PRO_PROGRAM_ID, await gatedPool({ activations: [open, curve(false)] })));

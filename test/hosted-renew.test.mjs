@@ -12,9 +12,10 @@ import { Keypair } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519";
 import { build } from "esbuild";
 import bs58 from "bs58";
-import { hostedMessage, guardianMessage, cleanHostedOptions, renewsKeeper, SIGN_WINDOW_MS, NEW_WALLET_GUARDIAN, NEW_WALLET_NOT_YET, SNIPER_NEEDS_NEW_WALLET } from "../netlify/lib/hosted.mjs";
+import { hostedMessage, guardianMessage, cleanHostedOptions, renewsKeeper, SIGN_WINDOW_MS, NEW_WALLET_GUARDIAN, NEW_WALLET_NOT_YET, SNIPER_NEEDS_NEW_WALLET, ROUTER_GUARDIAN, versionAtLeast } from "../netlify/lib/hosted.mjs";
 import { canArchive, prepareArchive, startHosted } from "../guardian-src/hosted.mjs";
 import { Connection } from "@solana/web3.js";
+import BN from "bn.js";
 import { proClient } from "../netlify/lib/dlmmpro.mjs";
 
 const SOL = "So11111111111111111111111111111111111111112", TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
@@ -65,7 +66,8 @@ test("guardian: archived record is renamed out of the way (never loaded, run or 
   assert.equal((src.match(/stopped: true, withdrawn: false/g) || []).length, 2, "withdraw start and an expired withdraw");
   assert.match(src, /stopped: false, withdrawn: false, handled: rAt/);
   const g = readFileSync(new URL("../guardian-src/guardian.mjs", import.meta.url), "utf8").match(/const VERSION = "([^"]+)";/)[1];
-  assert.equal(g, NEW_WALLET_GUARDIAN, "the site waits for this guardian version");
+  assert.ok(versionAtLeast(g, NEW_WALLET_GUARDIAN), "the site waits for this guardian version");
+  assert.equal(g, ROUTER_GUARDIAN, "the site's Router gate waits for this guardian version");
 });
 
 // ---------------- /api/hosted (Netlify blobs and the chain mocked) ----------------
@@ -86,7 +88,8 @@ const mock = { name: "mocks", setup(b) {
   b.onLoad({ filter: /^dlmm$/, namespace: "mock" }, () => ({ contents: `export class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
     export const handle = (fn) => async (req) => { try { return new Response(JSON.stringify(await fn(req))); } catch (e) { return new Response(JSON.stringify({ error: e.message }), { status: e instanceof HttpError ? e.status : 502 }); } };
     const b58 = (s) => ({ toBase58: () => s });
-    export const connection = async () => ({ getBalance: async () => 1e9, getAccountInfo: async (p) => (p.toBase58() === "${PRO}" ? { owner: b58("${DLMM_PRO}"), data: Buffer.from("${PRO_DATA}", "base64") } : null) });
+    export const connection = async () => ({ getBalance: async () => 1e9, getAccountInfo: async (p) => (p.toBase58() === "${PRO}" ? { owner: b58("${DLMM_PRO}"), data: globalThis.__rwPro || Buffer.from("${PRO_DATA}", "base64") }
+      : p.toBase58() === "SysvarC1ock11111111111111111111111111111111" ? globalThis.__rwClock || null : null) });
     export const loadPool = async () => ({ dlmm: { tokenX: { publicKey: b58("${COIN}"), owner: b58("${TOKEN}"), mint: {} }, tokenY: { publicKey: b58("${SOL}"), owner: b58("${TOKEN}"), mint: {} } } });
     export const withPriority = (tx) => tx;`, loader: "js" }));
 } };
@@ -195,7 +198,7 @@ test("api: a first enroll is unchanged (no old list, nothing carried)", async ()
 
 test("/run: Start again with the Sniper / DLMM Pro ticked asks for a new keeper wallet; earlier keeper wallets are listed read-only", () => {
   const src = readFileSync(new URL("../site/run.ts", import.meta.url), "utf8");
-  assert.match(src, /const renewing = \(pool: string\) => renewsKeeper\(keepers\.find\(\(x\) => x\.pool === pool\), \{ sniper: atlas\.sniper && !!sniperBox\(\)\?\.checked, dlmmPro: atlas\.dlmmPro && !!proBox\(\)\?\.checked \}\);/);
+  assert.match(src, /const renewing = \(pool: string\) => renewsKeeper\(keepers\.find\(\(x\) => x\.pool === pool\), \{ sniper: atlas\.sniper && !!sniperBox\(\)\?\.checked, dlmmPro: atlas\.dlmmPro && !!proBox\(\)\?\.checked, routerPools: routerPoolsFor\(pool\) \}\);/);
   assert.match(src, /if \(kind === "resume" && renewing\(pool\)\) \{\n    if \(!confirm\(RENEW_CONFIRM\)\) return;/);
   // the main Start button asks the same before a new keeper wallet is made
   assert.match(src, /async function enroll\(\) \{[^]*?if \(renewing\(pool\) && !confirm\(RENEW_CONFIRM\)\) return;\n  if \(btn\) btn\.disabled = true;/);
@@ -203,9 +206,39 @@ test("/run: Start again with the Sniper / DLMM Pro ticked asks for a new keeper 
   // a new keeper wallet's Router / SOL-only wall are compared with "off", not with the old wallet's settings
   assert.match(src, /if \(want !== \(!fresh && routerOf\(pool\)\)\) out\.router = want;/);
   assert.match(src, /if \(want !== \(!fresh && wallOf\(pool\)\)\) out\.solBelow = want;/);
-  assert.match(src, /const j = await sign\("enroll", pool\); watchSetup\(pool, j\?\.keeper\);/);
+  assert.match(src, /const j = await sign\("enroll", pool\); watchSetup\(pool, j\?\.keeper, j\?\.note\);/);
   assert.match(src, /Earlier keeper wallet <a href="https:\/\/solscan\.io\/account\/\$\{esc\(o\.keeper\)\}"/);
   assert.match(src, /<a href="\/me\?wallet=\$\{esc\(o\.keeper\)\}">positions<\/a>/);
+});
+
+test("api: enroll with a DLMM Pro pool that isn't open yet is taken with a note; switched off is refused; a clock read that fails says try again", async () => {
+  const sdk = (await import("../netlify/lib/dlmmpro-sdk.cjs")).default;
+  // a pool with the ActivationAccess extension: open slot + TimeBased add point at 1_800_003_600 (2027-01-15 09:00 UTC)
+  const timed = sdk.timeBasedActivationParameters({ swapPoint: new BN(1_800_003_600), addLiquidityPoint: new BN(1_800_003_600), removeLiquidityPoint: new BN(1_800_003_600) });
+  const gated = async (poolStatus = 0) => {
+    const o = proCoder.decode("pool", Buffer.from(PRO_DATA, "base64"));
+    Object.assign(o, { poolStatus, activationType: 1, extensions: 1 << sdk.PoolExtension.ActivationAccess });
+    const acts = [sdk.openActivationParameters(), timed].map((a) => Buffer.from([a.activationMode, ...a.data]));
+    return Buffer.concat([await proCoder.encode("pool", o), Buffer.alloc(96), ...acts]);
+  };
+  const clock = Buffer.alloc(40); clock.writeBigInt64LE(1_800_000_000n, 32);
+  const k = Keypair.generate(), pool = pk();
+  try {
+    globalThis.__rwPro = await gated(); globalThis.__rwClock = { data: clock };
+    const r = await api(signedReq(k, pool, "enroll", { dlmmPro: PRO, mix: "sol" }));
+    assert.equal(r.status, 200, JSON.stringify(r.j));
+    assert.equal(r.j.note, "That DLMM Pro pool isn't open for new liquidity yet (opens 2027-01-15 09:00 UTC); your keeper can open there once it is.");
+    assert.equal(stored(k.publicKey.toBase58(), pool).settings.dlmmPro, PRO);
+    globalThis.__rwPro = await gated(1 << sdk.PoolStatus.AddLiquidity);
+    const off = await api(signedReq(Keypair.generate(), pk(), "enroll", { dlmmPro: PRO, mix: "sol" }));
+    assert.equal(off.status, 400); assert.match(off.j.error, /switched off/);
+    globalThis.__rwPro = await gated(); globalThis.__rwClock = null;
+    const t = await api(signedReq(Keypair.generate(), pk(), "enroll", { dlmmPro: PRO, mix: "sol" }));
+    assert.equal(t.status, 503); assert.match(t.j.error, /Couldn't read the network clock just now/); assert.doesNotMatch(t.j.error, /Check the address/);
+    // an open pool: no note
+    globalThis.__rwPro = null;
+    assert.equal((await api(signedReq(Keypair.generate(), pk(), "enroll", { dlmmPro: PRO, mix: "sol" }))).j.note, undefined);
+  } finally { globalThis.__rwPro = null; globalThis.__rwClock = null; }
 });
 
 // ---------------- refusals: the old keeper wallet is handed back intact ----------------
@@ -256,6 +289,19 @@ test("api: the guardian hands the old keeper wallet back (refused archive): the 
   // the refused enroll posted again is not a renewal any more (the keeper isn't "withdrawn"): nothing changes
   const before = raw(owner, pool);
   assert.equal((await api({ ...enrolled.signed })).status, 409); assert.equal(raw(owner, pool), before);
+
+  // a refusal with nothing left in the old wallet (expired, the new wallet's checks): it stays "withdrawn" with the note,
+  // so a new request makes the new wallet without another withdraw (the guardian's own record stays stopped + withdrawn)
+  for (const why of ["Your request expired before Morph Guardian got to it. Your keeper wallet is unchanged; no new one was made.", "No new keeper wallet was made: not a Meteora DLMM pool"]) {
+    const a = keeper("withdrawn");
+    assert.equal((await api(signedReq(a.k, a.pool, "enroll", { sniper: true, mix: "sol" }))).status, 200);
+    assert.equal((await api(gUpdate({ owner: a.owner, pool: a.pool, status: "failed", keeper: a.kw, note: why }))).status, 200);
+    const back = stored(a.owner, a.pool);
+    assert.equal(back.status, "withdrawn"); assert.equal(back.note, why); assert.equal(back.keeper, a.kw); assert.equal(back.request, null);
+    assert.equal((await api(signedReq(a.k, a.pool, "enroll", { sniper: true, mix: "sol" }, back.signed.at + 1))).status, 200);
+    const again = stored(a.owner, a.pool);
+    assert.equal(again.status, "creating"); assert.equal(again.keeper, undefined); assert.equal(again.old.at(-1).keeper, a.kw);
+  }
 
   // with earlier keeper wallets: only the last one comes back, the others stay listed
   const b = keeper("withdrawn"), older = { keeper: pk(), status: "withdrawn", createdAt: 1, updatedAt: 2 };
