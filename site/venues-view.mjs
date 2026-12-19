@@ -55,12 +55,18 @@ export function marketsLineHtml(m, esc = escHtml) {
   return `<p class="mkts small mute" style="margin:6px 0 0">${grad}${grad && bits.length ? " " : ""}${bits.join(" · ")}</p>`;
 }
 
+/** A row the hidden Atlas beta may deploy on: a Raydium CLMM or Orca coin/SOL pool that Solana vouched for. */
+export const atlasEligible = (r) => !!r && !!addr(r.pool) && r.readOnly === true && r.checked === "chain" && r.quote === "SOL" && (r.venue === "raydium-clmm" || r.venue === "orca");
+
 const VERDICT = { good: "fees look good", thin: "fees are thin", poor: "fees too low", unknown: "no estimate" };
 /**
  * /live's "Where it trades" panel from an /api/venues answer. currentPool: the pool this page shows (marked "this page").
  * Raydium CLMM and Orca rows say plainly that they're read-only. Returns HTML.
+ * atlas: true (the page's ?atlas=1, a hidden beta until a small real-money test) adds "Deploy Morph shape here (beta)"
+ * to verified coin/SOL Raydium CLMM and Orca rows (site/atlas-deploy.ts handles the click). Without it the HTML is
+ * exactly what it was before (test/venue-raydium.test.mjs checks this).
  */
-export function venuesPanelHtml(v, { currentPool = "", esc = escHtml } = {}) {
+export function venuesPanelHtml(v, { currentPool = "", esc = escHtml, atlas = false } = {}) {
   if (!v || typeof v !== "object" || !Array.isArray(v.venues)) return `<p class="mute">Couldn't read this coin's markets just now.</p>`;
   const out = [];
   const g = graduationText(v.graduation);
@@ -77,7 +83,8 @@ export function venuesPanelHtml(v, { currentPool = "", esc = escHtml } = {}) {
     const what = [r.feePct != null && Number.isFinite(Number(r.feePct)) ? `${esc(Number(r.feePct))}% fee` : "", r.binStep ? `bin step ${esc(r.binStep)}` : "", r.tickSpacing ? `tick spacing ${esc(r.tickSpacing)}` : ""].filter(Boolean).join(", ");
     const tags = [pool === currentPool ? "this page" : "", r.morph ? "Morph" : "", r.curve ? "launch curve" : "", r.readOnly ? "read-only: Morph doesn't deploy here yet" : ""].filter(Boolean).map((t) => `<small class="mute">(${esc(t)})</small>`).join(" ");
     const est = r.readOnly && r.profit && r.profit.feesPerDaySol != null ? `~${esc(solPlain(r.profit.feesPerDaySol))} SOL/day for 1 SOL (${esc(VERDICT[r.profit.verdict] || VERDICT.unknown)})` : "";
-    return `<tr><td>${esc(r.label || "Other")} ${tags}</td><td>${esc(usdPlain(r.tvlUsd))}</td><td>${r.volume24hUsd != null ? esc(usdPlain(r.volume24hUsd)) : "?"}</td><td class="mute">${what}${what && est ? " · " : ""}${est}</td><td><a href="https://solscan.io/account/${pool}" target="_blank" rel="noopener">${pool.slice(0, 4)}…${pool.slice(-4)}</a></td></tr>`;
+    const act = atlas && atlasEligible(r) ? ` <button type="button" class="btn" data-atlas-pool="${pool}" data-atlas-venue="${r.venue === "orca" ? "orca" : "raydium"}">Deploy Morph shape here (beta)</button>` : "";
+    return `<tr><td>${esc(r.label || "Other")} ${tags}${act}</td><td>${esc(usdPlain(r.tvlUsd))}</td><td>${r.volume24hUsd != null ? esc(usdPlain(r.volume24hUsd)) : "?"}</td><td class="mute">${what}${what && est ? " · " : ""}${est}</td><td><a href="https://solscan.io/account/${pool}" target="_blank" rel="noopener">${pool.slice(0, 4)}…${pool.slice(-4)}</a></td></tr>`;
   }).join("");
   if (rows) out.push(`<table class="pos" style="margin-top:8px"><thead><tr><th>Market</th><th>Liquidity</th><th>Traded 24h</th><th>Details</th><th>Pool</th></tr></thead><tbody>${rows}</tbody></table>`);
   if (v.venues.some((r) => r && r.readOnly)) out.push(`<p class="mute small" style="margin:6px 0 0">Raydium CLMM and Orca pools are shown read-only. The fee estimate uses the same simple model as Discover (your share of the pool's last 24h fees, minus running costs) and leaves out price moves.</p>`);
