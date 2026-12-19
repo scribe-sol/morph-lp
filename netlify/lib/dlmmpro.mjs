@@ -74,6 +74,38 @@ export async function loadProPool(client, pool) {
   };
 }
 
+/**
+ * Why a wallet can't open (add liquidity) in this DLMM Pro pool, or null. data: the pool account's raw data;
+ * who: the wallet that would add (null for a keeper wallet not made yet). Mirrors the program's gate, which fails with
+ * InvalidActivationAccess (6040) and which the SDK copies for swaps (validatePoolCanSwap): adding is refused when the
+ * pool's status bit AddLiquidity is set (switched off), or when the pool has the ActivationAccess extension, the wallet
+ * isn't its whitelisted_add_liquidity, and an activation slot says not yet (BondingCurve: until the launch target is
+ * reached; TimeBased: before its add-liquidity point). The SDK doesn't export its activation handlers, so the two
+ * rules are read here from the same bytes (src/activation/*).
+ */
+export async function proOpenRefusal(client, data, who = null) {
+  const pick = "Pick another DLMM Pro pool for this coin.";
+  const st = client.program.coder.accounts.decode("pool", data);
+  if (st.poolStatus & (1 << sdk.PoolStatus.AddLiquidity)) return `That DLMM Pro pool has adding liquidity switched off, so your keeper can't open there. ${pick}`;
+  if (!sdk.isSupportExtension(st.extensions, sdk.PoolExtension.ActivationAccess)) return null;
+  const { activation } = sdk.decodePoolExtensionsFromData(data);
+  if (who && activation.whitelistedAddLiquidity.equals(pk(who, "wallet"))) return null;
+  for (const a of activation.activations) {
+    const d = Buffer.from(a.data);
+    if (a.activationMode === sdk.ActivationMode.Open) continue;
+    if (a.activationMode === sdk.ActivationMode.BondingCurve && d[0] === 1) continue; // isReachTarget
+    if (a.activationMode === sdk.ActivationMode.BondingCurve) return `That DLMM Pro pool only lets its creator add liquidity until its launch target is reached, so your keeper can't open there. ${pick}`;
+    if (a.activationMode !== sdk.ActivationMode.TimeBased) return `That DLMM Pro pool limits who can add liquidity, so your keeper can't open there. ${pick}`;
+    const at = d.readUIntLE(5, 5); // addLiquidityPoint (40 bits)
+    const clock = await sdk.readClock(client.connection);
+    const bySlot = st.activationType === sdk.ActivationType.Slot;
+    if ((bySlot ? clock.slot : clock.timestamp).gte(new BN(at))) continue;
+    const when = bySlot ? "" : ` (it opens ${new Date(at * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC)`;
+    return `That DLMM Pro pool isn't open for new liquidity yet${when}, so your keeper can't open there. ${pick}`;
+  }
+  return null;
+}
+
 // ---------- self-contained pieces ----------
 
 // The SDK adds "create my token account" only when it is missing at build time, and closes the wrapped-SOL account
@@ -206,6 +238,8 @@ export async function buildOpenPosition({ client: given, pool, owner, nftMint, c
   if (budX.isZero() && budY.isZero()) throw new Error("nothing to deposit");
   if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 1000) throw new Error("slippageBps must be 0..1000");
   const p = await loadProPool(client, pool);
+  const closed = await proOpenRefusal(client, await client.state.getAccountData(pool), owner);
+  if (closed) { const e = new Error(closed); e.code = "POOL_ACCESS"; throw e; }
   const ranges = compiled?.ranges;
   validateRanges(ranges, p.tickSpacing);
   if (ranges.some((r) => r.weight === undefined)) throw new Error("ranges need weights (compileShape output)");
