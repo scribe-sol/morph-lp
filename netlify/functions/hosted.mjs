@@ -21,6 +21,7 @@ import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentIn
 import { coinRefusal, TOKEN } from "../lib/token22.mjs";
 import { connection, handle, HttpError, loadPool, withPriority } from "../lib/dlmm.mjs";
 import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
+import { proClient, proOpenRefusal } from "../lib/dlmmpro.mjs";
 import { SOL_WALL_NEEDS_SOL, SOL_WALL_NOT_YET, guardianHasSolWall } from "../lib/solwall.mjs";
 import { hostedMessage, guardianMessage, cleanHostedOptions, hostedSettingsSummary, HOSTED_ACTIONS, HOSTED_OPEN, SIGN_WINDOW_MS, STATUSES,
   atlasReady, ATLAS_NOT_YET, SNIPER_NEEDS_NEW_WALLET, SNIPER_NOT_WITH_WALL } from "../lib/hosted.mjs";
@@ -206,6 +207,9 @@ export default handle(async (req) => {
       if (options.dlmmPro === pool) throw new HttpError(400, "The DLMM Pro pool must be a DLMM Pro pool, not this pool.");
       const info = await conn0.getAccountInfo(new PublicKey(options.dlmmPro)).catch(() => null);
       if (!info || info.owner.toBase58() !== DLMM_PRO_PROGRAM) throw new HttpError(400, "That isn't a Meteora DLMM Pro pool.");
+      // the keeper wallet isn't made yet, so it can't be the pool's whitelisted wallet
+      const closed = await proOpenRefusal(proClient(conn0), info.data).catch(() => "Couldn't read that DLMM Pro pool. Check the address and try again.");
+      if (closed) throw new HttpError(400, closed);
     }
     // what the new keeper wallet is made with (a retry after a failed one starts from this request alone)
     if (settings) {
