@@ -9,6 +9,9 @@
 //      puts in ({ sol, coin, price, at }). solBelow: the opt-in SOL-only wall, true / false only (its settings are
 //      fixed in lib/solwall.mjs). A resume on a running keeper changes its settings. All are part of the signed
 //      message; the guardian checks that signature itself.
+//      sniper / dlmmPro / dlmmProOpen / dlmmProClose (Phase 8, beta): the Sniper on or off, a DLMM Pro pool (enroll only:
+//      it goes into the keeper wallet's Turnkey policy), and one-off DLMM Pro open / close requests. Taken only once
+//      Morph Guardian's heartbeat says it runs 1.4.0 or later and reports that feature (lib/hosted.mjs atlasReady).
 // POST /api/hosted { update: {...}, gsig }                   an update signed by the guardian key
 import { getStore } from "@netlify/blobs";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -19,7 +22,8 @@ import { coinRefusal, TOKEN } from "../lib/token22.mjs";
 import { connection, handle, HttpError, loadPool, withPriority } from "../lib/dlmm.mjs";
 import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
 import { SOL_WALL_NEEDS_SOL, SOL_WALL_NOT_YET, guardianHasSolWall } from "../lib/solwall.mjs";
-import { hostedMessage, guardianMessage, cleanHostedOptions, hostedSettingsSummary, HOSTED_ACTIONS, HOSTED_OPEN, SIGN_WINDOW_MS, STATUSES } from "../lib/hosted.mjs";
+import { hostedMessage, guardianMessage, cleanHostedOptions, hostedSettingsSummary, HOSTED_ACTIONS, HOSTED_OPEN, SIGN_WINDOW_MS, STATUSES,
+  atlasReady, ATLAS_NOT_YET, SNIPER_NEEDS_NEW_WALLET, SNIPER_NOT_WITH_WALL } from "../lib/hosted.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const SOL = "So11111111111111111111111111111111111111112";
@@ -31,6 +35,9 @@ const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig)
 const key = (owner, pool) => `${owner}:${pool}`;
 // whether Morph Guardian (its last signed heartbeat, functions/guardian.mjs) runs a version that knows the SOL-only wall
 const solWallReady = async () => guardianHasSolWall((await getStore({ name: "guardian" }).get("beat", { type: "json" }).catch(() => null))?.version);
+// which Phase 8 options (Sniper, DLMM Pro) Morph Guardian can take for hosted keepers: { sniper, dlmmPro }
+const atlasNow = async () => atlasReady(await getStore({ name: "guardian" }).get("beat", { type: "json" }).catch(() => null));
+const DLMM_PRO_PROGRAM = "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n";
 // what anyone may see about a hosted keeper (the Turnkey sub-organization id is kept off the public list)
 const pub = (r) => r && ({ owner: r.owner, pool: r.pool, mintX: r.mintX, mintY: r.mintY, status: r.status, keeper: r.keeper || null,
   createdAt: r.createdAt, updatedAt: r.updatedAt, note: r.note || "", request: r.request || null, settings: r.settings || null });
@@ -73,7 +80,7 @@ export default handle(async (req) => {
       return { pool: p.address, name: p.name, tvl: Number(p.tvl) || 0, binStep: p.pool_config?.bin_step, baseFeePct: p.pool_config?.base_fee_pct, symbol: (p.token_x?.address === find ? p.token_x : p.token_y)?.symbol || "", price,
         // pool activity for the profit estimate on /app (USD, from Meteora's data service; null when it doesn't say)
         volume24Usd: num(p.volume?.["24h"]), fees24Usd: lpFees(num(p.fees?.["24h"]), num(p.protocol_fees?.["24h"])), solUsd: num(solTok?.price),
-        solWall: await solWallReady(), hosted };
+        solWall: await solWallReady(), atlas: await atlasNow(), hosted };
     }
     // an unsigned deposit for the owner's wallet: SOL (and coin) from the owner to their own keeper wallet, nothing else
     if (u.searchParams.get("deposit")) {
@@ -105,7 +112,7 @@ export default handle(async (req) => {
     if (owner) {
       if (!B58.test(owner)) throw new HttpError(400, "bad wallet");
       const { blobs } = await store.list({ prefix: `${owner}:` });
-      return { keepers: (await Promise.all(blobs.map((b) => store.get(b.key, { type: "json" })))).filter(Boolean).map(pub), solWall: await solWallReady() };
+      return { keepers: (await Promise.all(blobs.map((b) => store.get(b.key, { type: "json" })))).filter(Boolean).map(pub), solWall: await solWallReady(), atlas: await atlasNow() };
     }
     if (u.searchParams.get("guardian")) {
       const { blobs } = await store.list();
@@ -147,6 +154,12 @@ export default handle(async (req) => {
   if (!verify(hostedMessage(action, { owner, pool, at, ...options }), String(sig || ""), owner)) throw new HttpError(401, "The signature doesn't match your wallet.");
   // the SOL-only wall switch (on or off) only once the guardian checks signatures with its line in them
   if (options.solBelow !== undefined && !(await solWallReady())) throw new HttpError(409, SOL_WALL_NOT_YET);
+  // Phase 8 options only once the guardian signs-checks them and its self-test for that policy passed
+  const wantsSniper = options.sniper !== undefined, wantsPro = !!options.dlmmPro || !!options.dlmmProOpen || !!options.dlmmProClose;
+  if (wantsSniper || wantsPro) {
+    const ready = await atlasNow();
+    if ((wantsSniper && !ready.sniper) || (wantsPro && !ready.dlmmPro)) throw new HttpError(409, ATLAS_NOT_YET);
+  }
   const k = key(owner, pool), cur = await store.get(k, { type: "json" });
   // a start must be newer than the last request taken for this keeper: a signed request is public (the guardian list)
   // and good for 10 minutes, so without this anyone could post an older one again and undo a newer choice (e.g. turn
@@ -155,9 +168,20 @@ export default handle(async (req) => {
   if (action !== "withdraw" && cur?.signed && at <= Number(cur.signed.at)) throw new HttpError(409, "A newer request for this keeper is already in. Nothing was changed.");
   // the SOL-only wall with what the keeper will run after this request: never on a tokens-only keeper (no SOL to build it)
   if ((options.solBelow ?? cur?.settings?.solBelow) === true && (options.mix ?? cur?.settings?.mix) === "token") throw new HttpError(400, SOL_WALL_NEEDS_SOL);
+  // the Sniper never next to the SOL-only wall (with what the keeper will run after this request)
+  if ((options.sniper ?? cur?.settings?.sniper) === true && (options.solBelow ?? cur?.settings?.solBelow) === true) throw new HttpError(400, SNIPER_NOT_WITH_WALL);
+  if (action === "enroll" && (options.dlmmProOpen || options.dlmmProClose)) throw new HttpError(400, "Ask for a DLMM Pro open or close once your keeper wallet is made.");
+  if (action === "resume") {
+    if (options.dlmmPro) throw new HttpError(400, "The DLMM Pro pool is set when the keeper wallet is made; it can't be changed.");
+    if (options.sniper === true && cur?.settings?.sniperWallet !== true) throw new HttpError(400, SNIPER_NEEDS_NEW_WALLET);
+    if ((options.dlmmProOpen || options.dlmmProClose) && !cur?.settings?.dlmmPro) throw new HttpError(400, "This keeper wallet was made without DLMM Pro.");
+  }
   const signed = { action, owner, pool, at, sig, ...options };
   // what the site shows about the chosen options (the guardian keeps its own copy from the signed request)
   const settings = Object.keys(options).length ? { ...(cur?.settings || {}), ...hostedSettingsSummary(options) } : cur?.settings || null;
+  // a one-off DLMM Pro request is shown with its own time (the guardian takes it once, by that time)
+  if (settings && options.dlmmProOpen) { settings.dlmmProOpen = { ...options.dlmmProOpen, at }; delete settings.dlmmProClose; }
+  if (settings && options.dlmmProClose) { settings.dlmmProClose = { at }; delete settings.dlmmProOpen; }
   if (action === "enroll") {
     // only a wallet that was never made can be asked for again; a keeper wallet that exists is never replaced
     if (cur && (cur.status !== "failed" || cur.keeper)) return { ok: true, keeper: pub(cur) };
@@ -176,6 +200,19 @@ export default handle(async (req) => {
     const coinTok = mintX === SOL ? dlmm.tokenY : dlmm.tokenX;
     const why = coinRefusal(coinTok.owner?.toBase58?.() || TOKEN, coinTok.mint?.tlvData);
     if (why) throw new HttpError(400, why);
+    // the Sniper and DLMM Pro run only on coin (first token) / SOL (second token); the guardian checks the rest itself
+    if ((options.sniper === true || options.dlmmPro) && mintY !== SOL) throw new HttpError(400, "The Sniper and DLMM Pro need a pool with the coin as its first token and SOL as its second.");
+    if (options.dlmmPro) {
+      if (options.dlmmPro === pool) throw new HttpError(400, "The DLMM Pro pool must be a DLMM Pro pool, not this pool.");
+      const info = await conn0.getAccountInfo(new PublicKey(options.dlmmPro)).catch(() => null);
+      if (!info || info.owner.toBase58() !== DLMM_PRO_PROGRAM) throw new HttpError(400, "That isn't a Meteora DLMM Pro pool.");
+    }
+    // what the new keeper wallet is made with (a retry after a failed one starts from this request alone)
+    if (settings) {
+      if (options.sniper === true) settings.sniperWallet = true; else { delete settings.sniperWallet; delete settings.sniper; }
+      if (!options.dlmmPro) delete settings.dlmmPro;
+      delete settings.dlmmProOpen; delete settings.dlmmProClose;
+    }
     const rec = { owner, pool, mintX, mintY, status: "creating", createdAt: Date.now(), updatedAt: Date.now(), signed, request: { action, at }, settings };
     await store.setJSON(k, rec);
     return { ok: true, keeper: pub(rec) };
