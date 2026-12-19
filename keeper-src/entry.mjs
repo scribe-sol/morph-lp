@@ -36,6 +36,7 @@ import { sniperReport } from "./sniper.mjs";
 import { dlmmProKeeperOpts, describeDlmmPro, dlmmProRound, dlmmProReport } from "./dlmmprorun.mjs";
 import { cfAddOpts, describeCfAdd, cfAddRound, cfResolve, cfAddReport } from "./cfadd.mjs";
 import { solBelowOpts, initLedger, absorb, offerPlan, commitOpen, commitFailed, walletCoin as sbWalletCoin, park, reconcile, sendLegs, solOnlyLegs, wallOf, chaseOf, spentWall, say as sbSay, solBelowReport, describeSolBelow, proveWallet, strictWallet } from "./solbelow.mjs";
+import { wallShadowOpts, describeWallShadow, recordSample, shadowPool, shadowDue, runShadow, shadowReport } from "./wallshadow.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const cfg = JSON.parse(readFileSync(join(DIR, "settings.json"), "utf8"));
@@ -184,6 +185,8 @@ async function main() {
   // Creator fees into the wall (keeper-src/cfadd.mjs, settings policy.creatorFeeMode "add"): off = creator fees go in with
   // re-morphs, as before
   const cfOpt = cfAddOpts(cfg, sbOpt.on);
+  // Wall settings on paper (keeper-src/wallshadow.mjs, settings policy.wallShadow): off = nothing recorded, run or reported
+  const wsOpt = wallShadowOpts(cfg, sbOpt);
   // Atlas (beta, off by default): the Sniper's limit orders (keeper-src/sniperrun.mjs, settings sniper.enabled) and DLMM
   // Pro (keeper-src/dlmmprorun.mjs, settings dlmmPro.enabled). Off: nothing of theirs runs, reads, sends or logs.
   const snOpt = sniperKeeperOpts(cfg), dpOpt = dlmmProKeeperOpts(cfg);
@@ -257,6 +260,7 @@ async function main() {
   if (sbOpt.on) say(describeSolBelow(sbOpt));
   else if (sbOpt.refused) say(`SOL-only wall (policy.solBelow): not used, ${sbOpt.refused}. Running as if it were off.`);
   if (cfOpt.on || cfOpt.refused) say(describeCfAdd(cfOpt));
+  if (wsOpt.on || wsOpt.refused) say(describeWallShadow(wsOpt));
   if (snOpt.on || snOpt.refused) say(describeSniperKeeper(snOpt));
   if (dpOpt.on || dpOpt.refused) say(describeDlmmPro(dpOpt));
   say(MIX ? `Deposit mix: ${MIX === "sol" ? "SOL only" : MIX === "token" ? "tokens only" : "SOL + tokens"}. The keeper never swaps; whatever the wallet holds goes back into the pool (a side with no legs gets mirrored legs). Market-maker coin top-ups ${cfg.marketMaker?.enabled === true ? "on" : "off (turn on with marketMaker.enabled: true)"}. Truth Card scored against holding ${holdBasisFor(MIX) === "mix" ? "the mix you put in" : holdBasisFor(MIX) === "sol" ? "SOL" : "the token"}.`
@@ -496,6 +500,7 @@ async function main() {
         policy: policyReport(state.policy, pOpt) || undefined, mix: MIX || undefined, pumpGuard: pumpReport(state.pumpGuard, pgOpt) || undefined,
         solBelow: solBelowReport(state.solBelow, sbOpt),
         creatorFeeAdd: cfOpt.on ? cfAddReport(state.cfAdd, cfOpt) : undefined,
+        wallShadow: wsOpt.on ? shadowReport(state.wallShadow) : undefined,
         sniper: snOpt.on ? sniperReport(state.sniper, snOpt, Number(state.sniperPx?.[state.sniperPx.length - 1]?.[1]) || 0) || undefined : undefined,
         dlmmPro: dpOpt.on ? dlmmProReport(state.dlmmPro, dpOpt) || undefined : undefined,
         remorph: remorphReport(state.remorph, Date.now(), rmOpt, { unclaimedSol: state.feesNowSol || 0 }),
@@ -530,6 +535,23 @@ async function main() {
       state = { ...state, truthCard: truthCard(state.truth, { sol, coin, price: px, feesTotal, now, dust: dustOf(state), burned: { coin: state.ls?.totalCoin || 0, sol: state.ls?.totalSol || 0 } }) }; saveState(state);
     }
     if ((swarmOn || eOpt.on) && Date.now() - lastReport > 5 * 60_000) await publish();
+  }
+
+  // Wall settings on paper (only with policy.wallShadow on): one price sample a round, and at most every 6h the paper
+  // replay of other wall settings (a few seconds at most (5 s limit)). Paper only: it never signs, sends or changes a setting, and nothing
+  // in it can stop the round.
+  function wsRound(pos) {
+    try {
+      const now = Date.now(), s = pos?.summary, px = Number(pos?.price) || 0;
+      let st = recordSample(state.wallShadow, { now, bin: pos?.activeBinId, price: px, pool: cfg.pool });
+      if (shadowDue(st, now)) {
+        const r = runShadow(st, { now, current: sbOpt, legs: state.legs || legs, anchor: state.remorph?.anchor, cfg, every, positions: pos?.positions?.length || 0,
+          wallSol: s ? s.amountY + s.feeY + (s.amountX + s.feeX) * px : (Number(state.sol) || 0) + (Number(state.coin) || 0) * px, costSol: Number(state.remorphCostSol) > 0 ? state.remorphCostSol : 0.003 });
+        st = r.st;
+        say(r.line);
+      }
+      state = { ...state, wallShadow: st };
+    } catch { /* paper only: never into the main loop */ }
   }
 
   // Put the liquidity back if a re-morph stopped after pulling it (or the pool is empty for any reason).
@@ -741,6 +763,7 @@ async function main() {
       await retune();
       const pos = await api(`/api/positions?pool=${cfg.pool}&owner=${me}`);
       const s = pos.summary;
+      if (wsOpt.on) wsRound(pos);
       if (!s && key.hosted && !(state.legs?.length && (state.sol > 0 || state.coin > 0))) await hostedFirstDeploy(pos);
       else if (!s) await redeploy(pos);
       else {
@@ -813,6 +836,7 @@ async function main() {
             const cj = await fetch(`https://dlmm.datapi.meteora.ag/pools/${cfg.pool}/ohlcv?timeframe=1h&start_time=${t1 - 50 * 3600}&end_time=${t1}`).then((r) => r.json()).catch(() => null);
             const ein = econInputs({ info, candles: cj?.data, summary: s, price: pos.price }), ec = poolEconomics(ein);
             state = { ...state, econTraits: econTraits(ein) || state.econTraits }; // Species: the pool traits genomes are matched on
+            if (wsOpt.on) state = { ...state, wallShadow: shadowPool(state.wallShadow, { binStep: ein.binStepBps, feePct: ein.feePct }) };
             const prevEc = econActive(state.econ, ecOpt);
             const d = econDecision(prevEc, ec, { locked: autoLocked });
             state = { ...state, econ: { ...d, at: Date.now(), failedAt: null, why: null, reasons: ec.reasons } }; saveState(state);
