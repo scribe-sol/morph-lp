@@ -15,8 +15,8 @@
 // The keeper calls this only in a round where nothing else sent a transaction, and nothing else runs in a round where
 // this sent one, so the wallet's coin is read while nothing else is moving it.
 //
-// Refused (off, with the reason in the log): on a hosted keeper (its Turnkey policy and its withdrawals don't handle
-// limit orders yet), without "rpc" in settings, and next to features that move or burn wallet coin (lastStand,
+// Refused (off, with the reason in the log): on a hosted keeper whose Turnkey policy wasn't made with the limit-order
+// rules (settings hosted.limitOrders, written by Morph Guardian 1.4.0+ only for such a wallet), without "rpc" in settings, and next to features that move or burn wallet coin (lastStand,
 // marketMaker, backstopPool) or that already buy dips (policy.solBelow, refused by sniperOpts itself).
 import { Message } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -33,7 +33,7 @@ export function sniperKeeperOpts(cfg) {
   const o = sniperOpts(cfg);
   if (!o.on) return o;
   const no = (why) => ({ on: false, refused: why });
-  if (cfg.hosted) return no("not available on hosted keepers yet: their wallet policy and withdrawals don't handle limit orders");
+  if (cfg.hosted && cfg.hosted.limitOrders !== true) return no("this hosted keeper wallet was made without the Sniper's limit-order rules: it needs a new keeper wallet made with the Sniper");
   if (typeof cfg.rpc !== "string" || !/^https?:\/\/\S+$/.test(cfg.rpc)) return no('needs "rpc" in settings (a Solana RPC URL): the Sniper reads its own orders and receipts from the chain');
   if (typeof cfg.pool !== "string" || !B58.test(cfg.pool)) return no("no pool in settings");
   if (cfg.lastStand?.enabled === true) return no("lastStand is on: it burns wallet coin, which could be coin the Sniper bought");
@@ -113,10 +113,12 @@ const addSample = (samples, now, price, windowMs = DAY) =>
  *               gone(ids, minSlot) → { gone: Set, slot }, slotOf(sig), receipt(sig) → receiptShape(...),
  *               buildPlace(dlmm, action, opts), buildCancel(dlmm, action, opts), priceOf(dlmm, bin), wsolAccount }
  *   signer    { publicKey, secretKey } of this wallet (self-run keeper only)
+ *   signMsg   optional (message bytes) → this wallet's 64-byte signature over exactly those bytes; a hosted keeper signs
+ *             through Turnkey (keeper-src/hostedsign.mjs). Default: signBytes(signer, bytes).
  *   send      (base64 signed transaction) → signature, once confirmed; throws otherwise
  *   get / put   the keeper's state (put merges a patch and saves)
  */
-export async function sniperRound({ o, me, pool, coin, chain, signer, send, get, put, say, now = Date.now(), maxPrioritySol }) {
+export async function sniperRound({ o, me, pool, coin, chain, signer, signMsg = async (bytes) => signBytes(signer, bytes), send, get, put, say, now = Date.now(), maxPrioritySol }) {
   if (!o?.on) return { sent: 0 };
   let sent = 0;
   const st = () => get() || {};
@@ -179,7 +181,7 @@ export async function sniperRound({ o, me, pool, coin, chain, signer, send, get,
       const chk = sniperMessage(tx, { kind: "cancel", order: a.id, bins: a.bins }, { me, pool: info, ...(maxPrioritySol != null ? { maxPrioritySol } : {}) });
       if (chk.why) throw new Error(`Sniper: refusing to sign a cancel (${chk.why})`);
       L = commitCancel(L, a.id, { confirmed: false, now }); setL(L);
-      const sig = await send(wireFromMessage(chk.bytes, new Map([[me, signBytes(signer, chk.bytes)]])));
+      const sig = await send(wireFromMessage(chk.bytes, new Map([[me, await signMsg(chk.bytes)]])));
       sent++;
       let receipt = null;
       try { receipt = cancelReceipt(await chain.receipt(sig), { wallet: me, coinMint: coin, coinDecimals: dlmm.tokenX.mint.decimals, order: a.id, wsolAccount: chain.wsolAccount }); } catch {}
@@ -194,7 +196,7 @@ export async function sniperRound({ o, me, pool, coin, chain, signer, send, get,
       if (!Number.isInteger(lvbh) || lvbh <= 0) throw new Error("Sniper: the order has no last valid block height; not sent");
       // booked before it is sent: a crash after sending can't lose it (a pending order counts against every cap)
       L = commitPlace(L, a, { id: order, confirmed: false, now, sent: r.sent, lastValidBlockHeight: lvbh }); setL(L);
-      const sig = await send(wireFromMessage(chk.bytes, new Map([[me, signBytes(signer, chk.bytes)], [order, signBytes(r.limitOrder, chk.bytes)]])));
+      const sig = await send(wireFromMessage(chk.bytes, new Map([[me, await signMsg(chk.bytes)], [order, signBytes(r.limitOrder, chk.bytes)]])));
       sent++;
       // the slot it landed in; if that can't be read, a slot read after confirmation (never earlier than it)
       const slot = await chain.slotOf(sig).catch(() => null);

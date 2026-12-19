@@ -34,6 +34,7 @@ import { legsForHeld } from "../netlify/lib/mix.mjs";
 import { sniperKeeperOpts, describeSniperKeeper, sniperRound, withBackoff } from "./sniperrun.mjs";
 import { sniperReport } from "./sniper.mjs";
 import { dlmmProKeeperOpts, describeDlmmPro, dlmmProRound, dlmmProReport } from "./dlmmprorun.mjs";
+import { cfAddOpts, describeCfAdd, cfAddRound, cfResolve, cfAddReport } from "./cfadd.mjs";
 import { solBelowOpts, initLedger, absorb, offerPlan, commitOpen, commitFailed, walletCoin as sbWalletCoin, park, reconcile, sendLegs, solOnlyLegs, wallOf, chaseOf, spentWall, say as sbSay, solBelowReport, describeSolBelow, proveWallet, strictWallet } from "./solbelow.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
@@ -180,6 +181,9 @@ async function main() {
   const rtOpt = routerOpts(cfg); // Multi-pool Router: off unless router.enabled is true
   // SOL-only wall (keeper-src/solbelow.mjs, settings policy.solBelow / policy.reoffer): off = everything as before
   const sbOpt = solBelowOpts(cfg);
+  // Creator fees into the wall (keeper-src/cfadd.mjs, settings policy.creatorFeeMode "add"): off = creator fees go in with
+  // re-morphs, as before
+  const cfOpt = cfAddOpts(cfg, sbOpt.on);
   // Atlas (beta, off by default): the Sniper's limit orders (keeper-src/sniperrun.mjs, settings sniper.enabled) and DLMM
   // Pro (keeper-src/dlmmprorun.mjs, settings dlmmPro.enabled). Off: nothing of theirs runs, reads, sends or logs.
   const snOpt = sniperKeeperOpts(cfg), dpOpt = dlmmProKeeperOpts(cfg);
@@ -252,6 +256,7 @@ async function main() {
   say(describePump(pgOpt));
   if (sbOpt.on) say(describeSolBelow(sbOpt));
   else if (sbOpt.refused) say(`SOL-only wall (policy.solBelow): not used, ${sbOpt.refused}. Running as if it were off.`);
+  if (cfOpt.on || cfOpt.refused) say(describeCfAdd(cfOpt));
   if (snOpt.on || snOpt.refused) say(describeSniperKeeper(snOpt));
   if (dpOpt.on || dpOpt.refused) say(describeDlmmPro(dpOpt));
   say(MIX ? `Deposit mix: ${MIX === "sol" ? "SOL only" : MIX === "token" ? "tokens only" : "SOL + tokens"}. The keeper never swaps; whatever the wallet holds goes back into the pool (a side with no legs gets mirrored legs). Market-maker coin top-ups ${cfg.marketMaker?.enabled === true ? "on" : "off (turn on with marketMaker.enabled: true)"}. Truth Card scored against holding ${holdBasisFor(MIX) === "mix" ? "the mix you put in" : holdBasisFor(MIX) === "sol" ? "SOL" : "the token"}.`
@@ -490,6 +495,7 @@ async function main() {
         regime: regimeReport(state.regime) || undefined, economics: ecOpt.enabled ? econReport(state.econ) || undefined : undefined,
         policy: policyReport(state.policy, pOpt) || undefined, mix: MIX || undefined, pumpGuard: pumpReport(state.pumpGuard, pgOpt) || undefined,
         solBelow: solBelowReport(state.solBelow, sbOpt),
+        creatorFeeAdd: cfOpt.on ? cfAddReport(state.cfAdd, cfOpt) : undefined,
         sniper: snOpt.on ? sniperReport(state.sniper, snOpt, Number(state.sniperPx?.[state.sniperPx.length - 1]?.[1]) || 0) || undefined : undefined,
         dlmmPro: dpOpt.on ? dlmmProReport(state.dlmmPro, dpOpt) || undefined : undefined,
         remorph: remorphReport(state.remorph, Date.now(), rmOpt, { unclaimedSol: state.feesNowSol || 0 }),
@@ -712,14 +718,26 @@ async function main() {
         if (dpOpt.on) { const m = await import("./dlmmprochain.mjs"); a.pro = m.proLib; a.wallet = m.proWallet(a.conn, me); }
         atlas = a;
       }
-      const io = { ...io0, me, signer: key, send: sendSigned, maxPrioritySol: guardOpts().maxPrioritySol };
+      // a hosted keeper (only one whose wallet was made with these rules gets this far) signs the checked bytes through Turnkey
+      const signMsg = key.hosted ? (await import("./hostedsign.mjs")).turnkeyMessageSigner({ keeper: me,
+        signTx: (raw) => hostedMod.signTx({ key: tkKey, subOrgId: cfg.hosted.subOrgId, keeper: me, tx: raw }) }) : undefined;
+      const io = { ...io0, me, signer: key, ...(signMsg ? { signMsg } : {}), send: sendSigned, maxPrioritySol: guardOpts().maxPrioritySol };
       if (snOpt.on) return sniperRound({ ...io, o: snOpt, pool: cfg.pool, coin: cfg.coin || COIN, chain: atlas.sniper });
       return dlmmProRound({ ...io, o: dpOpt, coin: cfg.coin || COIN, lib: atlas.pro, conn: atlas.conn, wallet: atlas.wallet, legs: state.swarm ? legsOf(state.swarm) : state.baseLegs });
     });
   }
+  // Creator fees into the wall (keeper-src/cfadd.mjs): its chain code (the Meteora and pump.fun SDKs, the keeper's own
+  // RPC) is loaded on first use, so with it off none of it is ever loaded
+  let cfChain = null;
+  const cfIo = () => ({ o: cfOpt, chain: async () => cfChain || (cfChain = (await import("./cfaddchain.mjs")).cfAddChain({ rpc: cfg.rpc, me, pool: cfg.pool, coin: cfg.coin || COIN })),
+    get: () => state, put: (patch) => { state = { ...state, ...patch }; saveState(state); }, say, now: Date.now(), me, signer: key, send: sendSigned,
+    guard: (tx) => checkTx(tx, guardOpts()), maxPrioritySol: guardOpts().maxPrioritySol, floorSol: gasFloor(cfg), truthOn: aOpt.enabled });
   for (;;) {
     const sent0 = SENT; // Atlas: did anything else send a transaction this round?
+    let cfCtx = null; // creator fees into the wall: what this round saw (set only with the mode on)
     try {
+      // a creator-fee add sent earlier but not confirmed then: booked once if it landed, dropped if it expired
+      if (cfOpt.on && state.cfAdd?.pending) { try { const io = cfIo(); await cfResolve({ ...io, chain: await io.chain() }); } catch (e) { say(`Creator fees into the wall: couldn't check the add sent earlier (${e?.message || e}). Looking again next round.`); } }
       await retune();
       const pos = await api(`/api/positions?pool=${cfg.pool}&owner=${me}`);
       const s = pos.summary;
@@ -1216,6 +1234,7 @@ async function main() {
         // out and is parked, the SOL reopens as the wall), as a one-off: within the daily limits and the failure back-off,
         // not held for payback. Not while the old shape is spent (held above), and not for a few coin of dust.
         const sbSwitch = !!sbOpt.on && !state.sbWall && !sbHold && (s.amountX + s.feeX) * (Number(pos.price) || 0) >= 0.01;
+        if (cfOpt.on) cfCtx = { waiting, price: pos.price, sbOn: !!sbOpt.on, hold: !!sbHold, restoring, switching: sbSwitch, busy: false };
         const due = drifted || topUp || addCoin > 0 || restoring || sweep || swarmDue || migrate || quietDue || compound || outOfRange || !!ladderUp || !!sbG?.near || sbSwitch;
         // Optional re-morphs (a new Swarm split, quiet/sleep shape, compounding, the fee ladder, adding creator fees,
         // idle SOL or market-maker coin) wait until `optionalRemorphHours` (default 6) after the last re-morph: every
@@ -1262,7 +1281,11 @@ async function main() {
         else if (tooSoon) say(`In shape. An optional re-morph (${[swarmDue && "new Swarm split", quietDue && "quiet/sleep shape", compound && "compounding", ladderUp && "fee ladder", topUp && "creator fees", sweep && "idle SOL", addCoin > 0 && "coin top-up", sbG?.near && "following price up to the SOL-only wall"].filter(Boolean).join(", ")}) waits until ${gapH}h after the last one (${(sinceLast / 3_600_000).toFixed(1)}h so far). Price is ${Math.abs(geo.drift)} bins from centre (re-morph at ${Math.ceil(trig * geo.half)}).`);
         else if (today >= cap && !rescue) say(`Re-morph due, but already did ${today} in 24h (limit ${cap}). Skipping.`);
         else if (!rmGate.ok) { state = { ...state, remorph: recordBlocked(state.remorph, rmGate.why, Date.now()) }; saveState(state); say(`Re-morph skipped: ${rmGate.why}`); }
+        // creator fees into the wall: a re-morph never runs while an add sent earlier may still land (its claim would find
+        // ~0 fees and its deposit could take the wallet's own SOL; the fees would be counted twice). At most 3 min.
+        else if (cfOpt.on && state.cfAdd?.pending && Date.now() - state.cfAdd.pending.at < 180_000) say("Re-morph waits: the creator-fee add sent earlier hasn't landed or expired yet.");
         else remorphRun: {
+          if (cfCtx) cfCtx.busy = true; // (creator fees into the wall: never in a round that re-morphs)
           if (compound && !drifted && !swarmDue && !restoring && !topUp && !addCoin && !sweep && !migrate && !quietDue) say(`Auto-compound: ${unclaimed.toFixed(4)} SOL of LP fees waiting. Claiming them and putting them back into the shape...`);
           else if (outOfRange) say(`Range Rescue: price left the shape. Rebuilding around bin ${pos.activeBinId}...`);
           else if (sbG?.near && !drifted) say(sbSay.chase(sbG));
@@ -1613,6 +1636,8 @@ async function main() {
         }
       }
     } catch (e) { say(`Problem: ${e.message}. Trying again next round.`); }
+    // Creator fees into the wall: one step at the end of a round in which nothing else sent a transaction (never a re-morph)
+    if (cfOpt.on && cfCtx && SENT === sent0) { try { await cfAddRound(cfCtx, cfIo()); } catch (e) { try { say(`Creator fees into the wall: step error (skipped this round): ${e?.message || e}`); } catch {} } }
     if (snOpt.on || dpOpt.on) { try { await atlasRound(SENT > sent0); } catch (e) { try { say(`Atlas step error (skipped this round): ${e?.message || e}`); } catch {} } }
     const waitMs = (state.sleepShape ? Math.max(every, Number(qOpt.sleepCheckEverySeconds) || 180) : every) * 1000;
     // between rounds nothing is in flight: say so (with when the wait ends), so a host (Morph Guardian) that needs to

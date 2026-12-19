@@ -13,8 +13,11 @@
 // Every transaction is checked by keeper-src/dlmmproguard.mjs (this keeper's pool, position NFT, wallet and token
 // accounts only) and the keeper signs exactly the bytes that check returned.
 //
-// Refused (off, with the reason in the log): on a hosted keeper (no DLMM Pro rules in its Turnkey policy), without
+// Refused (off, with the reason in the log): on a hosted keeper whose Turnkey policy wasn't made with DLMM Pro rules for
+// this pool (settings hosted.dlmmPro / hosted.proPool, written by Morph Guardian 1.4.0+ only for such a wallet), without
 // "rpc" in settings, without a pool, or with the Sniper on (both would spend the same wallet SOL and coin).
+// On a hosted keeper every open is built as ONE transaction (open + fund: its policy lets liquidity only into a position
+// opened in the same transaction); a shape that doesn't fit is refused with the reason, never split.
 import { Keypair, PublicKey, Message } from "@solana/web3.js";
 import { proGuard, checkProBatch } from "./dlmmproguard.mjs";
 import { wireFromMessage, signBytes } from "./sniperrun.mjs";
@@ -30,9 +33,10 @@ export function dlmmProKeeperOpts(cfg) {
   const d = cfg?.dlmmPro && typeof cfg.dlmmPro === "object" && !Array.isArray(cfg.dlmmPro) ? cfg.dlmmPro : null;
   if (!d || d.enabled !== true) return { on: false };
   const no = (why) => ({ on: false, refused: why });
-  if (cfg.hosted) return no("not available on hosted keepers: their wallet policy has no DLMM Pro rules");
+  if (cfg.hosted && cfg.hosted.dlmmPro !== true) return no("this hosted keeper wallet was made without DLMM Pro rules: it needs a new keeper wallet made with DLMM Pro");
   if (typeof cfg.rpc !== "string" || !/^https?:\/\/\S+$/.test(cfg.rpc)) return no('needs "rpc" in settings (a Solana RPC URL)');
   if (typeof d.pool !== "string" || !B58.test(d.pool)) return no("needs dlmmPro.pool: the DLMM Pro pool's address");
+  if (cfg.hosted && d.pool !== cfg.hosted.proPool) return no("dlmmPro.pool isn't the DLMM Pro pool this hosted keeper wallet was made for");
   if (cfg.sniper?.enabled === true) return no("the Sniper is on: both would spend the same wallet SOL and coin");
   const open = req(d.open), close = req(d.close);
   return {
@@ -43,6 +47,7 @@ export function dlmmProKeeperOpts(cfg) {
     slippageBps: Math.round(num(d.slippageBps, 100, 10, 500)),
     maxRanges: Math.round(num(d.maxRanges, 20, 1, 45)),
     binStepBps: Math.round(num(d.binStepBps, 100, 1, 500)), // the bin width the Morph shape is drawn in
+    ...(cfg.hosted ? { oneTx: true } : {}), // hosted: open + fund in one transaction, or refuse
   };
 }
 
@@ -77,9 +82,10 @@ export function floorBase(amount, decimals) {
  * One DLMM Pro round. Returns { sent }.
  *   lib     { sdk, proClient(conn), loadProPool, readPosition, buildOpenPosition, buildClosePosition, compileShape }
  *   conn    the keeper's own Connection; wallet(mintX, programX) → { sol, coin, decimals } (reads only)
+ *   signMsg optional (message bytes) → this wallet's signature (a hosted keeper signs through Turnkey); default signer
  *   legs    the keeper's current shape legs (for an open)
  */
-export async function dlmmProRound({ o, me, coin, lib, conn, wallet, signer, send, get, put, say, legs, now = Date.now(), maxPrioritySol, newKeypair = () => Keypair.generate() }) {
+export async function dlmmProRound({ o, me, coin, lib, conn, wallet, signer, signMsg = async (bytes) => signBytes(signer, bytes), send, get, put, say, legs, now = Date.now(), maxPrioritySol, newKeypair = () => Keypair.generate() }) {
   if (!o?.on) return { sent: 0 };
   const st0 = get().dlmmPro && typeof get().dlmmPro === "object" ? get().dlmmPro : {};
   let st = { done: Array.isArray(st0.done) ? st0.done.filter((x) => typeof x === "string").slice(-50) : [], nftMint: B58.test(st0.nftMint || "") ? st0.nftMint : null,
@@ -112,7 +118,7 @@ export async function dlmmProRound({ o, me, coin, lib, conn, wallet, signer, sen
     }
   }
   const signSend = async (bytes, extra) => {
-    const sigs = new Map([[signer.publicKey.toBase58(), signBytes(signer, bytes)]]);
+    const sigs = new Map([[me, await signMsg(bytes)]]);
     const msg = Message.from(Buffer.from(bytes));
     const needs = msg.accountKeys.slice(0, msg.header.numRequiredSignatures).map((k) => k.toBase58());
     for (const kp of extra) if (needs.includes(kp.publicKey.toBase58())) sigs.set(kp.publicKey.toBase58(), signBytes(kp, bytes));
@@ -167,8 +173,10 @@ export async function dlmmProRound({ o, me, coin, lib, conn, wallet, signer, sen
     let compiled, r;
     try {
       compiled = lib.compileShape({ weights, binStepBps: o.binStepBps, tickSpacing: p.tickSpacing, currentTick: p.tickCurrentId, firstOffset: shape.firstOffset, maxRanges: o.maxRanges, oneSided });
-      r = await lib.buildOpenPosition({ client, pool: new PublicKey(o.pool), owner: new PublicKey(me), nftMint: nft.publicKey, compiled, amountX: amountX.toString(), amountY: amountY.toString(), slippageBps: o.slippageBps });
+      r = await lib.buildOpenPosition({ client, pool: new PublicKey(o.pool), owner: new PublicKey(me), nftMint: nft.publicKey, compiled, amountX: amountX.toString(), amountY: amountY.toString(), slippageBps: o.slippageBps, ...(o.oneTx ? { oneTx: true } : {}) });
     } catch (e) { throw new Error(`DLMM Pro: open "${id}" couldn't be built (${String(e?.message || e)}); nothing sent. Ask again with a new id.`); }
+    // a hosted keeper's open is one transaction or nothing (its policy refuses liquidity into a position opened earlier)
+    if (o.oneTx && r.txs.length !== 1) throw new Error(`DLMM Pro: open "${id}" refused: a hosted keeper can only open a position that fits in one transaction; nothing sent.`);
     const batch = checkProBatch(check, r.txs.map((t) => t.tx), { kind: "open", nftMint: nft.publicKey, maxWrapLamports: amountY, maxCoin: amountX }, { me, pool, maxPrioritySol });
     if (batch.why) throw new Error(`DLMM Pro: refusing to sign an open (${batch.why}); nothing sent. Ask again with a new id.`);
     const checked = batch.list;

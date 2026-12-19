@@ -81,7 +81,8 @@ export function sniperOpts(cfg) {
   const s = cfg?.sniper && typeof cfg.sniper === "object" && !Array.isArray(cfg.sniper) ? cfg.sniper : null;
   if (!s || s.enabled !== true) return { on: false };
   if (cfg.coin === SOL_MINT) return { on: false, refused: "the coin in settings is SOL itself (token X must be the coin)" };
-  if (cfg?.policy && typeof cfg.policy === "object" && cfg.policy.enabled !== false && cfg.policy.solBelow === true)
+  // (winding down is still allowed next to it: it only cancels the Sniper's own orders back into the wallet)
+  if (cfg?.policy && typeof cfg.policy === "object" && cfg.policy.enabled !== false && cfg.policy.solBelow === true && s.windDown !== true)
     return { on: false, refused: "policy.solBelow is on: its SOL wall already buys dips with its own ledger" };
   const dipPcts = list(s.dipPcts, [5, 10, 20], 0.5, 90);
   const tpPcts = list(s.tpPcts, [10, 25, 50], 1, 1000);
