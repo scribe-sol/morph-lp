@@ -10,6 +10,12 @@ export const SITE = "https://morphliquidity.fun";
 export const MORPH_MINT = "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe";
 /** Morph's own pool (same seed entry as /api/badge), always known even before the coins list loads. */
 export const SEED = [{ pool: "9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG", owner: "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX", mint: MORPH_MINT }];
+/**
+ * Coins whose share card and link preview leave out the vs-holding number (owner's choice, Dec 18): they show the LP
+ * fees, time in range and value only. Only the card and the preview text; the /live page itself still shows it.
+ */
+export const HIDE_VS_HOLD_COINS = [MORPH_MINT];
+export const hidesVsHold = (coin) => HIDE_VS_HOLD_COINS.includes(coin);
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 /** A Solana address: base58 only, 32 to 44 characters. Nothing is trimmed or cleaned: a bad value is refused. */
 export const isAddr = (s) => typeof s === "string" && B58.test(s);
@@ -96,6 +102,14 @@ export function cardModel({ report = null, symbol = null, coin = null, now = Dat
   const by = isAddr(report.owner) ? `Reported by ${shortAddr(report.owner)}` : "";
   const asOf = at > 0 ? `${by ? `${by} · ` : ""}${stale ? "last report" : "as of"} ${day(at)}` : by || undefined;
   const inrText = inr == null || !Number.isFinite(Number(inr)) ? "tracking" : `${Math.round(Number(inr))}%`;
+  // coins on HIDE_VS_HOLD_COINS: LP fees, time in range and value, never the vs-holding line
+  if (t && hidesVsHold(coin)) {
+    const fees = Number(t.feesSol) || 0, value = t.valueSol == null || t.valueSol === "" ? NaN : Number(t.valueSol);
+    return { ...base, asOf,
+      big: { text: `${plainNum(fees)} SOL`, tone: "flat", label: `LP fees earned${t.days ? ` · ${t.days} day${t.days === 1 ? "" : "s"}` : ""}` },
+      cells: [["In range (24h)", inrText], ...(Number.isFinite(value) ? [[stale ? "Value" : "Value now", `${plainNum(value)} SOL`]] : [])],
+      metaDescription: `${sym} on Morph: ${plainNum(fees)} SOL in LP fees, ${inrText === "tracking" ? "time in range still tracking" : `${inrText} in range over 24h`}${Number.isFinite(value) ? `, worth ${plainNum(value)} SOL ${stale ? "at the last report" : "now"}` : ""}.${stale ? " From the keeper's last report." : ""}` };
+  }
   if (t && Number.isFinite(headline(t).vs)) {
     const H = headline(t), pct = pctText(H.pct), fees = Number(t.feesSol) || 0;
     return { ...base, asOf,
@@ -108,6 +122,18 @@ export function cardModel({ report = null, symbol = null, coin = null, now = Dat
     big: { text: `${plainNum(fees)} SOL`, tone: "flat", label: "LP fees earned by the keeper" },
     cells: inrText === "tracking" ? [] : [["In range (24h)", inrText]],
     metaDescription: `${sym} on Morph: ${plainNum(fees)} SOL in LP fees earned by the keeper${inrText === "tracking" ? "" : `, ${inrText} in range over 24h`}.${stale ? " From the keeper's last report." : ""}` };
+}
+
+/**
+ * What the /live Truth Card download (site/live.ts cardImage) draws for a coin. Coins on HIDE_VS_HOLD_COINS get the LP
+ * fees as the big number and no vs-holding headline or "Holding instead" cell; others are as before.
+ * → { hide, subtitle, big: "vs" | "fees", cells: keys in order (value, hold, fees, range, compounded, price) }
+ */
+export function truthImageLayout(coin) {
+  const hide = hidesVsHold(coin);
+  return hide
+    ? { hide, subtitle: "Morph liquidity", big: "fees", cells: ["value", "range", "compounded", "price"] }
+    : { hide, subtitle: "Morph liquidity vs simply holding", big: "vs", cells: ["value", "hold", "fees", "range", "compounded", "price"] };
 }
 
 /** Run a promise-returning function with a time limit; null on timeout or error. */

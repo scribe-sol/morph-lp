@@ -191,7 +191,21 @@ export async function coinChecks({ mint, pool, fetchFn = fetch, rpcUrls = [], no
   let checks = checksFor(c, DEFAULTS);
   // no pool size read: that check is unknown, not failed
   if (cand.tvlUsd == null) checks = checks.map((k) => (k.id === "liquidity" ? { ...k, status: "unknown", reason: "Couldn't read the pool's size just now." } : k));
-  return { checks, jup, notes, poolListed: mine.length > 0 };
+  return { checks, jup, notes, poolListed: mine.length > 0, markets: d?.markets ?? null };
+}
+
+/**
+ * Where the coin trades, for the risk answer (context only: it adds no points). Says when this pool isn't the coin's
+ * main market (its price then follows that market through arbitrage) and when the coin graduated recently.
+ */
+export function marketsContext(m, pool) {
+  if (!m || typeof m !== "object") return null;
+  const main = m.main && typeof m.main === "object" ? m.main : null;
+  const lines = [];
+  if (main && main.pool && main.pool !== pool && main.label) lines.push(`Most of this coin's liquidity is in its ${main.label} pool${main.sharePct != null ? ` (about ${Math.round(main.sharePct)}%)` : ""}; this pool's price follows it through arbitrage.`);
+  const g = m.graduated;
+  if (g && g.from && Number.isFinite(g.hoursAgo) && g.hoursAgo < 72) lines.push(`It graduated from the ${g.from} curve${g.to ? ` to ${g.to}` : ""} about ${g.hoursAgo < 1 ? "under an hour" : `${Math.round(g.hoursAgo)} hours`} ago: prices often swing hard in the first days.`);
+  return { main: main ? { pool: main.pool || null, label: main.label || null, sharePct: main.sharePct ?? null } : null, venues: Array.isArray(m.venues) ? m.venues.slice(0, 5) : [], graduated: g || null, lines };
 }
 
 /**
@@ -215,13 +229,13 @@ export async function readRisk({ pool, mint = null, fetchFn = fetch, rpcUrls = [
   // Rug Radar read the pool on-chain: its coin wins over a mint in the query that doesn't match it
   const chainCoin = B58.test(radarRaw?.coin || "") ? radarRaw.coin : null;
   const coin = chainCoin || (early ? mint : null);
-  let checks = null, jup = null;
+  let checks = null, jup = null, markets = null;
   if (coin) {
     const x = await (early && coin === mint ? early : run(coin, Math.max(1500, deadline - Date.now())));
     // a coin only from the query (Rug Radar didn't answer) counts only if Meteora lists this pool for it: a wrong coin
     // in a link must never make a pool look better
     if (!chainCoin && !x.poolListed) notes.push("Couldn't confirm which coin this pool trades, so the coin checks are unknown.");
-    else { checks = x.checks; jup = x.jup; notes.push(...(x.notes || [])); }
+    else { checks = x.checks; jup = x.jup; markets = marketsContext(x.markets, pool); notes.push(...(x.notes || [])); }
   } else notes.push("Couldn't tell which coin this pool trades, so the coin checks are unknown.");
   const instinct = instinctFrom(reports);
   const s = riskScore({ checks, radar, organicScore: jup?.organicScore ?? null, instinct });
@@ -230,6 +244,7 @@ export async function readRisk({ pool, mint = null, fetchFn = fetch, rpcUrls = [
     checks: (checks || []).map((k) => ({ id: k.id, label: k.label, status: k.status, reason: k.reason })),
     radar, organicScore: jup?.organicScore != null ? Math.round(jup.organicScore) : null,
     instinct: instinct ? { keepers: instinct.keepers, feesSol: Math.round(instinct.fees * 1e6) / 1e6, lossSol: Math.round(instinct.loss * 1e6) / 1e6 } : null,
-    notes: notes.slice(0, 6), formula: FORMULA, disclaimer: DISCLAIMER, higherIsRiskier: true,
+    // where else the coin trades (DexScreener): context only, never part of the score
+    markets, notes: notes.slice(0, 6), formula: FORMULA, disclaimer: DISCLAIMER, higherIsRiskier: true,
   };
 }

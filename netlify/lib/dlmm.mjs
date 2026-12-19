@@ -27,7 +27,8 @@ export async function connection() {
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export function pubkey(v, name) {
   if (typeof v !== "string" || !B58.test(v)) throw new HttpError(400, `invalid ${name}`);
-  return new PublicKey(v);
+  // the right characters and length but not a 32-byte key: still the caller's mistake, not a server error
+  try { return new PublicKey(v); } catch { throw new HttpError(400, `invalid ${name}`); }
 }
 
 export class HttpError extends Error {

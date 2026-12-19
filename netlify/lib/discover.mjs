@@ -28,6 +28,7 @@
 // The page escapes everything again when it draws it.
 import { PublicKey } from "@solana/web3.js";
 import { estimateProfit, KEEPER_REMORPH_SOL } from "./profit.mjs";
+import { marketsLine } from "./venues.mjs";
 
 export const SOL = "So11111111111111111111111111111111111111112";
 export const METEORA_API = "https://dlmm.datapi.meteora.ag";
@@ -252,8 +253,8 @@ export function pickCandidates(list, limit = CANDIDATES) {
 
 // ---- 2. DexScreener -------------------------------------------------------------------------------------------------
 /** DexScreener pairs → per coin: market cap, price change, volume, trades, first market date, icon. */
-export function summarizeDex(pairs, mints) {
-  const out = new Map();
+export function summarizeDex(pairs, mints, now = Date.now()) {
+  const out = new Map(), pairsOf = new Map();
   const want = new Set(mints);
   let solUsd = null;
   for (const p of Array.isArray(pairs) ? pairs : []) {
@@ -277,7 +278,10 @@ export function summarizeDex(pairs, mints) {
     if (created > 0) { const ms = created < 1e12 ? created * 1000 : created; if (o.firstMs == null || ms < o.firstMs) o.firstMs = ms; }
     if (!o.icon) o.icon = safeIcon(p.info?.imageUrl);
     out.set(base, o);
+    (pairsOf.get(base) || pairsOf.set(base, []).get(base)).push(p);
   }
+  // where each coin trades (main market, other venues, graduation): from these same pairs, no extra request
+  for (const [mint, o] of out) { try { o.markets = marketsLine(mint, pairsOf.get(mint), now); } catch { o.markets = null; } }
   return { byMint: out, solUsd };
 }
 export function dexUrls(mints) {
@@ -550,6 +554,7 @@ export function rank(raw, t = DEFAULTS, { depositSol = 1, now = Date.now(), boar
       checks, passed, failed, total: checks.length, allPassed: passed === checks.length,
       profit, score, trendScore: j ? Math.round(j.trendScore * 100) / 100 : null,
       links: { meteora: `https://app.meteora.ag/dlmm/${c.pool}`, dexscreener: raw.dex?.get(c.mint)?.url ?? null },
+      markets: raw.dex?.get(c.mint)?.markets ?? null,
     };
   });
   // raw trend score breaks ties, so coins capped at 100 keep their real order
