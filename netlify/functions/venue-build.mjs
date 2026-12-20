@@ -14,8 +14,11 @@
 // positions: [{ nftMint, tickLower, tickUpper, lowPct, highPct, liquidity, expected, fees, min, ctx }], txs, notes }: the
 // owner's own positions in that pool (Token-2022 position NFTs, as Atlas opens them) and one unsigned transaction per
 // position that closes it back to the owner (buildRaydiumClose / buildOrcaClose), each passed by the venue's close guard
-// before it's handed out. At most MAX_CLOSE (8) per request (a note says how many more). No positions: positions and
-// txs are empty. Pools with rewards are refused by the builders.
+// before it's handed out. At most MAX_CLOSE (8) positions per request (a note says how many more). No positions:
+// positions and txs are empty. In a pool with rewards, each close also collects what the position earned of them to the
+// owner's own account for each reward mint (rewardMints lists them); a close too big for one transaction comes as two
+// entries in a row for the same position (step "withdraw", then "close"). Reward tokens Morph can't handle (Token-2022
+// with a transfer fee or hook) are refused by the builders with a plain reason.
 import { Transaction } from "@solana/web3.js";
 import { connection, handle, HttpError, pubkey, livePriority } from "../lib/dlmm.mjs";
 import { buildRaydiumDeploy, COMPUTE_CAP, readRaydiumPositions, buildRaydiumClose, coinRangePct } from "../lib/venue-raydium.mjs";
@@ -103,7 +106,7 @@ export async function venueClose(req, deps = {}) {
     const out = await build({ conn, pool: req.pool, owner: req.owner, read: r, only: r.positions.slice(0, MAX_CLOSE).map((x) => x.nftMint), priorityMicroLamports });
     const tick = (r.w ?? r.p).tickCurrent;
     const positions = out.positions.map((p) => ({ ...p, ...rangePct(p, tick, r.solIsA), ctx: plain(p.ctx) }));
-    return { ...base, mintA: out.mintA, mintB: out.mintB, solIsA: out.solIsA, positions, txs: out.txs };
+    return { ...base, mintA: out.mintA, mintB: out.mintB, solIsA: out.solIsA, ...(out.rewardMints ? { rewardMints: out.rewardMints } : {}), positions, txs: out.txs };
   } catch (e) {
     if (e?.refusal) throw new HttpError(e.status || 400, e.message);
     throw e;
