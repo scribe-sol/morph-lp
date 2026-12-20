@@ -6,10 +6,10 @@
 // wallet signs each transaction in order (wallet first, then the page's own position NFT keys), each sent only after
 // the one before landed. If one fails part way, only the positions that didn't open are offered again.
 // Morph's keeper doesn't manage these positions yet. "Your positions here" lists the wallet's own positions in that
-// pool (/api/venue-build action "close"), checks each close transaction in the page, and "Close all" asks the wallet to
-// sign them all (signAllTransactions when it has it, else one by one), then relays each and shows it on Solscan.
+// pool (/api/venue-build action "close"), checks each close transaction in the page, and "Close all" sends them one
+// approval at a time as deploy does (the wallet sends each itself when it can), showing each on Solscan.
 import { connectWallet } from "./wallet";
-import { b64ToBytes, signEachInOrder, signAll, relayOne, freshenTx, siteBlockhash, liveAddress, walletMoved, fromWalletText } from "./wallet-core.mjs";
+import { b64ToBytes, signEachInOrder, relayOne, freshenTx, siteBlockhash, liveAddress, walletMoved, fromWalletText } from "./wallet-core.mjs";
 import { escHtml as esc } from "./venues-view.mjs";
 import { atlasLegs, atlasPreviewHtml, atlasBinStep, atlasCheckAll, atlasCheckClose, atlasClosePreviewHtml, atlasCloseRequest } from "./atlas-view.mjs";
 import { makeRaydiumGuard } from "../netlify/lib/venue-raydium-guard.mjs";
@@ -114,7 +114,7 @@ export function mountAtlas(box: HTMLElement, o: Opts) {
     } finally { busy = false; building = ""; }
   }
 
-  // closes are independent of each other: one approval for all where the wallet allows it, then each is relayed
+  // one approval per close, in order (signEachInOrder); each is checked in mine() before the button shows
   async function closeAll(txs: any[], w: { provider: any; address: string }, out: HTMLElement) {
     if (busy) return;
     if (walletMoved(w.provider, w.address) || builtFor !== w.address) { dropBuilt("Your wallet is now on another account than the one these were built for."); return; }
@@ -123,20 +123,24 @@ export function mountAtlas(box: HTMLElement, o: Opts) {
     const n = txs.length;
     const line = (h: string) => { log.insertAdjacentHTML("beforeend", `<div>${h}</div>`); };
     try {
-      const bh = await siteBlockhash().catch(() => null);
-      for (const t of txs) await freshenTx(t, async () => bh);
-      line(`<span class="mute">Approve ${n > 1 ? `all ${n} ` : ""}in your wallet (${esc(fromWalletText(w.address))})…</span>`);
-      const signed = await signAll(w.provider, txs);
-      if (walletMoved(w.provider, w.address) || builtFor !== w.address) throw new Error("your wallet switched to another account; nothing was sent");
-      let ok = 0;
-      for (const [i, t] of signed.entries()) {
-        try { line(`Position ${i + 1} closed · ${solscan(await relayOne(t))}`); ok++; }
-        catch (e: any) { line(`Position ${i + 1} didn't close: ${esc(e?.message ?? e)}`); }
-      }
-      line(`Done: ${ok} of ${n} closed. What came back is in your wallet (SOL and ${esc(o.sym())}).${ok < n ? " Press \"Your positions here\" again to see what's left." : ""}`);
+      // same path as deploy: a fresh blockhash right before each approval, and the wallet sends an owner-only
+      // transaction itself (signAndSendTransaction) when it can; else the site relays it
+      const sigs = await signEachInOrder({
+        provider: w.provider, txs, owner: w.address, send: (t: any) => relayOne(t), freshen: (t: any) => freshenTx(t, siteBlockhash),
+        onStep: (i: number) => {
+          if (walletMoved(w.provider, w.address) || builtFor !== w.address) throw new Error("your wallet switched to another account");
+          line(`<span class="mute">Approve ${n > 1 ? `${i + 1} of ${n} ` : ""}in your wallet (${esc(fromWalletText(w.address))})…</span>`);
+        },
+      });
+      sigs.forEach((s, i) => line(`Position ${i + 1} closed · ${solscan(s)}`));
+      line(`Done: ${n} of ${n} closed. What came back is in your wallet (SOL and ${esc(o.sym())}).`);
     } catch (e: any) {
+      const landed: string[] = Array.isArray(e?.sigs) ? e.sigs : [];
+      landed.forEach((s, i) => line(`Position ${i + 1} closed · ${solscan(s)}`));
       const declined = e?.code === 4001 || /reject|denied|declin|cancel|closed/i.test(String(e?.message ?? e));
-      line(declined ? `Stopped in the wallet. Nothing was sent.` : `Didn't go through: ${esc(e?.message ?? e)}`);
+      line(declined ? `Stopped in the wallet after ${landed.length} of ${n}.` : `Position ${landed.length + 1} didn't close: ${esc(e?.message ?? e)}. ${landed.length} of ${n} closed.`);
+      if (e?.pending) line(`<b>Check that transaction on Solscan before doing anything else</b>: it may still land.`);
+      else if (landed.length < n) line(`Press "Your positions here" again to see what's left.`);
     } finally { busy = false; builtFor = ""; gen++; }
   }
 
