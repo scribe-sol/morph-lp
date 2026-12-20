@@ -1,4 +1,4 @@
-// DLMM Pro transaction guard (beta): checks every transaction netlify/lib/dlmmpro.mjs builds for this keeper before it
+// DLMM Pro transaction guard: checks every transaction netlify/lib/dlmmpro.mjs builds for this keeper before it
 // signs one. Separate from txguard.mjs on purpose: txguard doesn't know the DLMM Pro program, so the keeper's normal
 // guard refuses it; only a transaction that passes this check, for one owner-asked open or close, can be signed.
 //

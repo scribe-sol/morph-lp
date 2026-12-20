@@ -3,7 +3,13 @@
 // OFF unless settings "router": { "enabled": true }. When off the keeper does exactly what it did before.
 // What it moves: only the main pool <-> the Backstop's 2% pool, through the Fee Ladder's own guarded path
 // (keeper-src/entry.mjs). Every other pool of the coin is report-only: the keeper may not touch it.
-// Pure functions, plus one reader that takes its fetch from the caller. Tests: test/router.test.mjs.
+// Phase 10 "Everywhere": the pool list can also hold the coin's Raydium CLMM and Orca Whirlpool coin/SOL pools (role
+// "venue", read by readRouterVenues). Targets by volume share as for Meteora pools; a move between the main pool and a
+// venue pool is planned by routerVenuePlan, priced (fees, tick-array rent the pool keeps) and runs only through the
+// venue keeper's hook for a pool turned on in settings "venues"; without the hook it's report-only.
+// Pure functions, plus readers that take their fetch from the caller. Tests: test/router.test.mjs, test/router-venues.test.mjs.
+import { raydiumUrl, raydiumPools, orcaUrl, orcaPools } from "../netlify/lib/venues.mjs";
+import { KEEPER_REMORPH_SOL } from "../netlify/lib/profit.mjs";
 
 const SOL = "So11111111111111111111111111111111111111112";
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -11,6 +17,17 @@ const DEAD = 0.01; // a pool with under 1% of the coin's volume counts as not tr
 const MAX_EXTRA = 8;
 // the Fee Ladder's default limits for the 2% pool (keeper-src/ladder.mjs ladderOpts): used when the caller passes none
 const LADDER_LIMITS = { minShare: 0.05, maxShare: 0.5, seed: true };
+// Venue pools: what one move into them costs. Tick-array rent (lamports) as netlify/lib/venue-raydium.mjs and
+// venue-orca.mjs build it (not imported: those pull in the Raydium SDK; test/router-venues.test.mjs checks they match).
+// The rent stays with the pool when the position closes, so it's a real cost; position rent mostly comes back (left out).
+export const VENUE_COST = Object.freeze({
+  "raydium-clmm": { label: "Raydium CLMM", tickArrayRentSol: 72_161_280 / 1e9 },
+  orca: { label: "Orca Whirlpool", tickArrayRentSol: 1_920_960 / 1e9 },
+});
+const NEW_TICK_ARRAYS = 2; // shortcut: assumes a shape opens 2 new tick arrays; read the pool's tick arrays once the venue keeper exposes them
+const PAYBACK_DAYS = 7; // a venue move only happens when the extra fees pay its cost back within a week
+const LP_SHARE = 0.8; // Raydium and Orca keep a protocol cut of the fees their APIs report (about 16% and 13%): count 80%
+const MAX_VENUE = 3; // venue pools read per venue (the deepest)
 
 function num(v, d, lo, hi) { const n = Number(v); return v != null && v !== "" && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; }
 const r3 = (x) => Math.round(x * 1000) / 1000;
@@ -46,10 +63,11 @@ export function routerTargets(pools, opts) {
   const o = opts || routerOpts({});
   const list = (Array.isArray(pools) ? pools : []).filter((p) => p && typeof p.pool === "string");
   const reasons = [];
-  const rows = list.map((p) => ({ pool: p.pool, role: p.role || "extra", vol: vol(p), volShare: null, target: null }));
+  const rows = list.map((p) => ({ pool: p.pool, role: p.role || "extra", venue: p.venue, vol: vol(p), volShare: null, target: null }));
+  const tag = (r) => (r.role === "venue" ? VENUE_COST[r.venue]?.label || "venue" : r.role);
   const fail = (why) => ({ ok: false, targets: rows.map(({ pool, role, volShare }) => ({ pool, role, volShare, target: null })), reasons: [why] });
   if (!rows.some((r) => r.role === "main")) return fail("No main pool to weigh against.");
-  const core = rows.filter((r) => r.role !== "extra");
+  const core = rows.filter((r) => r.role === "main" || r.role === "backstop");
   if (core.some((r) => r.vol == null)) return fail("Couldn't read 24h volume for the main or Backstop pool, so nothing moves.");
   const known = rows.filter((r) => r.vol != null);
   const totalVol = known.reduce((t, r) => t + r.vol, 0);
@@ -59,7 +77,7 @@ export function routerTargets(pools, opts) {
 
   // who gets a share: the main pool always, any other pool only while it keeps trading
   const elig = known.filter((r) => r.role === "main" || r.volShare >= DEAD);
-  for (const r of known) if (!elig.includes(r)) { r.target = 0; reasons.push(`Pool ${short(r.pool)} (${r.role}): ${pct1(r.volShare)}% of the volume, too little to hold liquidity. Target 0%.`); }
+  for (const r of known) if (!elig.includes(r)) { r.target = 0; reasons.push(`Pool ${short(r.pool)} (${tag(r)}): ${pct1(r.volShare)}% of the volume, too little to hold liquidity. Target 0%.`); }
   const n = elig.length;
   const floor = Math.min(o.minShare, 1 / n);
   // pools with no volume of their own (only the main pool can be one) sit at the floor; the rest share what's left
@@ -79,7 +97,7 @@ export function routerTargets(pools, opts) {
   for (const r of elig) r.target = sum > 0 ? r.target / sum : 0;
   for (const r of elig) {
     const why = r.volShare < r.target - 0.0005 ? ` (raised to the ${pct1(floor)}% floor)` : r.volShare > r.target + 0.0005 && r.target >= o.maxShare - 0.0005 ? ` (held to the ${pct1(o.maxShare)}% cap)` : "";
-    reasons.push(`Pool ${short(r.pool)} (${r.role}): ${pct1(r.volShare)}% of the volume. Target ${pct1(r.target)}%${why}.`);
+    reasons.push(`Pool ${short(r.pool)} (${tag(r)}): ${pct1(r.volShare)}% of the volume. Target ${pct1(r.target)}%${why}.`);
   }
   return { ok: true, targets: rows.map(({ pool, role, volShare, target }) => ({ pool, role, volShare, target })), reasons };
 }
@@ -120,7 +138,8 @@ export function routerPlan(pools, targets, opts, lastAt, now = Date.now()) {
 export function routerLadder(vols, mainPool, bpPool, mainValue, bpValue, o, lastAt, now = Date.now(), lim = LADDER_LIMITS) {
   const m = Math.max(0, Number(mainValue) || 0), b = Math.max(0, Number(bpValue) || 0), total = m + b;
   const share = total > 0 ? b / total : 0;
-  const pools = routerPools(vols, mainPool, bpPool, m, b);
+  // venue rows (Raydium CLMM / Orca) stay out: the main/2% split weighs only Meteora pools, as before venues existed
+  const pools = routerPools((Array.isArray(vols) ? vols : []).filter((v) => v?.role !== "venue"), mainPool, bpPool, m, b);
   const targets = routerTargets(pools, o);
   const row = (pool) => targets.targets.find((t) => t.pool === pool);
   const tm = row(mainPool)?.target, tb = bpPool && bpPool !== mainPool ? row(bpPool)?.target : null;
@@ -156,15 +175,25 @@ export function routerAwayBins(cfg, otherActive, mainActive) {
   return n > ROUTER_MAX_OFF ? n : 0;
 }
 
-/** Pool rows for the router from the last volume reading and what Morph holds now (extras: Morph holds nothing). */
-export function routerPools(vols, mainPool, bpPool, mainValue, bpValue) {
+/** Pool rows for the router from the last volume reading and what Morph holds now (extras: Morph holds nothing).
+ * Venue rows (role "venue", from readRouterVenues) hold venueValue(pool) SOL (the venue keeper's reading; 0 without it).
+ * Fee and TVL readings (tvlUsd, fees24hUsd, feePct) ride along where the reading has them: only routerVenuePlan uses them. */
+export function routerPools(vols, mainPool, bpPool, mainValue, bpValue, venueValue = null) {
   const byPool = new Map((Array.isArray(vols) ? vols : []).filter((v) => v && typeof v.pool === "string").map((v) => [v.pool, v]));
   const vv = (p) => { const x = byPool.get(p)?.vol24Usd; return typeof x === "number" && Number.isFinite(x) ? x : null; };
-  const out = [{ pool: mainPool, role: "main", vol24Usd: vv(mainPool), valueSol: Math.max(0, Number(mainValue) || 0) }];
-  if (bpPool && bpPool !== mainPool) out.push({ pool: bpPool, role: "backstop", vol24Usd: vv(bpPool), valueSol: Math.max(0, Number(bpValue) || 0) });
-  for (const v of byPool.values()) if (v.pool !== mainPool && v.pool !== bpPool) out.push({ pool: v.pool, role: "extra", vol24Usd: vv(v.pool), valueSol: 0, name: v.name });
+  const out = [{ pool: mainPool, role: "main", vol24Usd: vv(mainPool), valueSol: Math.max(0, Number(mainValue) || 0), ...fy(byPool.get(mainPool)) }];
+  if (bpPool && bpPool !== mainPool) out.push({ pool: bpPool, role: "backstop", vol24Usd: vv(bpPool), valueSol: Math.max(0, Number(bpValue) || 0), ...fy(byPool.get(bpPool)) });
+  for (const v of byPool.values()) {
+    if (v.pool === mainPool || v.pool === bpPool) continue;
+    if (v.role === "venue" && VENUE_COST[v.venue] && B58.test(v.pool)) {
+      let held = 0; try { held = Math.max(0, Number(venueValue?.(v.pool)) || 0); } catch { held = 0; }
+      out.push({ pool: v.pool, role: "venue", venue: v.venue, vol24Usd: vv(v.pool), valueSol: held, name: v.name, ...fy(v) });
+    } else out.push({ pool: v.pool, role: "extra", vol24Usd: vv(v.pool), valueSol: 0, name: v.name });
+  }
   return out;
 }
+// fee / TVL readings, only the ones that are real numbers
+const fy = (v) => Object.fromEntries(["tvlUsd", "fees24hUsd", "feePct"].filter((k) => typeof v?.[k] === "number" && Number.isFinite(v[k]) && v[k] >= 0).map((k) => [k, v[k]]));
 
 /**
  * What the public report carries. pools from routerPools, targets from routerTargets.
@@ -175,20 +204,103 @@ export function routerReport(pools, targets, o, extra = {}) {
   const list = Array.isArray(pools) ? pools : [];
   const total = list.reduce((t, p) => t + val(p), 0);
   const tOf = new Map((targets?.targets || []).map((t) => [t.pool, t]));
+  // with venue pools in the list every row also carries its value in SOL, and venue rows their venue's name
+  const venues = list.some((p) => p.role === "venue");
   const rows = list.map((p) => {
     const t = tOf.get(p.pool);
     return { pool: p.pool, role: p.role, name: p.name ? String(p.name).slice(0, 40) : undefined, vol24Usd: vol(p) == null ? null : Math.round(vol(p)),
       volSharePct: t?.volShare == null ? null : pct1(t.volShare), ourSharePct: total > 0 ? pct1(val(p) / total) : 0,
-      targetPct: t?.target == null ? null : pct1(t.target) };
+      targetPct: t?.target == null ? null : pct1(t.target),
+      ...(venues ? { valueSol: r3(val(p)), ...(p.role === "venue" ? { venue: VENUE_COST[p.venue]?.label || "Other" } : {}) } : {}) };
   });
+  const vp = extra.venuePlan;
   return {
     at: extra.at || null, readAt: extra.readAt || null, everyMinutes: o?.everyMinutes ?? null,
     moves: list.some((p) => p.role === "backstop") ? "main+backstop" : "report-only",
     pools: rows.slice(0, 12), idle: routerIdle(pools, targets).slice(0, 8),
     reasons: (targets?.reasons || []).slice(0, 12).map((s) => String(s).slice(0, 240)),
     why: extra.why ? String(extra.why).slice(0, 200) : null,
+    ...(venues ? { venue: vp ? { move: { from: vp.from, to: vp.to, valueSol: vp.valueSol, costSol: vp.costSol, gainSolDay: vp.gainSolDay, pays: vp.pays, live: vp.live }, line: vp.line.slice(0, 400) }
+      : { move: null, line: `No move between venues now: each is inside its ${pct1(o?.band ?? 0)}-point band, or the last move was under ${o?.everyMinutes ?? "?"} min ago.` } } : {}),
   };
 }
+
+/**
+ * The venue keeper's hook (the Raydium CLMM / Orca keeper, settings "venues": [{ pool, enabled }]); the Router never
+ * builds or signs anything on those venues itself:
+ *   valueSol(pool) → number   what Morph holds in that venue pool now, in SOL (sync, its last reading; 0 if none)
+ *   move(pool, valueSol) → Promise<{ ok: boolean, movedSol?: number, why?: string }>
+ *     valueSol > 0: take that much value (in SOL) out of the main pool and put it into the venue pool;
+ *     valueSol < 0: take |valueSol| out of the venue pool and back into the main pool.
+ *     The hook re-checks everything itself (pool on Solana, the owner's switch, its own guards) and may refuse.
+ * routerLive(cfg, hook) → (pool) => bool (with .hook true when the hook is there): a venue pool takes part in real moves
+ * only with the hook present and the pool listed in settings "venues" with enabled: true.
+ */
+export function routerLive(cfg, hook) {
+  if (!hook || typeof hook.move !== "function") return () => false;
+  const on = new Set((Array.isArray(cfg?.venues) ? cfg.venues : []).filter((v) => v && v.enabled === true && typeof v.pool === "string" && B58.test(v.pool)).map((v) => v.pool));
+  return Object.assign((pool) => on.has(pool), { hook: true });
+}
+
+// a pool's fee yield per day (LPs' 24h fees ÷ TVL), or null when it can't be read
+function yieldOf(p) {
+  const tvl = p?.tvlUsd, v = vol(p);
+  let fees = typeof p?.fees24hUsd === "number" ? p.fees24hUsd : v > 0 && p?.feePct > 0 ? (v * p.feePct) / 100 : null;
+  if (!(tvl > 0) || fees == null || !Number.isFinite(fees)) return null;
+  if (p.role === "venue") fees *= LP_SHARE;
+  return fees / tvl;
+}
+const nameOf = (p) => (p.role === "main" ? "the main pool" : `${VENUE_COST[p.venue]?.label || "venue"} pool ${short(p.pool)}`);
+const sol3 = (x) => `${(Math.round(x * 1000) / 1000).toFixed(3)} SOL`;
+
+/**
+ * The one move between the main pool and the venue pools to make now, priced, or null (no venue pools, router off, no
+ * targets, band / cool-down not met: routerPlan's own rules on the same targets). Only the main pool and venue pools
+ * take part (the 2% pool stays with the Fee Ladder's path); when any venue pool is live, only live ones do.
+ * Cost: 2 keeper transactions, plus tick-array rent (the pool keeps it) when the move goes into a venue pool, plus a swap
+ * of half the moved value at the receiving pool's fee (1% when unknown). Gain: the moved value × (receiving pool's fee
+ * yield − giving pool's). It pays when gain × PAYBACK_DAYS ≥ cost; no fee or TVL reading for either side → it holds.
+ * Returns { from, to, valueSol, share, costSol, cost: { txSol, rentSol, swapSol }, gainSolDay, pays, live, line }.
+ * live: pays, one side is the main pool and the venue side is live(pool): only then may the keeper call the hook.
+ */
+export function routerVenuePlan(pools, targets, o, lastAt, now = Date.now(), live = () => false) {
+  const list = (Array.isArray(pools) ? pools : []).filter((p) => p && typeof p.pool === "string");
+  const vens = list.filter((p) => p.role === "venue");
+  if (!vens.length || !o?.enabled || !targets?.ok) return null;
+  const anyLive = vens.some((p) => live(p.pool));
+  const mv = list.filter((p) => p.role === "main" || p.role === "venue").map((p) => ({ ...p, canMove: p.role === "main" || !anyLive || live(p.pool) }));
+  const plan = routerPlan(mv, targets, o, lastAt, now);
+  if (!plan) return null;
+  const total = mv.filter((p) => p.canMove).reduce((t, p) => t + val(p), 0);
+  const from = mv.find((p) => p.pool === plan.from), to = mv.find((p) => p.pool === plan.to);
+  const valueSol = Math.round(plan.share * total * 1e6) / 1e6;
+  const fee = to.feePct > 0 && to.feePct < 50 ? to.feePct / 100 : 0.01;
+  const cost = { txSol: 2 * KEEPER_REMORPH_SOL, rentSol: to.role === "venue" ? NEW_TICK_ARRAYS * VENUE_COST[to.venue].tickArrayRentSol : 0, swapSol: valueSol * 0.5 * fee };
+  const costSol = Math.round((cost.txSol + cost.rentSol + cost.swapSol) * 1e6) / 1e6;
+  // shortcut: average fee yield, ignoring that Morph's own value dilutes a small pool's yield and the swap's price impact;
+  // price both (needs SOL/USD and the pool's depth) before the venue keeper's hook goes live
+  const yF = yieldOf(from), yT = yieldOf(to);
+  const gainSolDay = yF == null || yT == null ? null : Math.round(valueSol * (yT - yF) * 1e6) / 1e6;
+  const pays = gainSolDay != null && gainSolDay > 0 && gainSolDay * PAYBACK_DAYS >= costSol;
+  const venue = from.role === "venue" ? from : to;
+  const viaMain = from.role === "main" || to.role === "main";
+  const isLive = pays && viaMain && live(venue.pool);
+  const tv = targets.targets.find((t) => t.pool === to.pool);
+  const what = `${sol3(valueSol)} from ${nameOf(from)} to ${nameOf(to)} (it has ${pct1(tv?.volShare || 0)}% of the coin's volume; Morph ${pct1(plan.toShare)}%, target ${pct1(plan.toTarget)}% of the value that can move)`;
+  const costTxt = `about ${sol3(costSol)}${cost.rentSol ? ` (${sol3(cost.rentSol)} of it tick-array rent the pool keeps)` : ""}`;
+  let line;
+  if (gainSolDay == null) line = `Router: holding. Moving ${what} can't be priced: no fee or TVL reading for one of the pools.`;
+  else if (!pays) line = `Router: holding. Moving ${what} would cost ${costTxt} and earn about ${sol3(Math.max(0, gainSolDay))} a day more, so it wouldn't pay back within ${PAYBACK_DAYS} days.`;
+  else {
+    const back = `Cost ${costTxt}; it should earn about ${sol3(gainSolDay)} a day more, paying back in about ${Math.max(1, Math.ceil(costSol / gainSolDay))} days.`;
+    const label = VENUE_COST[venue.venue].label;
+    const why = !viaMain ? "a move between two venues goes through the main pool, which the keeper doesn't do on its own"
+      : live.hook ? `${label} moves are off for this pool (turn it on in settings "venues")` : `the keeper can't move liquidity on ${label} yet`;
+    line = isLive ? `Router: moving ${what}. ${back}` : `Router: would move ${what}. ${back} Report only: ${why}.`;
+  }
+  return { from: from.pool, to: to.pool, valueSol, share: plan.share, costSol, cost: { txSol: r6(cost.txSol), rentSol: r6(cost.rentSol), swapSol: r6(cost.swapSol) }, gainSolDay, pays, live: isLive, line };
+}
+const r6 = (x) => Math.round(x * 1e6) / 1e6;
 
 /** "x% of this coin's volume trades in pool Y where Morph holds 0%" for pools the keeper can't move into. */
 export function routerIdle(pools, targets) {
@@ -222,8 +334,8 @@ export async function readRouterVolumes({ main, backstop, coin, o, fetchFn = fet
   const one = async (pool) => { const j = await get(`${base}/pools/${pool}`); const v = Number(j?.volume?.["24h"]); return { j, v: j && Number.isFinite(v) && v >= 0 ? v : null }; };
   const out = [];
   const m = await one(main);
-  out.push({ pool: main, role: "main", vol24Usd: m.v });
-  if (backstop && backstop !== main) { const b = await one(backstop); out.push({ pool: backstop, role: "backstop", vol24Usd: b.v }); }
+  out.push({ pool: main, role: "main", vol24Usd: m.v, ...meteoraFees(m.j) });
+  if (backstop && backstop !== main) { const b = await one(backstop); out.push({ pool: backstop, role: "backstop", vol24Usd: b.v, ...meteoraFees(b.j) }); }
   const seen = new Set(out.map((x) => x.pool));
   for (const p of o?.pools || []) {
     if (seen.has(p) || out.length >= MAX_EXTRA + 2) continue;
@@ -237,5 +349,40 @@ export async function readRouterVolumes({ main, backstop, coin, o, fetchFn = fet
     const list = routerPoolsFromList(await get(`${base}/pools?query=${coin}&sort_by=tvl:desc&page_size=10`), coin);
     for (const p of list) { if (seen.has(p.pool) || out.length >= MAX_EXTRA + 2) continue; seen.add(p.pool); out.push({ ...p, role: "extra" }); }
   }
+  return out;
+}
+
+// Meteora's TVL, LPs' 24h fees (minus the protocol's cut, as netlify/lib/discover.mjs) and base fee, where they are real numbers
+function meteoraFees(j) {
+  const n = (x) => { const v = typeof x === "number" ? x : typeof x === "string" && x.trim() !== "" ? Number(x) : NaN; return Number.isFinite(v) && v >= 0 ? v : null; };
+  let fees = n(j?.fees?.["24h"]);
+  const proto = n(j?.protocol_fees?.["24h"]);
+  if (fees != null && proto != null && proto > 0 && proto < fees) fees -= proto;
+  return fy({ tvlUsd: n(j?.tvl), fees24hUsd: fees, feePct: n(j?.pool_config?.base_fee_pct) });
+}
+
+/**
+ * The coin's Raydium CLMM and Orca Whirlpool coin/SOL pools (the deepest MAX_VENUE of each), from the same public APIs
+ * and parsers as /api/venues (netlify/lib/venues.mjs). Read-only; never throws: a venue that doesn't answer adds nothing.
+ * A pool's volume counts only when the API gave a real number for it (else vol24Usd null: left out of the targets).
+ * shortcut: pools come from the venues' APIs and aren't checked on Solana here (the Raydium rows' programId is checked);
+ * the venue keeper reads each pool on-chain before any move. Check owners like netlify/lib/venues-read.mjs if the Router
+ * ever moves without it.
+ * Returns [{ pool, role: "venue", venue: "raydium-clmm"|"orca", vol24Usd, tvlUsd?, fees24hUsd?, feePct? }].
+ */
+export async function readRouterVenues({ coin, fetchFn = fetch }) {
+  if (typeof coin !== "string" || !B58.test(coin) || coin === SOL) return [];
+  // 8 s each, read side by side: a slow or hung venue API costs the keeper's round at most that, then adds nothing
+  const get = async (url) => { try { const r = await fetchFn(url, { signal: AbortSignal.timeout(8_000) }); if (!r || r.ok === false) return null; return await r.json(); } catch { return null; } };
+  const [ray, orca] = await Promise.all([get(raydiumUrl(coin)), get(orcaUrl(coin))]);
+  const realNum = (x) => (typeof x === "number" || (typeof x === "string" && x.trim() !== "")) && Number.isFinite(Number(x)) && Number(x) >= 0;
+  const rawRows = (a) => { const page = a?.data && typeof a.data === "object" && !Array.isArray(a.data) ? a.data : a; return Array.isArray(page?.data) ? page.data : Array.isArray(page) ? page : []; };
+  const rayRaw = new Map(rawRows(ray).filter((r) => r && typeof r === "object").map((r) => [r.id, r]));
+  const orcaRaw = new Map(rawRows(orca).filter((r) => r && typeof r === "object").map((r) => [r.address, r]));
+  const row = (p, hasVol) => ({ pool: p.pool, role: "venue", venue: p.venue, vol24Usd: hasVol ? p.volume24hUsd : null,
+    ...fy({ tvlUsd: p.tvlUsd > 0 ? p.tvlUsd : null, fees24hUsd: p.fees24hUsd, feePct: p.feePct }) });
+  const out = [];
+  for (const p of (ray ? raydiumPools(coin, ray) : []).filter((p) => p.venue === "raydium-clmm").slice(0, MAX_VENUE)) out.push(row(p, realNum(rayRaw.get(p.pool)?.day?.volume)));
+  for (const p of (orca ? orcaPools(coin, orca) : []).slice(0, MAX_VENUE)) { const r = orcaRaw.get(p.pool); out.push(row(p, realNum(r?.stats?.["24h"]?.volume ?? r?.volume24hUsdc))); }
   return out;
 }

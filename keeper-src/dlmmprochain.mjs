@@ -1,4 +1,4 @@
-// DLMM Pro for the keeper (beta): the pinned DLMM Pro SDK and Morph's builders (netlify/lib/dlmmpro*.mjs), loaded only
+// DLMM Pro for the keeper: the pinned DLMM Pro SDK and Morph's builders (netlify/lib/dlmmpro*.mjs), loaded only
 // when settings turn DLMM Pro on (keeper-src/entry.mjs imports this on demand). Reads and builds only: nothing here
 // signs or sends.
 import "../netlify/lib/shim.mjs";

@@ -96,6 +96,18 @@ export function reconcileDust(d, bal, restore = null, now = Date.now()) {
 export const gasFloor = (cfg) => Math.max(Number(cfg?.walletSolReserve) || 0, 0.08) + 0.05;
 
 /**
+ * The hosted keeper's first-deposit line (entry.mjs hostedFirstDeploy): what the keeper wallet holds, what goes into the
+ * pool and what is kept back, and why. walletSol: the keeper wallet's SOL; sol / coin: what goes in (sol: walletSol less
+ * positions × 0.0575 + 2 × 0.0715 + 0.05); positions: how many pool positions it opens.
+ */
+export function firstDepositLine({ walletSol, sol, coin = 0, positions }) {
+  const kept = Math.max(0, walletSol - sol);
+  return `First deposit: the keeper wallet has ${walletSol.toFixed(4)} SOL. Into the pool: ${sol.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toLocaleString()} coin` : ""}. `
+    + `Kept back: ${kept.toFixed(4)} SOL, for Meteora's refundable position deposits (${positions} × 0.0575 SOL), up to 2 new bin arrays (2 × 0.0715 SOL, not refundable) and network fees (0.05 SOL)`
+    + "; what isn't spent stays in the keeper wallet.";
+}
+
+/**
  * How much dust goes back into the pool with this re-morph. Capped by what the wallet holds right now (bal), after the
  * SOL and coin this re-morph already takes from the wallet (addingSol / addingCoin), the gas floor and the rent new
  * positions may need (rentSol). Below the minimums it waits for the next re-morph (it stays counted meanwhile).

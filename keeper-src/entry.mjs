@@ -10,7 +10,7 @@ import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
 import { initialGenome, legsOf, creditFees, evolve, report, restGeneration, markout, resetHold, vsHoldOf } from "./swarm.mjs";
 import { lsDefaults, initLS, tickLS, judgeLS, sizeLS, recordBurn, lsReport, burnableCoin } from "./laststand.mjs";
-import { dustOf, leftoverSide, clampLeftover, leftoverCap, buildLeftover, addDust, subDust, reconcileDust, dustRedeposit, gasFloor, sweepableSol, ownCoin, inWallet, remorphFunds } from "./dust.mjs";
+import { dustOf, leftoverSide, clampLeftover, leftoverCap, buildLeftover, addDust, subDust, reconcileDust, dustRedeposit, gasFloor, sweepableSol, ownCoin, inWallet, remorphFunds, firstDepositLine } from "./dust.mjs";
 import { initMemory, openShape, closeShape, tickShape, pickWidth, nudge, memoryReport, widthLean, scaleLegs, lesson } from "./memory.mjs";
 import { minWidthOpt, floorWidth } from "./width.mjs";
 import { pumpOpts, pumpHold, stepShift, stepCentre, upMarket, pumpReport, describePump } from "./chase.mjs";
@@ -19,7 +19,7 @@ import { treasuryTxOk } from "./feesplit.mjs";
 import { refreshHolder, holderActive, holderSplit, holderBalance, holderNote } from "./holder.mjs";
 import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJarvis } from "./jarvis.mjs";
 import { ladderOpts, ladderTarget, ladderPlan, initLadder, recordLadder, ladderReport } from "./ladder.mjs";
-import { routerOpts, routerLadder, routerPools, routerTargets, routerReport, routerIdle, readRouterVolumes, routerAwayBins } from "./router.mjs";
+import { routerOpts, routerLadder, routerPools, routerTargets, routerReport, routerIdle, readRouterVolumes, routerAwayBins, readRouterVenues, routerVenuePlan, routerLive } from "./router.mjs";
 import { regimeOpts, readRegime, tickRegime, regimeReport } from "./regime.mjs";
 import { launchOpts, launchPhase, launchHold, launchReport, countLaunch } from "./launch.mjs";
 import { engineOpts, fetchPool, fetchCandles, searchShape, describeSearch, shapeTrigger, engineReport } from "./engine.mjs";
@@ -37,6 +37,7 @@ import { dlmmProKeeperOpts, describeDlmmPro, dlmmProRound, dlmmProReport } from 
 import { cfAddOpts, describeCfAdd, cfAddRound, cfResolve, cfAddReport } from "./cfadd.mjs";
 import { solBelowOpts, initLedger, absorb, offerPlan, commitOpen, commitFailed, walletCoin as sbWalletCoin, park, reconcile, sendLegs, solOnlyLegs, wallOf, chaseOf, spentWall, say as sbSay, solBelowReport, describeSolBelow, proveWallet, strictWallet } from "./solbelow.mjs";
 import { wallShadowOpts, describeWallShadow, recordSample, shadowPool, shadowDue, runShadow, shadowReport } from "./wallshadow.mjs";
+import { venuesOpts, describeVenues, venueRound, venuesPending, venuesHeld } from "./venuekeep.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const cfg = JSON.parse(readFileSync(join(DIR, "settings.json"), "utf8"));
@@ -181,6 +182,10 @@ async function main() {
   const ldOpt = ladderOpts(cfg), laOpt = launchOpts(cfg), rgOpt = regimeOpts(cfg);
   const ecOpt = econOpts(cfg);
   const rtOpt = routerOpts(cfg); // Multi-pool Router: off unless router.enabled is true
+  // the venue keeper's hook for Raydium CLMM / Orca moves ({ valueSol(pool), move(pool, valueSol) }: keeper-src/router.mjs
+  // routerLive). null = no venue keeper: the Router reads and reports venue pools but never moves into them.
+  const venueHook = null;
+  const venueLive = routerLive(cfg, venueHook);
   // SOL-only wall (keeper-src/solbelow.mjs, settings policy.solBelow / policy.reoffer): off = everything as before
   const sbOpt = solBelowOpts(cfg);
   // Creator fees into the wall (keeper-src/cfadd.mjs, settings policy.creatorFeeMode "add"): off = creator fees go in with
@@ -191,6 +196,8 @@ async function main() {
   // Atlas (beta, off by default): the Sniper's limit orders (keeper-src/sniperrun.mjs, settings sniper.enabled) and DLMM
   // Pro (keeper-src/dlmmprorun.mjs, settings dlmmPro.enabled). Off: nothing of theirs runs, reads, sends or logs.
   const snOpt = sniperKeeperOpts(cfg), dpOpt = dlmmProKeeperOpts(cfg);
+  // Raydium CLMM / Orca (beta, keeper-src/venuekeep.mjs, settings "venues"): without it nothing of theirs runs, reads, sends or logs
+  const venOpt = venuesOpts(cfg);
   // Deposit mix (settings "mix": "sol" | "token" | "both"; missing on older keepers = behave exactly as before). Set aside
   // while the SOL-only wall is on: with a mix the site mirrors withdrawn coin above price, which that mode never does.
   const MIX = ["sol", "token", "both"].includes(cfg.mix) && !sbOpt.on ? cfg.mix : null;
@@ -264,6 +271,7 @@ async function main() {
   if (wsOpt.on || wsOpt.refused) say(describeWallShadow(wsOpt));
   if (snOpt.on || snOpt.refused) say(describeSniperKeeper(snOpt));
   if (dpOpt.on || dpOpt.refused) say(describeDlmmPro(dpOpt));
+  if (venOpt.on || venOpt.refused) say(describeVenues(venOpt));
   say(MIX ? `Deposit mix: ${MIX === "sol" ? "SOL only" : MIX === "token" ? "tokens only" : "SOL + tokens"}. The keeper never swaps; whatever the wallet holds goes back into the pool (a side with no legs gets mirrored legs). Market-maker coin top-ups ${cfg.marketMaker?.enabled === true ? "on" : "off (turn on with marketMaker.enabled: true)"}. Truth Card scored against holding ${holdBasisFor(MIX) === "mix" ? "the mix you put in" : holdBasisFor(MIX) === "sol" ? "SOL" : "the token"}.`
     : sbOpt.on && cfg.mix ? `Deposit mix "${cfg.mix}": set aside while the SOL-only wall is on (it would put withdrawn coin back above price).` : "Deposit mix: not set in settings (older keeper), so it runs as before.");
   const swapKeys = ["coinTarget", "allowSell", "maxSwapPct"].filter((k) => cfg[k] != null);
@@ -555,8 +563,9 @@ async function main() {
     } catch { /* paper only: never into the main loop */ }
   }
 
-  // Put the liquidity back if a re-morph stopped after pulling it (or the pool is empty for any reason).
-  async function redeploy(pos) {
+  // Put the liquidity back if a re-morph stopped after pulling it (or the pool is empty for any reason). first: a hosted
+  // keeper's first deposit (only the log line differs).
+  async function redeploy(pos, first = false) {
     if (!state.legs?.length || !(state.sol > 0 || state.coin > 0)) { say("No Morph positions and nothing remembered to put back. Waiting."); return; }
     const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
     // SOL-only wall: putting the liquidity back is the SOL there is, plus the bought coin when it can go back on offer
@@ -592,7 +601,7 @@ async function main() {
     // opens have all landed the snap is what they would put in, stale (never measured against, nothing offered): if only
     // some land, the bought coin they put in stays the ledger's (in the pool), never parked as well
     if (sbOpt.on) sbSet(commitFailed(sbL0, { anyWithdrawn: true, allWithdrawn: true, openedLanded: [], openedMaybe: { amountX: legsAmt.reduce((t, l) => t + l.amountX, 0), amountY: legsAmt.reduce((t, l) => t + l.amountY, 0) } }));
-    say(`Putting the liquidity back: ${sol.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toFixed(2)} coin` : ""} in ${legsAmt.length} pieces...`);
+    say(`${first ? "Opening the pool positions" : "Putting the liquidity back"}: ${sol.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toFixed(2)} coin` : ""} in ${legsAmt.length} pieces...`);
     let txs;
     try {
       const b = await api("/api/build", { pool: cfg.pool, user: me, slippagePct: 2, legs: legsAmt });
@@ -634,9 +643,11 @@ async function main() {
     const reserve = lg.length * 0.0575 + 2 * 0.0715 + 0.05;
     const sol = Math.max(0, bal.sol - reserve), coin = Math.max(0, Number(bal.token) || 0);
     if (sol < 0.01 && coin <= 0) { say(`The keeper wallet has ${bal.sol.toFixed(4)} SOL: not enough yet for Meteora's refundable deposits (about ${reserve.toFixed(2)} SOL) plus liquidity.`); return; }
-    state = { ...state, legs: lg, sol: sol + 0.08, coin }; saveState(state); // redeploy keeps 0.08 back for fees
-    say(`First deposit: ${sol.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toLocaleString()} coin` : ""} into the pool.`);
-    await redeploy();
+    // exactly sol: redeploy puts in min(state.sol, wallet - 0.08), so the reserve above stays in the wallet whole. (It
+    // was sol + 0.08, which put 0.08 SOL more in than this line said and kept back 0.08 less than the rent it needs.)
+    state = { ...state, legs: lg, sol, coin }; saveState(state);
+    say(firstDepositLine({ walletSol: bal.sol, sol, coin, positions: lg.length }));
+    await redeploy(undefined, true);
   }
 
   // ---- The Backstop's own pool: same pair, higher fee tier (settings.backstopPool) ----
@@ -755,9 +766,25 @@ async function main() {
       const signMsg = key.hosted ? (await import("./hostedsign.mjs")).turnkeyMessageSigner({ keeper: me,
         signTx: (raw) => hostedMod.signTx({ key: tkKey, subOrgId: cfg.hosted.subOrgId, keeper: me, tx: raw }) }) : undefined;
       const io = { ...io0, me, signer: key, ...(signMsg ? { signMsg } : {}), send: sendSigned, maxPrioritySol: guardOpts().maxPrioritySol };
-      if (snOpt.on) return sniperRound({ ...io, o: snOpt, pool: cfg.pool, coin: cfg.coin || COIN, chain: atlas.sniper });
-      return dlmmProRound({ ...io, o: dpOpt, coin: cfg.coin || COIN, lib: atlas.pro, conn: atlas.conn, wallet: atlas.wallet, legs: state.swarm ? legsOf(state.swarm) : state.baseLegs });
+      // Raydium / Orca on: a stopped re-morph's funds wait in the wallet; the Sniper and DLMM Pro don't count them as theirs
+      const less = (w, mint) => { const h = venuesHeld(state, venOpt, mint); return { ...w, sol: Math.max(0, w.sol - h.sol), coin: Math.max(0, w.coin - h.coin) }; };
+      if (snOpt.on) return sniperRound({ ...io, o: snOpt, pool: cfg.pool, coin: cfg.coin || COIN, chain: !venOpt.on ? atlas.sniper : { ...atlas.sniper, wallet: async (dlmm) => less(await atlas.sniper.wallet(dlmm), dlmm.tokenX.mint.address.toBase58()) } });
+      return dlmmProRound({ ...io, o: dpOpt, coin: cfg.coin || COIN, lib: atlas.pro, conn: atlas.conn, wallet: !venOpt.on ? atlas.wallet : async (mint, program) => less(await atlas.wallet(mint, program), mint.toBase58()), legs: state.swarm ? legsOf(state.swarm) : state.baseLegs });
     });
+  }
+  // Raydium / Orca: one step at the end of a round in which nothing else sent a transaction. Its chain code (the venue
+  // builders, the Raydium SDK, the keeper's own RPC) is loaded on first use, so without "venues" none of it is ever loaded.
+  // Its network fees are kept in its own re-morph record, not in the Meteora pool's Truth Card.
+  let venChain = null;
+  async function venuesStep() {
+    if (!venChain) { const { Connection } = await import("@solana/web3.js"); venChain = { conn: new Connection(cfg.rpc, "confirmed"), lib: (await import("./venuechain.mjs")).venueLib }; }
+    const fees0 = FEES_PAID;
+    try {
+      await venueRound({ o: venOpt, me, lib: venChain.lib, conn: venChain.conn, signer: key, send: sendSigned, txCost: txCostSol, say,
+        get: () => state, put: (patch) => { state = { ...state, ...patch }; saveState(state); },
+        legs: state.swarm ? legsOf(state.swarm) : state.baseLegs, binStep: async () => (await fetchPool(cfg.pool)).binStepBps,
+        trigger, rm: rmOpt, horizonH: Math.max(1, Number(cfg.remorphGain?.horizonHours) || 6) });
+    } finally { FEES_PAID = fees0; }
   }
   // Creator fees into the wall (keeper-src/cfadd.mjs): its chain code (the Meteora and pump.fun SDKs, the keeper's own
   // RPC) is loaded on first use, so with it off none of it is ever loaded
@@ -930,15 +957,20 @@ async function main() {
             const fresh = Date.now() - (state.router?.readAt || 0) >= rtOpt.everyMinutes * 60_000 || (bpA && !(state.router?.vols || []).some((v) => v.pool === bpA));
             if (fresh) {
               const vols = await readRouterVolumes({ main: cfg.pool, backstop: bpA, coin: cfg.coin || COIN, o: rtOpt }).catch(() => null);
-              state = { ...state, router: { readAt: Date.now(), vols: Array.isArray(vols) ? vols : [] } };
+              // the coin's Raydium CLMM and Orca pools too (read-only), with discover on or venue pools listed in settings
+              const vens = rtOpt.discover || (Array.isArray(cfg.venues) && cfg.venues.length) ? await readRouterVenues({ coin: cfg.coin || COIN }).catch(() => []) : [];
+              const vs = Array.isArray(vols) ? vols : [];
+              state = { ...state, router: { ...state.router, readAt: Date.now(), vols: [...vs, ...vens.filter((v) => !vs.some((x) => x.pool === v.pool))] } };
             }
             const bs = bpPos?.summary, px = pos.price;
             const mV = s.amountY + s.feeY + (s.amountX + s.feeX) * px, bV = bs ? bs.amountY + bs.feeY + (bs.amountX + bs.feeX) * px : 0;
-            const rp = routerPools(state.router?.vols, cfg.pool, bpA, mV, bV), rt = routerTargets(rp, rtOpt);
-            state = { ...state, routerNow: routerReport(rp, rt, rtOpt, { at: Date.now(), readAt: state.router?.readAt }) }; saveState(state);
+            const rp = routerPools(state.router?.vols, cfg.pool, bpA, mV, bV, venueHook && ((p) => venueHook.valueSol(p))), rt = routerTargets(rp, rtOpt);
+            const venuePlan = routerVenuePlan(rp, rt, rtOpt, state.router?.venueAt, Date.now(), venueLive);
+            state = { ...state, routerNow: routerReport(rp, rt, rtOpt, { at: Date.now(), readAt: state.router?.readAt, venuePlan }) }; saveState(state);
             if (fresh) {
-              say(rt.ok ? `Multi-pool Router: ${state.routerNow.pools.filter((r) => r.targetPct != null).map((r) => `${r.role === "main" ? "main pool" : r.role === "backstop" ? "2% pool" : `pool ${r.pool.slice(0, 4)}…`} has ${r.volSharePct}% of the volume (Morph ${r.ourSharePct}%, target ${r.targetPct}%)`).join("; ")}.` : `Multi-pool Router: ${rt.reasons[0]}`);
+              say(rt.ok ? `Multi-pool Router: ${state.routerNow.pools.filter((r) => r.targetPct != null).map((r) => `${r.role === "main" ? "main pool" : r.role === "backstop" ? "2% pool" : `${r.venue ? `${r.venue} ` : ""}pool ${r.pool.slice(0, 4)}…`} has ${r.volSharePct}% of the volume (Morph ${r.ourSharePct}%, target ${r.targetPct}%)`).join("; ")}.` : `Multi-pool Router: ${rt.reasons[0]}`);
               for (const line of routerIdle(rp, rt)) say(`Multi-pool Router: ${line}`);
+              if (state.routerNow.venue && !state.routerNow.venue.move?.live) say(state.routerNow.venue.line);
             }
           }
           // Fee Ladder: keep the share in the 2% pool matched to volatility (or, with the router on, to where the volume trades)
@@ -974,6 +1006,19 @@ async function main() {
                 say(`  Fee Ladder move stopped: ${e.message}. Will look again in ${rl ? rtOpt.everyMinutes : ldOpt.everyMin} min.`);
               }
             }
+          }
+          // Router across venues: a priced move between the main pool and a Raydium CLMM / Orca pool, only through the venue
+          // keeper's hook, only for a pool turned on in settings "venues", never in a round the Fee Ladder moved
+          const vm = rtOpt.enabled ? state.routerNow?.venue?.move : null;
+          if (vm?.live && venueHook && !sleeping && !state.restore && !ladderUp) {
+            const out = vm.to === cfg.pool, vPool = out ? vm.from : vm.to;
+            say(state.routerNow.venue.line);
+            state = { ...state, router: { ...state.router, venueAt: Date.now() } }; saveState(state);
+            try {
+              const r = await venueHook.move(vPool, out ? -vm.valueSol : vm.valueSol);
+              if (r?.ok === true) alert("router", `Router: moved ${Number(r.movedSol ?? vm.valueSol).toFixed(4)} SOL of value ${out ? "back to the main pool" : "into the venue pool"} (by volume).`);
+              else say(`  Router venue move stopped: ${String(r?.why || "the venue keeper refused it").slice(0, 200)}. Will look again in ${rtOpt.everyMinutes} min.`);
+            } catch (e) { say(`  Router venue move stopped: ${e.message}. Will look again in ${rtOpt.everyMinutes} min.`); }
           }
           // Sleep mode: an hour that ran asleep isn't judged, so nothing evolves and Jarvis gives no strikes
           const asleepNow = qOpt.enabled !== false && qOpt.sleep !== false && !!state.quiet?.sleep;
@@ -1195,7 +1240,8 @@ async function main() {
           if (need > wantCoin * 0.25 && Date.now() - last > gapMin * 60_000) {
             // never more than a slice of what the wallet holds right now, so the dev bag is never sold all at once
             // the wallet's own coin only (not dust or a stopped re-morph's coin waiting to go back: that isn't new money)
-            const held = ownCoin(Number((await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`)).token) || 0, state);
+            // (nor a stopped Raydium / Orca re-morph's coin)
+            const held = Math.max(0, ownCoin(Number((await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`)).token) || 0, state) - (venOpt.on ? venuesHeld(state, venOpt, cfg.coin || COIN).coin : 0));
             const slice = held * (Number(mm.maxShareOfWalletPerTopUp) || 0.25);
             addCoin = Math.floor(Math.max(0, Math.min(need, perTopUp, perDay - today, total - ever, slice)));
           }
@@ -1217,7 +1263,7 @@ async function main() {
         // (not while pool economics says to sit out: no new SOL into a pool that isn't paying)
         let sweep = false;
         // (Atlas on: idle SOL stays in the wallet, where the Sniper's budget or a DLMM Pro open takes it from)
-        if (!restoring && !ecNow?.sitOut && cfg.walletSolReserve != null && !snOpt.on && !dpOpt.on && Date.now() - (state.lastSweep || 0) > 60 * 60_000) {
+        if (!restoring && !ecNow?.sitOut && cfg.walletSolReserve != null && !snOpt.on && !dpOpt.on && Date.now() - (state.lastSweep || 0) > 60 * 60_000 && !(venOpt.on && venuesPending(state, venOpt))) {
           const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
           // re-morph dust isn't idle wallet SOL: it goes back as a restore, never as new money against the budget
           const extra = bal ? sweepableSol(bal.sol, Number(cfg.walletSolReserve), state.dust) : 0;
@@ -1674,6 +1720,7 @@ async function main() {
     // Creator fees into the wall: one step at the end of a round in which nothing else sent a transaction (never a re-morph)
     if (cfOpt.on && cfCtx && SENT === sent0) { try { await cfAddRound(cfCtx, cfIo()); } catch (e) { try { say(`Creator fees into the wall: step error (skipped this round): ${e?.message || e}`); } catch {} } }
     if (snOpt.on || dpOpt.on) { try { await atlasRound(SENT > sent0); } catch (e) { try { say(`Atlas step error (skipped this round): ${e?.message || e}`); } catch {} } }
+    if (venOpt.on && SENT === sent0) { try { await venuesStep(); } catch (e) { try { say(`Raydium / Orca step error (skipped this round): ${e?.message || e}`); } catch {} } }
     const waitMs = (state.sleepShape ? Math.max(every, Number(qOpt.sleepCheckEverySeconds) || 180) : every) * 1000;
     // between rounds nothing is in flight: say so (with when the wait ends), so a host (Morph Guardian) that needs to
     // restart this keeper does it here and never in the middle of a re-morph
