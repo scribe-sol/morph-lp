@@ -209,9 +209,10 @@ export function decodeWhirlpool(data, decA = null, decB = null) {
     return { venue: "orca", config: key(b, 8), tickSpacing: b.readUInt16LE(41), feeRate: b.readUInt16LE(45), feePct: b.readUInt16LE(45) / 1e4,
       liquidity: u128(b, 49), sqrtPriceX64: sqrt, tickCurrent: b.readInt32LE(81), mintA: key(b, 101), vaultA: key(b, 133), mintB: key(b, 181), vaultB: key(b, 213),
       price: decA != null && decB != null ? sqrtX64ToPrice(sqrt, decA, decB) : null,
-      // for the keeper's close side (venue-orca.mjs): fee growth, and reward mints that are set (none = default key)
+      // for the close side (venue-orca.mjs): fee growth, and the rewards that are set (mint not the default key), with their vaults
       feeGrowthGlobalA: u128(b, 165), feeGrowthGlobalB: u128(b, 245),
-      rewardMints: b.length >= 653 ? [0, 1, 2].map((i) => key(b, 269 + i * 128)).filter((m) => m !== DEFAULT_KEY) : [] };
+      rewardMints: b.length >= 653 ? [0, 1, 2].map((i) => key(b, 269 + i * 128)).filter((m) => m !== DEFAULT_KEY) : [],
+      rewards: b.length >= 653 ? [0, 1, 2].map((i) => ({ index: i, mint: key(b, 269 + i * 128), vault: key(b, 301 + i * 128) })).filter((r) => r.mint !== DEFAULT_KEY) : [] };
   } catch { return null; }
 }
 /**

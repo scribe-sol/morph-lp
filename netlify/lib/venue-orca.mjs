@@ -71,6 +71,7 @@ export const DISC = Object.freeze({
   // the close side (the keeper's re-morph, roadmap Phase 10)
   decreaseLiquidityV2: disc("decrease_liquidity_v2"),
   collectFeesV2: disc("collect_fees_v2"),
+  collectRewardV2: disc("collect_reward_v2"),
   closePositionWithTokenExtensions: disc("close_position_with_token_extensions"),
 });
 const pk = (k) => (k instanceof PublicKey ? k : new PublicKey(k));
@@ -198,6 +199,16 @@ export function collectFeesIx({ owner, pool, positionMint, w, programA, programB
     data: Buffer.concat([DISC.collectFeesV2, Buffer.from([0])]),
   });
 }
+/** collect_reward_v2(reward_index, remaining_accounts_info = None): what the position earned of one of the pool's rewards,
+ *  from the reward's vault to the owner's own account for its mint. reward: { index, mint, vault, program }. */
+export function collectRewardIx({ owner, pool, positionMint, reward }) {
+  return new TransactionInstruction({
+    programId: pk(P.WHIRLPOOL),
+    keys: [meta(pool), meta(owner, false, true), meta(positionPda(positionMint), true), meta(ataOf(owner, positionMint, P.TOKEN22)),
+      meta(ataOf(owner, reward.mint, reward.program), true), meta(reward.mint), meta(reward.vault, true), meta(reward.program), meta(P.MEMO)],
+    data: Buffer.concat([DISC.collectRewardV2, Buffer.from([reward.index, 0])]),
+  });
+}
 /** close_position_with_token_extensions: burns the position NFT, closes its mint, account and the position, rent to the owner. */
 export function closePositionIx({ owner, positionMint }) {
   return new TransactionInstruction({
@@ -220,7 +231,7 @@ export function closePositionIx({ owner, positionMint }) {
  *  (allowSol), sync / close of that account, the owner's own token accounts. Returns a reason (string), or { myAta,
  *  whirlpool: the Whirlpool instructions, in order, for the caller to check }. Only an open's position mint may sign
  *  besides the owner. */
-function baseCheck(tx, { owner, mintA, mintB, programA, programB, allowSol }) {
+function baseCheck(tx, { owner, mintA, mintB, programA, programB, allowSol, rewards = [] }) {
   if (b58(tx.feePayer) !== owner) return "not paid by the owner";
   const wsolProg = mintA === SOL ? programA : programB;
   const myWsol = ataOf(owner, SOL, wsolProg).toBase58();
@@ -252,7 +263,9 @@ function baseCheck(tx, { owner, mintA, mintB, programA, programB, allowSol }) {
       return `${where}: token instruction ${d[0]} is not allowed (transfers, approvals and authority changes are refused)`;
     }
     if (pid === P.ATA) {
-      const ok = (d.length === 0 || (d.length === 1 && (d[0] === 0 || d[0] === 1))) && k[0] === owner && k[2] === owner && [mintA, mintB].includes(k[3]) &&
+      // a close also makes the owner's own account for a reward mint of this pool (idempotent only)
+      const reward = d.length === 1 && d[0] === 1 && rewards.some((r) => b58(r.mint) === k[3] && b58(r.program) === k[5]);
+      const ok = (d.length === 0 || (d.length === 1 && (d[0] === 0 || d[0] === 1))) && k[0] === owner && k[2] === owner && ([mintA, mintB].includes(k[3]) || reward) &&
         [P.TOKEN, P.TOKEN22].includes(k[5]) && k[1] === ataOf(owner, k[3], k[5]).toBase58();
       if (!ok) return `${where}: token account for someone else`;
       continue;
@@ -309,25 +322,35 @@ export function checkOrcaTx(tx, { owner, pool, mintA, mintB, vaultA, vaultB, pro
 /**
  * The close side, as strict as checkOrcaTx: null if `tx` only takes the owner's own position out of this pool and back
  * to the owner, else the reason it doesn't. Allowed, and nothing else: the shared part (no SOL moved in at all, the
- * owner's own token accounts, compute budget under the caps); then, in this order, decrease_liquidity_v2 of the
- * position's whole liquidity (left out when it has none), with minimum amounts at least ctx.minA / ctx.minB (both
- * required), out of this pool's vaults into the owner's own accounts; collect_fees_v2 to the owner's own accounts;
- * close_position_with_token_extensions with its rent to the owner; and last the owner's wrapped-SOL account closed back
- * to the owner. Signer: the owner only. ctx: { owner, pool, mintA, mintB, vaultA, vaultB, programA, programB, tickSpacing,
- * positionMint, tickLower, tickUpper, liquidity, minA, minB }.
+ * owner's own token accounts, also the owner's own for each reward mint, idempotent; compute budget under the caps);
+ * then, in this order, decrease_liquidity_v2 of the position's whole liquidity (left out when it has none), with
+ * minimum amounts at least ctx.minA / ctx.minB (both required), out of this pool's vaults into the owner's own
+ * accounts; collect_fees_v2 to the owner's own accounts; collect_reward_v2 for each of the pool's rewards (ctx.rewards,
+ * each once, in that order), from its vault to the owner's own account for its mint (derived here from the owner, the
+ * mint and its token program); close_position_with_token_extensions with its rent to the owner; and last the owner's
+ * wrapped-SOL account closed back to the owner. Signer: the owner only. With rewards, a close too big for one
+ * transaction comes in two, each checked: ctx.step "withdraw" (all of the above but the close) and "close" (the close
+ * alone, nothing else of the venue's, no wrapped-SOL close needed). ctx: { owner, pool, mintA, mintB, vaultA, vaultB,
+ * programA, programB, tickSpacing, positionMint, tickLower, tickUpper, liquidity, minA, minB, rewards?: [{ index, mint,
+ * vault, program }], step? }.
  */
 export function checkOrcaCloseTx(tx, ctx) {
   const owner = b58(ctx.owner), pool = b58(ctx.pool), mintA = b58(ctx.mintA), mintB = b58(ctx.mintB), vaultA = b58(ctx.vaultA), vaultB = b58(ctx.vaultB);
   const programA = b58(ctx.programA), programB = b58(ctx.programB), mint = b58(ctx.positionMint);
+  const rewards = ctx.rewards == null ? [] : ctx.rewards, step = ctx.step ?? null;
   if (ctx.minA == null || ctx.minB == null || ctx.liquidity == null || !mint) return "no position, liquidity or minimum amounts to check the close against";
-  const base = baseCheck(tx, { owner, mintA, mintB, programA, programB, allowSol: false });
+  if (!Array.isArray(rewards) || rewards.length > 3 || ![null, "withdraw", "close"].includes(step) || (step && !rewards.length) ||
+    rewards.some((r) => !(Number.isInteger(r?.index) && r.index >= 0 && r.index <= 2) || ![P.TOKEN, P.TOKEN22].includes(b58(r.program)) || [vaultA, vaultB].includes(b58(r.vault))) ||
+    new Set(rewards.map((r) => r.index)).size !== rewards.length) return "unexpected rewards or step to check the close against";
+  const base = baseCheck(tx, { owner, mintA, mintB, programA, programB, allowSol: false, rewards });
   if (typeof base === "string") return base;
   const { myAta, myWsol } = base;
   const liquidity = BigInt(ctx.liquidity), sp = Number(ctx.tickSpacing);
   const position = positionPda(mint).toBase58(), nftAcc = ataOf(owner, mint, P.TOKEN22).toBase58();
   const lower = tickArrayPda(pool, tickArrayStart(Number(ctx.tickLower), sp)).toBase58(), upper = tickArrayPda(pool, tickArrayStart(Number(ctx.tickUpper), sp)).toBase58();
-  const want = [...(liquidity > 0n ? ["decrease"] : []), "collect", "close"];
-  if (base.whirlpool.length !== want.length) return `must hold exactly ${want.length} Whirlpool instructions (${want.join(", ")}), has ${base.whirlpool.length}`;
+  const withdraw = [...(liquidity > 0n ? ["decrease"] : []), "collect", ...rewards.map((_, i) => i)];
+  const want = step === "withdraw" ? withdraw : step === "close" ? ["close"] : [...withdraw, "close"];
+  if (base.whirlpool.length !== want.length) return `must hold exactly ${want.length} Whirlpool instructions (${want.map((w) => (typeof w === "number" ? "reward" : w)).join(", ")}), has ${base.whirlpool.length}`;
   for (const [n, { where, d, k }] of base.whirlpool.entries()) {
     const tag = d.subarray(0, 8);
     if (want[n] === "decrease") {
@@ -343,11 +366,18 @@ export function checkOrcaCloseTx(tx, ctx) {
       const ok = k[0] === pool && k[1] === owner && k[2] === position && k[3] === nftAcc && k[4] === mintA && k[5] === mintB && k[6] === myAta[mintA] && k[7] === vaultA &&
         k[8] === myAta[mintB] && k[9] === vaultB && k[10] === programA && k[11] === programB && k[12] === P.MEMO;
       if (!ok) return `${where}: the fees would come from another position or pool, or go to accounts that aren't the owner's own`;
+    } else if (typeof want[n] === "number") {
+      const r = rewards[want[n]], rMint = b58(r.mint), rProg = b58(r.program);
+      if (!tag.equals(DISC.collectRewardV2) || d.length !== 10 || d[8] !== r.index || d[9] !== 0 || k.length !== 9) return `${where}: expected collecting reward ${want[n] + 1} (collect_reward_v2)`;
+      const ok = k[0] === pool && k[1] === owner && k[2] === position && k[3] === nftAcc && k[4] === ataOf(owner, rMint, rProg).toBase58() && k[5] === rMint && k[6] === b58(r.vault) &&
+        k[7] === rProg && k[8] === P.MEMO;
+      if (!ok) return `${where}: the reward would come from another position, pool or vault, or go to an account that isn't the owner's own for its mint`;
     } else {
       if (!tag.equals(DISC.closePositionWithTokenExtensions) || d.length !== 8 || k.length !== 6) return `${where}: expected closing the position (close_position_with_token_extensions)`;
       if (!(k[0] === owner && k[1] === owner && k[2] === position && k[3] === mint && k[4] === nftAcc && k[5] === P.TOKEN22)) return `${where}: closes another position, or its rent goes to someone other than the owner`;
     }
   }
+  if (step === "close") return null;
   const last = tx.instructions[tx.instructions.length - 1], lk = last?.keys?.[0]?.pubkey?.toBase58?.();
   if (!last || ![P.TOKEN, P.TOKEN22].includes(last.programId.toBase58()) || Buffer.from(last.data)[0] !== 9 || lk !== myWsol) return "the owner's wrapped-SOL account isn't closed back to the owner at the end";
   return null;
@@ -367,6 +397,22 @@ export function mintExtensions(data) {
   return out;
 }
 const EXT_REFUSED = { 1: "a transfer fee", 14: "a transfer hook" };
+/**
+ * The pool's rewards (decodeWhirlpool's `rewards`) with what a close needs, in one read: each reward mint's token program
+ * (a Token-2022 reward with a transfer fee or hook is refused: it would change what's paid out) and whether the owner's
+ * own account for it exists yet. Throws a VenueRefusal. → [{ index, mint, vault, program, ata, ataExists }]
+ */
+export async function readRewards(conn, owner, rewards) {
+  if (!rewards?.length) return [];
+  const keys = rewards.flatMap((r) => [r.mint, ataOf(owner, r.mint, P.TOKEN), ataOf(owner, r.mint, P.TOKEN22)].map(pk));
+  const accs = ((await conn.getMultipleAccountsInfo(keys, "confirmed")) || []).map(normAcc);
+  return rewards.map((r, i) => {
+    const acc = accs[3 * i];
+    if (!acc || ![P.TOKEN, P.TOKEN22].includes(acc.owner) || acc.data.length < 82) refuse("couldn't read this pool's reward token");
+    if (acc.owner === P.TOKEN22) for (const t of mintExtensions(acc.data)) if (EXT_REFUSED[t]) refuse(`This pool's reward token has ${EXT_REFUSED[t]}, so Morph can't close positions in this pool.`);
+    return { ...r, program: acc.owner, ata: ataOf(owner, r.mint, acc.owner).toBase58(), ataExists: !!accs[3 * i + (acc.owner === P.TOKEN ? 1 : 2)] };
+  });
+}
 const isUInt = (v) => typeof v === "bigint" ? v >= 0n : (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) || (typeof v === "string" && /^\d{1,20}$/.test(v));
 /** Whole tokens -> base units, rounded down (never more than asked). As venue-raydium.mjs's toRaw. */
 function uiToRaw(v, decimals) {
@@ -442,6 +488,8 @@ export async function buildOrcaDeploy({ conn, pool, owner, legs, binStep, coin =
   if (owner === pool || owner === w.vaultA || owner === w.vaultB) refuse("invalid wallet");
   if (tickSpacing >= FULL_RANGE_ONLY_SPACING) refuse("this is a full-range-only Orca pool (splash pool): a shape can't run there");
   if (!(sqrtPrice > 0n) || tickCurrent <= MIN_TICK || tickCurrent >= MAX_TICK) refuse("the Whirlpool's price is out of range");
+  // a pool whose rewards Morph couldn't collect is refused here, so it never opens a position it can't close
+  await readRewards(conn, owner, w.rewards);
 
   // shape -> tick ranges (mirrored when SOL is token A); a one-sided leg stays wholly on its side of today's tick
   // (Orca: a range above the price holds only token A, below only token B)
@@ -577,10 +625,14 @@ export async function buildOrcaDeploy({ conn, pool, owner, legs, binStep, coin =
 // The keeper (keeper-src/venuekeep.mjs) reads the owner's positions in one Whirlpool, and when a re-morph is due closes
 // each with ONE transaction (buildOrcaClose), then opens the shape again with buildOrcaDeploy. A close transaction does,
 // in order, and nothing else: compute limit and priority fee; create (idempotent) the owner's coin and wrapped-SOL
-// accounts; decrease_liquidity_v2 of the position's whole liquidity (which also brings its fees up to date), with
-// minimum amounts that still hold if the price moves by the slippage either way; collect_fees_v2 into the owner's own
-// accounts; close_position_with_token_extensions (NFT burned, accounts closed, rent to the owner); close the
-// wrapped-SOL account back to the owner. Every transaction passes checkOrcaCloseTx before it's returned.
+// accounts, and the owner's own account for each reward mint that doesn't have one yet; decrease_liquidity_v2 of the
+// position's whole liquidity (which also brings its fees and rewards up to date, so no update_fees_and_rewards is
+// needed), with minimum amounts that still hold if the price moves by the slippage either way; collect_fees_v2 into the
+// owner's own accounts; collect_reward_v2 for each reward the pool has set, into the owner's own account for its mint;
+// close_position_with_token_extensions (NFT burned, accounts closed, rent to the owner); close the wrapped-SOL account
+// back to the owner. A close with rewards that doesn't fit in one transaction is split in two: the withdraw (everything
+// above but the position's close; the position then holds nothing and earns nothing more), then the close alone.
+// Every transaction passes checkOrcaCloseTx before it's returned.
 // The instruction bytes and account order, the Position / tick-array layouts and the fee maths are proven equal to
 // Orca's SDK (0.22.0) by reference vectors in test/venue-close.test.mjs.
 export const CLOSE_CU_LIMIT = 300_000; // one of dlmm.mjs CU_LIMITS
@@ -685,50 +737,68 @@ export async function readOrcaPositions({ conn, pool, owner }) {
 }
 
 /**
- * Transactions that close the owner's positions in one Whirlpool (all, or the NFT mints in `only`), one per position,
- * unsigned. Same answer as venue-raydium.mjs's buildRaydiumClose. Refused in pools with rewards set (closing there
- * needs reward accounts, which Morph doesn't handle).
+ * Transactions that close the owner's positions in one Whirlpool (all, or the NFT mints in `only`), one per position
+ * (two when a close with rewards doesn't fit in one: `step` "withdraw", then "close"), unsigned. Same answer as
+ * venue-raydium.mjs's buildRaydiumClose. Rewards go to the owner's own account for each reward mint (not in `expected`).
  */
 export async function buildOrcaClose({ conn, pool, owner, only = null, read = null, priorityMicroLamports = 50_000, slippagePct = DEFAULT_SLIPPAGE_PCT }) {
   const r = read || await readOrcaPositions({ conn, pool, owner });
   const { w, solIsA, programA, programB } = r;
   pool = r.pool; owner = pk(owner).toBase58();
-  // shortcut: pools with rewards are refused; add collect_reward_v2 to the owner's own accounts if a Morph pool needs it
-  if (w.rewardMints.length) refuse("This Orca pool pays rewards; Morph doesn't close positions in such pools yet.");
   const list = only ? r.positions.filter((x) => only.includes(x.nftMint)) : r.positions;
   if (!list.length) refuse("this wallet has no Morph positions in this pool");
   const ownerKey = pk(owner), wsolProg = solIsA ? programA : programB, myWsol = ataOf(owner, SOL, wsolProg);
+  const rw = await readRewards(conn, owner, w.rewards ?? []);
+  const rewards = rw.map((x) => ({ index: x.index, mint: x.mint, vault: x.vault, program: x.program }));
+  // the owner's reward accounts that don't exist yet (the coin and wrapped-SOL ones are made anyway)
+  const made = new Set([ataOf(owner, w.mintA, programA).toBase58(), ataOf(owner, w.mintB, programB).toBase58()]);
+  const rewardAtas = rw.filter((x) => !x.ataExists && !made.has(x.ata) && made.add(x.ata))
+    .map((x) => createAssociatedTokenAccountIdempotentInstruction(ownerKey, pk(x.ata), ownerKey, pk(x.mint), pk(x.program)));
   const slip = Math.min(10, Math.max(0.5, Number(slippagePct) || DEFAULT_SLIPPAGE_PCT)) / 100;
   const up = Math.ceil(Math.log(1 + slip) / LN_TICK), down = Math.ceil(-Math.log(1 - slip) / LN_TICK);
   const band = [tickToSqrtPriceX64(Math.max(MIN_TICK, w.tickCurrent - down)), w.sqrtPriceX64, tickToSqrtPriceX64(Math.min(MAX_TICK, w.tickCurrent + 1 + up))];
   const micro = snapPriceDown(Math.min(MAX_PRIORITY_MICRO, Math.max(0, Math.floor(Number(priorityMicroLamports) || 0))));
   const { blockhash } = await conn.getLatestBlockhash("confirmed");
   const positions = [], txs = [];
+  const side = (a, b) => ({ solLamports: String(solIsA ? a : b), coinRaw: String(solIsA ? b : a) });
+  const make = (ixs) => {
+    const tx = new Transaction();
+    tx.feePayer = ownerKey; tx.recentBlockhash = blockhash;
+    tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: CLOSE_CU_LIMIT }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: micro }), ...ixs);
+    return tx;
+  };
   for (const x of list) {
     // the least of each token the withdraw pays anywhere in the band
     const at = band.map((q) => heldAt(q, x.tickLower, x.tickUpper, x.liquidity));
     const minA = at.reduce((m, v) => (v.a < m ? v.a : m), at[0].a), minB = at.reduce((m, v) => (v.b < m ? v.b : m), at[0].b);
-    const tx = new Transaction();
-    tx.feePayer = ownerKey; tx.recentBlockhash = blockhash;
-    tx.add(
-      ComputeBudgetProgram.setComputeUnitLimit({ units: CLOSE_CU_LIMIT }),
-      ComputeBudgetProgram.setComputeUnitPrice({ microLamports: micro }),
+    const args = { owner, pool, positionMint: x.nftMint, w, programA, programB, tickLower: x.tickLower, tickUpper: x.tickUpper };
+    const withdraw = [
       createAssociatedTokenAccountIdempotentInstruction(ownerKey, ataOf(owner, w.mintA, programA), ownerKey, pk(w.mintA), pk(programA)),
       createAssociatedTokenAccountIdempotentInstruction(ownerKey, ataOf(owner, w.mintB, programB), ownerKey, pk(w.mintB), pk(programB)),
-    );
-    const args = { owner, pool, positionMint: x.nftMint, w, programA, programB, tickLower: x.tickLower, tickUpper: x.tickUpper };
-    if (x.liquidity > 0n) tx.add(decreaseLiquidityIx({ ...args, liquidity: x.liquidity, minA, minB }));
-    tx.add(collectFeesIx(args), closePositionIx(args), createCloseAccountInstruction(myWsol, ownerKey, ownerKey, [], pk(wsolProg)));
+      ...rewardAtas,
+      ...(x.liquidity > 0n ? [decreaseLiquidityIx({ ...args, liquidity: x.liquidity, minA, minB })] : []),
+      collectFeesIx(args), ...rewards.map((reward) => collectRewardIx({ ...args, reward })),
+    ];
+    const closeWsol = createCloseAccountInstruction(myWsol, ownerKey, ownerKey, [], pk(wsolProg));
+    const one = make([...withdraw, closePositionIx(args), closeWsol]);
+    const parts = rw.length && !fits(one) ? [["withdraw", make([...withdraw, closeWsol])], ["close", make([closePositionIx(args)])]] : [[null, one]];
     const ctx = { owner, pool, mintA: w.mintA, mintB: w.mintB, vaultA: w.vaultA, vaultB: w.vaultB, programA, programB, tickSpacing: w.tickSpacing,
-      positionMint: x.nftMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: x.liquidity, minA, minB };
-    const bad = checkOrcaCloseTx(tx, ctx);
-    if (bad) throw new Error(`refusing to hand out an Orca transaction that fails its own close check: ${bad}`);
-    const bytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
-    if (bytes.length > TX_MAX_BYTES) throw new Error(`transaction too large (${bytes.length} bytes)`);
-    const side = (a, b) => ({ solLamports: String(solIsA ? a : b), coinRaw: String(solIsA ? b : a) });
-    positions.push({ nftMint: x.nftMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: String(x.liquidity),
-      expected: side(x.held.a + x.fees.a, x.held.b + x.fees.b), fees: side(x.fees.a, x.fees.b), min: side(minA, minB), ctx });
-    txs.push(bytes.toString("base64"));
+      positionMint: x.nftMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: x.liquidity, minA, minB, ...(rw.length ? { rewards } : {}) };
+    for (const [step, tx] of parts) {
+      const c = step ? { ...ctx, step } : ctx;
+      const bad = checkOrcaCloseTx(tx, c);
+      if (bad) throw new Error(`refusing to hand out an Orca transaction that fails its own close check: ${bad}`);
+      if (!fits(tx)) throw new Error("transaction too large");
+      const zero = side(0n, 0n), closing = step === "close";
+      positions.push({ nftMint: x.nftMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: String(x.liquidity), ...(step ? { step } : {}),
+        expected: closing ? zero : side(x.held.a + x.fees.a, x.held.b + x.fees.b), fees: closing ? zero : side(x.fees.a, x.fees.b), min: closing ? zero : side(minA, minB), ctx: c });
+      txs.push(tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"));
+    }
   }
-  return { venue: "orca", pool, mintA: w.mintA, mintB: w.mintB, solIsA, positions, txs };
+  return { venue: "orca", pool, mintA: w.mintA, mintB: w.mintB, solIsA, ...(rw.length ? { rewardMints: rw.map((y) => y.mint) } : {}), positions, txs };
+}
+
+/** Whether a transaction fits Solana's packet (TX_MAX_BYTES) as it would be signed. */
+export function fits(tx) {
+  try { return tx.serialize({ requireAllSignatures: false, verifySignatures: false }).length <= TX_MAX_BYTES; } catch { return false; }
 }

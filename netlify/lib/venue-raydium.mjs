@@ -186,14 +186,15 @@ export function readPoolAccount(acc, pool) {
     pool, mintA: p.mintA.toBase58(), mintB: p.mintB.toBase58(), vaultA: p.vaultA.toBase58(), vaultB: p.vaultB.toBase58(),
     decimalsA: p.mintDecimalsA, decimalsB: p.mintDecimalsB, tickSpacing: p.tickSpacing, tickCurrent: p.tickCurrent,
     sqrtPriceX64: new BN(p.sqrtPriceX64.toString()), status: p.status,
-    // the close side (fees earned, and pools with farm rewards, which it doesn't close)
+    // the close side (fees earned, and the farm rewards that are set, by index, with their vaults)
     feeGrowthGlobalX64A: new BN(p.feeGrowthGlobalX64A.toString()), feeGrowthGlobalX64B: new BN(p.feeGrowthGlobalX64B.toString()),
     rewardMints: p.rewardInfos.map((r) => r.mint.toBase58()).filter((m) => m !== PublicKey.default.toBase58()),
+    rewards: p.rewardInfos.map((r, index) => ({ index, mint: r.mint.toBase58(), vault: r.vault.toBase58() })).filter((r) => r.mint !== PublicKey.default.toBase58()),
   };
 }
 
 /** A mint account → { program, decimals } after checking Morph can use it here. Throws a VenueRefusal. */
-function readMint(acc, mint, what) {
+function readMint(acc, mint, what, badExt = (names) => `This Token-2022 coin has extensions Morph doesn't deploy with on Raydium (${names}).`) {
   if (!acc) refuse(`the pool's ${what} mint wasn't found`);
   const program = acc.owner?.toBase58 ? acc.owner.toBase58() : String(acc.owner || "");
   if (program !== PROGRAMS.TOKEN && program !== PROGRAMS.TOKEN22) refuse(`the pool's ${what} isn't an SPL token`);
@@ -204,12 +205,29 @@ function readMint(acc, mint, what) {
     try { types = getExtensionTypes(m.tlvData); } catch { refuse(`couldn't read the ${what}'s Token-2022 extensions`); }
     const bad = types.filter((t) => !SAFE_EXTENSIONS.includes(t));
     // a transfer fee or hook changes what reaches the pool; Morph doesn't deploy such coins here
-    if (bad.length) refuse(`This Token-2022 coin has extensions Morph doesn't deploy with on Raydium (${bad.map((t) => ExtensionType[t] ?? t).join(", ")}).`);
+    if (bad.length) refuse(badExt(bad.map((t) => ExtensionType[t] ?? t).join(", ")));
   }
   return { program, decimals: m.decimals };
 }
 
 const ata = (owner, mint, program) => getAssociatedTokenAddressSync(new PublicKey(mint), new PublicKey(owner), true, new PublicKey(program));
+
+/**
+ * The pool's farm rewards (readPoolAccount's `rewards`) with what a close needs, in one read: each reward mint's token
+ * program (Token-2022 only with the metadata extensions, as the coin: a transfer fee or hook would change what's paid
+ * out) and the owner's own account for it (`ata`, and whether it exists yet). Raydium matches the reward accounts to its
+ * rewards by position, so the set rewards must be the first ones. Throws a VenueRefusal. → [{ index, mint, vault,
+ * program, ata (PublicKey), ataExists }]
+ */
+export async function readRewards(conn, owner, rewards) {
+  if (!rewards?.length) return [];
+  if (rewards.some((r, i) => r.index !== i)) refuse("This Raydium pool's farm rewards are set in an unusual order; Morph doesn't close positions there.");
+  const accs = await conn.getMultipleAccountsInfo(rewards.flatMap((r) => [new PublicKey(r.mint), ata(owner, r.mint, PROGRAMS.TOKEN), ata(owner, r.mint, PROGRAMS.TOKEN22)]));
+  return rewards.map((r, i) => {
+    const { program } = readMint(accs[3 * i], r.mint, "farm reward", (names) => `This pool's farm reward token has Token-2022 extensions Morph doesn't handle (${names}), so Morph can't close positions in this pool.`);
+    return { ...r, program, ata: ata(owner, r.mint, program), ataExists: !!accs[3 * i + (program === PROGRAMS.TOKEN ? 1 : 2)] };
+  });
+}
 
 /** The deploy guard (netlify/lib/venue-raydium-guard.mjs), with the server's PublicKey: checkDeployTx(tx, ctx) → problems. */
 export const { checkDeployTx, checkCommonTx, checkCloseTx } = makeRaydiumGuard(PublicKey);
@@ -239,6 +257,8 @@ export async function buildRaydiumDeploy({ conn, pool, owner, legs, binStep, coi
   const coinMint = solIsA ? p.mintB : p.mintA;
   if (coin && coin !== coinMint) refuse("this pool isn't for that coin");
   if (owner === pool || owner === p.vaultA || owner === p.vaultB) refuse("invalid wallet");
+  // a pool whose farm rewards Morph couldn't collect is refused here, so it never opens a position it can't close
+  await readRewards(conn, owner, p.rewards);
 
   // everything else in one read: both mints, the owner's token accounts (the coin's under either token program),
   // the pool's tick-array bitmap extension, and every tick array the ranges touch
@@ -341,10 +361,14 @@ export async function buildRaydiumDeploy({ conn, pool, owner, legs, binStep, coi
 // The keeper (keeper-src/venuekeep.mjs) reads the owner's positions in one pool, and when a re-morph is due closes each
 // with ONE transaction (this builder), then opens the shape again with buildRaydiumDeploy. A close transaction does, in
 // order, and nothing else: compute limit and priority fee; create the owner's wrapped-SOL and coin accounts if needed
-// (idempotent); decrease_liquidity_v2 of the position's whole liquidity, its fees with it, into the owner's own token
-// accounts, with minimum amounts that still hold if the price moves by the slippage either way; close_position (the
-// Token-2022 position NFT is burned and its accounts closed, rent back to the owner); close the wrapped-SOL account
-// back to the owner. Every transaction passes checkCloseTx (netlify/lib/venue-raydium-guard.mjs) before it's returned.
+// (idempotent), and the owner's own account for each farm reward mint that doesn't have one yet (idempotent);
+// decrease_liquidity_v2 of the position's whole liquidity, its fees and farm rewards with it, into the owner's own token
+// accounts (rewards: for each reward the pool has set, its vault, the owner's own account for its mint, the mint), with
+// minimum amounts that still hold if the price moves by the slippage either way; close_position (the Token-2022
+// position NFT is burned and its accounts closed, rent back to the owner); close the wrapped-SOL account back to the
+// owner. A close with rewards that doesn't fit in one transaction is split in two: the withdraw (everything above but
+// close_position), then close_position alone. Every transaction passes checkCloseTx (netlify/lib/venue-raydium-guard.mjs)
+// before it's returned.
 const PERSONAL_DISC = [70, 111, 150, 126, 230, 15, 25, 117]; // sha256("account:PersonalPositionState")[0..8]
 export const CLOSE_CU_LIMIT = 300_000;  // a withdraw + close is well under this (the deploy's 400k is for a new tick array)
 
@@ -401,57 +425,78 @@ export async function readRaydiumPositions({ conn, pool, owner }) {
 
 /**
  * Transactions that close the owner's positions in one Raydium pool (all of them, or the NFT mints in `only`), one per
- * position, unsigned. read: readRaydiumPositions's answer (read again when not given). Refused in pools with farm
- * rewards (closing there needs reward accounts, which Morph doesn't handle).
- * → { venue, pool, mintA, mintB, solIsA, positions: [{ nftMint, tickLower, tickUpper, liquidity, expected: { solLamports,
- *   coinRaw } (today's price, fees included), fees: { solLamports, coinRaw }, min: { solLamports, coinRaw } }], txs (base64) }
+ * position (two when a close with farm rewards doesn't fit in one: `step` "withdraw", then "close"), unsigned. read:
+ * readRaydiumPositions's answer (read again when not given). Farm rewards go to the owner's own account for each reward
+ * mint (they're not in `expected`).
+ * → { venue, pool, mintA, mintB, solIsA, rewardMints, positions: [{ nftMint, tickLower, tickUpper, liquidity, step?,
+ *   expected: { solLamports, coinRaw } (today's price, fees included), fees: { solLamports, coinRaw }, min: { solLamports,
+ *   coinRaw }, ctx }], txs (base64) }
  */
 export async function buildRaydiumClose({ conn, pool, owner, only = null, read = null, priorityMicroLamports = 50_000, slippagePct = DEFAULT_SLIPPAGE_PCT }) {
   const r = read || await readRaydiumPositions({ conn, pool, owner });
   const { p, solIsA } = r;
-  // shortcut: pools with farm rewards are refused; handle reward accounts (owner's own, per reward mint) if a Morph pool needs it
-  if (p.rewardMints.length) refuse("This Raydium pool pays farm rewards; Morph doesn't close positions in such pools yet.");
   // status bits 1 (decrease liquidity) and 2 (collect fees): set, a withdraw would fail on chain
   if ((p.status & 0b110) !== 0) refuse("This Raydium pool has withdrawals turned off right now.");
+  // status bit 3 (collect rewards): the withdraw collects them too
+  if (p.rewards.length && (p.status & 0b1000) !== 0) refuse("This Raydium pool has reward collection turned off right now.");
   const list = only ? r.positions.filter((x) => only.includes(x.nftMint)) : r.positions;
   if (!list.length) refuse("this wallet has no Morph positions in this pool");
   const ownerKey = new PublicKey(owner);
   const coinProgram = solIsA ? r.programB : r.programA, wsolAta = ata(owner, SOL, PROGRAMS.TOKEN), coinAta = ata(owner, r.coin, coinProgram);
   const ownerA = solIsA ? wsolAta : coinAta, ownerB = solIsA ? coinAta : wsolAta;
+  const rw = await readRewards(conn, owner, p.rewards);
+  const rewardsCtx = rw.map((x) => ({ mint: x.mint, vault: x.vault, program: x.program }));
+  // the owner's reward accounts that don't exist yet (the wrapped-SOL and coin ones are made anyway)
+  const made = new Set([wsolAta.toBase58(), coinAta.toBase58()]);
+  const rewardAtas = rw.filter((x) => !x.ataExists && !made.has(x.ata.toBase58()) && made.add(x.ata.toBase58()))
+    .map((x) => createAssociatedTokenAccountIdempotentInstruction(ownerKey, x.ata, ownerKey, new PublicKey(x.mint), new PublicKey(x.program)));
   const slippageBps = Math.round(Math.min(10, Math.max(0.5, Number(slippagePct) || DEFAULT_SLIPPAGE_PCT)) * 100), s = slippageBps / 10_000;
   const down = Math.ceil(-Math.log(1 - s) / LN_TICK), up = Math.ceil(Math.log(1 + s) / LN_TICK);
   const band = [TickUtil.getSqrtPriceAtTick(Math.max(MIN_TICK, p.tickCurrent - down)), p.sqrtPriceX64, TickUtil.getSqrtPriceAtTick(Math.min(MAX_TICK, p.tickCurrent + 1 + up))];
   const micro = snapPriceDown(Math.min(MAX_PRIORITY_MICRO, Math.max(0, Math.floor(Number(priorityMicroLamports) || 0))));
   const { blockhash } = await conn.getLatestBlockhash("confirmed");
   const poolInfo = { programId: RAYDIUM_CLMM, id: pool, config: { tickSpacing: p.tickSpacing }, mintA: { address: p.mintA }, mintB: { address: p.mintB } };
-  const poolKeys = { vault: { A: p.vaultA, B: p.vaultB }, rewardInfos: [] };
+  const poolKeys = { vault: { A: p.vaultA, B: p.vaultB }, rewardInfos: rw.map((x) => ({ mint: { address: x.mint }, vault: x.vault })) };
   const positions = [], txs = [];
+  const side = (a, b) => ({ solLamports: (solIsA ? a : b).toString(), coinRaw: (solIsA ? b : a).toString() });
   for (const x of list) {
     const sa = TickUtil.getSqrtPriceAtTick(x.tickLower), sb = TickUtil.getSqrtPriceAtTick(x.tickUpper);
     // the least of each token the withdraw pays anywhere in the band (token A is least at the top, B at the bottom)
     const at = band.map((q) => heldAt(q, sa, sb, x.liquidity));
     const minA = at.reduce((m, v) => BN.min(m, v.amountA), at[0].amountA), minB = at.reduce((m, v) => BN.min(m, v.amountB), at[0].amountB);
-    const dec = ClmmInstrument.decreaseLiquidityInstructions({ poolInfo, poolKeys, ownerPosition: x.state, ownerInfo: { wallet: ownerKey, tokenAccountA: ownerA, tokenAccountB: ownerB, rewardAccounts: [] },
+    const dec = ClmmInstrument.decreaseLiquidityInstructions({ poolInfo, poolKeys, ownerPosition: x.state, ownerInfo: { wallet: ownerKey, tokenAccountA: ownerA, tokenAccountB: ownerB, rewardAccounts: rw.map((y) => y.ata) },
       liquidity: x.liquidity, amountMinA: minA, amountMinB: minB, nft2022: true });
     const cls = ClmmInstrument.closePositionInstructions({ poolInfo, poolKeys, ownerInfo: { wallet: ownerKey }, ownerPosition: x.state, nft2022: true });
-    const tx = new Transaction();
-    tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: CLOSE_CU_LIMIT }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: micro }));
-    tx.add(createAssociatedTokenAccountIdempotentInstruction(ownerKey, wsolAta, ownerKey, NATIVE_MINT, TOKEN_PROGRAM_ID));
-    tx.add(createAssociatedTokenAccountIdempotentInstruction(ownerKey, coinAta, ownerKey, new PublicKey(r.coin), new PublicKey(coinProgram)));
-    tx.add(...dec.instructions, ...cls.instructions);
-    tx.add(createCloseAccountInstruction(wsolAta, ownerKey, ownerKey));
-    tx.feePayer = ownerKey;
-    tx.recentBlockhash = blockhash;
+    const make = (ixs) => {
+      const tx = new Transaction();
+      tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: CLOSE_CU_LIMIT }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: micro }), ...ixs);
+      tx.feePayer = ownerKey;
+      tx.recentBlockhash = blockhash;
+      return tx;
+    };
+    const withdraw = [createAssociatedTokenAccountIdempotentInstruction(ownerKey, wsolAta, ownerKey, NATIVE_MINT, TOKEN_PROGRAM_ID),
+      createAssociatedTokenAccountIdempotentInstruction(ownerKey, coinAta, ownerKey, new PublicKey(r.coin), new PublicKey(coinProgram)), ...rewardAtas, ...dec.instructions];
+    const closeWsol = createCloseAccountInstruction(wsolAta, ownerKey, ownerKey);
+    const one = make([...withdraw, ...cls.instructions, closeWsol]);
+    const parts = rw.length && !fits(one) ? [["withdraw", make([...withdraw, closeWsol])], ["close", make(cls.instructions)]] : [[null, one]];
     const ctx = { owner, pool, mintA: p.mintA, mintB: p.mintB, vaultA: p.vaultA, vaultB: p.vaultB, programA: r.programA, programB: r.programB, tickSpacing: p.tickSpacing,
-      nftMint: x.nftMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: BigInt(x.liquidity.toString()), minA: BigInt(minA.toString()), minB: BigInt(minB.toString()) };
-    const problems = checkCloseTx(tx, ctx);
-    if (problems.length) throw new Error(`refusing to hand out a transaction that fails the close guard: ${problems.join("; ")}`);
-    const bytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
-    if (bytes.length > TX_MAX_BYTES) throw new Error(`transaction too large (${bytes.length} bytes)`);
-    const side = (a, b) => ({ solLamports: (solIsA ? a : b).toString(), coinRaw: (solIsA ? b : a).toString() });
-    positions.push({ nftMint: x.nftMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: x.liquidity.toString(),
-      expected: side(x.held.a.add(x.fees.a), x.held.b.add(x.fees.b)), fees: side(x.fees.a, x.fees.b), min: side(minA, minB), ctx });
-    txs.push(bytes.toString("base64"));
+      nftMint: x.nftMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: BigInt(x.liquidity.toString()), minA: BigInt(minA.toString()), minB: BigInt(minB.toString()),
+      ...(rw.length ? { rewards: rewardsCtx } : {}) };
+    for (const [step, tx] of parts) {
+      const c = step ? { ...ctx, step } : ctx;
+      const problems = checkCloseTx(tx, c);
+      if (problems.length) throw new Error(`refusing to hand out a transaction that fails the close guard: ${problems.join("; ")}`);
+      if (!fits(tx)) throw new Error("transaction too large");
+      const zero = side(0, 0), closing = step === "close";
+      positions.push({ nftMint: x.nftMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: x.liquidity.toString(), ...(step ? { step } : {}),
+        expected: closing ? zero : side(x.held.a.add(x.fees.a), x.held.b.add(x.fees.b)), fees: closing ? zero : side(x.fees.a, x.fees.b), min: closing ? zero : side(minA, minB), ctx: c });
+      txs.push(tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"));
+    }
   }
-  return { venue: "raydium", pool, mintA: p.mintA, mintB: p.mintB, solIsA, positions, txs };
+  return { venue: "raydium", pool, mintA: p.mintA, mintB: p.mintB, solIsA, ...(rw.length ? { rewardMints: rw.map((y) => y.mint) } : {}), positions, txs };
+}
+
+/** Whether a transaction fits Solana's packet (TX_MAX_BYTES) as it would be signed. */
+export function fits(tx) {
+  try { return tx.serialize({ requireAllSignatures: false, verifySignatures: false }).length <= TX_MAX_BYTES; } catch { return false; }
 }

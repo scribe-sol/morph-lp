@@ -24,11 +24,16 @@
 //   the same compute budget and token-account rules, no SOL moved in at all, and exactly two Raydium instructions in
 //   this order: decrease_liquidity_v2 of the position's whole liquidity (ctx.liquidity) in this pool, from its own
 //   ticks and tick arrays, out of this pool's vaults into the owner's own token accounts, with minimum amounts at
-//   least ctx.minA / ctx.minB (both required) and no reward accounts; then close_position of that same position (its
-//   Token-2022 NFT burned and closed, its rent to the owner). The last instruction closes the owner's wrapped-SOL
-//   account back to the owner (what came out as wrapped SOL arrives as SOL). Signer: the owner only.
+//   least ctx.minA / ctx.minB (both required), and for each of the pool's farm rewards (ctx.rewards, in the pool's
+//   order) exactly its vault, the owner's own account for its mint (derived here from the owner, the mint and its token
+//   program: Raydium pays a reward to whatever account is named) and the mint, nothing else; then close_position of that
+//   same position (its Token-2022 NFT burned and closed, its rent to the owner). Token accounts made: also the owner's
+//   own for each reward mint, idempotent only. The last instruction closes the owner's wrapped-SOL account back to the
+//   owner (what came out as wrapped SOL arrives as SOL). Signer: the owner only. With rewards, a close too big for one
+//   transaction comes in two, each checked: ctx.step "withdraw" (all of the above but close_position) and "close"
+//   (close_position alone, nothing else of the venue's).
 //   ctx: { owner, pool, mintA, mintB, vaultA, vaultB, programA, programB, tickSpacing, nftMint, tickLower, tickUpper,
-//          liquidity, minA, minB }.
+//          liquidity, minA, minB, rewards?: [{ mint, vault, program }], step?: "withdraw" | "close" }.
 
 export const IDS = Object.freeze({
   SYSTEM: "11111111111111111111111111111111",
@@ -73,7 +78,7 @@ export function makeRaydiumGuard(PublicKey) {
     const solProgram = keyOf((coinIsA ? ctx.programB : ctx.programA) ?? IDS.TOKEN);
     if (mintA !== IDS.WSOL && mintB !== IDS.WSOL) problems.push("not a coin/SOL pool");
     if (solProgram !== IDS.TOKEN) problems.push("wrapped SOL must use the Token program");
-    const wsol = ata(owner, IDS.WSOL, IDS.TOKEN);
+    const wsol = ata(owner, IDS.WSOL, IDS.TOKEN), rewards = Array.isArray(ctx.rewards) ? ctx.rewards : [];
     if (keyOf(tx.feePayer) !== owner) problems.push("fee payer isn't the owner");
     const cbSeen = new Set(), venueIxs = [];
     let solIn = 0n, lastClose = -1;
@@ -101,7 +106,9 @@ export function makeRaydiumGuard(PublicKey) {
         if (k(0) !== owner || k(2) !== owner) return bad("a token account is created for someone other than the owner");
         if (k(4) !== IDS.SYSTEM) bad("unexpected system program in a token account creation");
         const pair = `${k(3)}:${k(5)}`;
-        if (pair !== `${IDS.WSOL}:${IDS.TOKEN}` && !coinPrograms.some((cp) => pair === `${coin}:${cp}`)) return bad("a token account for another mint or token program");
+        // a close also makes the owner's own account for a farm reward mint of this pool (idempotent only)
+        const reward = rewards.some((r) => pair === `${keyOf(r.mint)}:${keyOf(r.program)}`) && d.length === 1 && d[0] === 1;
+        if (pair !== `${IDS.WSOL}:${IDS.TOKEN}` && !coinPrograms.some((cp) => pair === `${coin}:${cp}`) && !reward) return bad("a token account for another mint or token program");
         if (k(1) !== ata(owner, k(3), k(5))) bad("the created account isn't the owner's own token account");
         return;
       }
@@ -184,50 +191,61 @@ export function makeRaydiumGuard(PublicKey) {
   function checkCloseTx(tx, ctx) {
     const problems = [], owner = keyOf(ctx.owner), pool = keyOf(ctx.pool), nft = keyOf(ctx.nftMint);
     const mintA = keyOf(ctx.mintA), mintB = keyOf(ctx.mintB), programA = keyOf(ctx.programA), programB = keyOf(ctx.programB);
+    const rewards = ctx.rewards == null ? [] : ctx.rewards, step = ctx.step ?? null;
+    if (!Array.isArray(rewards) || rewards.length > 3 || ![null, "withdraw", "close"].includes(step) || (step && !rewards.length)) { problems.push("unexpected rewards or step to check the close against"); return problems; }
     const venue = common(tx, { ...ctx, solMax: 0n }, IDS.CLMM, problems);
     signers(tx, owner, [], problems);
     if (ctx.minA == null || ctx.minB == null || ctx.liquidity == null) { problems.push("no minimum amounts or liquidity to check the close against"); return problems; }
-    if (venue.length !== 2) { problems.push(`must hold exactly two Raydium instructions, a withdraw and a close (has ${venue.length})`); return problems; }
-    const [dec, cls] = venue;
+    // the whole close in one transaction (withdraw, close), or split in two: the withdraw, then the close alone
+    const want = step === "withdraw" ? ["withdraw"] : step === "close" ? ["close"] : ["withdraw", "close"];
+    if (venue.length !== want.length) { problems.push(`must hold exactly ${want.length === 2 ? "two Raydium instructions, a withdraw and a close" : `one Raydium instruction, the ${want[0]}`} (has ${venue.length})`); return problems; }
     const sp = Number(ctx.tickSpacing), tickLower = Number(ctx.tickLower), tickUpper = Number(ctx.tickUpper);
     const startLo = arrayStart(tickLower, sp), startHi = arrayStart(tickUpper, sp);
     const position = pda([enc("position"), pk(nft).toBytes()], IDS.CLMM), nftAcc = ata(owner, nft, IDS.TOKEN22);
-    {
-      const { ix, n, d, dv } = dec, k = (i) => (ix.keys[i] ? keyOf(ix.keys[i].pubkey) : null);
+    const withdraw = ({ ix, n, d, dv }) => {
+      const k = (i) => (ix.keys[i] ? keyOf(ix.keys[i].pubkey) : null);
       const bad = (why) => problems.push(`instruction ${n + 1}: ${why}`);
-      if (hex8(d) !== DECREASE_V2 || d.length !== 40) bad("the first Raydium instruction must withdraw the position (decrease_liquidity_v2)");
-      else {
-        const liquidity = dv.getBigUint64(8, true) + (dv.getBigUint64(16, true) << 64n), minA = dv.getBigUint64(24, true), minB = dv.getBigUint64(32, true);
-        if (liquidity !== big(ctx.liquidity)) bad("withdraws other than the position's whole liquidity");
-        if (minA < big(ctx.minA) || minB < big(ctx.minB)) bad("minimum amounts out below what was worked out for this position (or missing)");
-        if (!(ix.keys.length === 16 || ix.keys.length === 17)) bad("unexpected number of accounts (reward accounts aren't allowed)");
-        if (k(0) !== owner) bad("the position is withdrawn by someone other than the owner");
-        if (k(1) !== nftAcc) bad("the position NFT account isn't the owner's own");
-        if (k(2) !== position) bad("unexpected position record address");
-        if (k(3) !== pool) bad("withdraws from another pool");
-        if (k(4) !== pda([enc("position"), pk(pool).toBytes(), i32(tickLower, true), i32(tickUpper, true)], IDS.CLMM)) bad("unexpected protocol position address");
-        if (k(5) !== keyOf(ctx.vaultA) || k(6) !== keyOf(ctx.vaultB)) bad("funds come from accounts that aren't this pool's vaults");
-        if (!(Number.isInteger(sp) && sp > 0) || k(7) !== pda([enc("tick_array"), pk(pool).toBytes(), i32(startLo, false)], IDS.CLMM) || k(8) !== pda([enc("tick_array"), pk(pool).toBytes(), i32(startHi, false)], IDS.CLMM)) bad("tick arrays that don't match the position's ticks");
-        if (k(9) !== ata(owner, mintA, programA) || k(10) !== ata(owner, mintB, programB)) bad("funds go to accounts that aren't the owner's own");
-        if (k(11) !== IDS.TOKEN || k(12) !== IDS.TOKEN22 || k(13) !== MEMO) bad("unexpected program accounts");
-        if (k(14) !== mintA || k(15) !== mintB) bad("the instruction names other mints than the pool's");
-        if (ix.keys.length === 17 && k(16) !== pda([enc("pool_tick_array_bitmap_extension"), pk(pool).toBytes()], IDS.CLMM)) bad("unexpected bitmap extension account");
-      }
-    }
-    {
-      const { ix, n, d } = cls, k = (i) => (ix.keys[i] ? keyOf(ix.keys[i].pubkey) : null);
+      if (hex8(d) !== DECREASE_V2 || d.length !== 40) return bad("the first Raydium instruction must withdraw the position (decrease_liquidity_v2)");
+      const liquidity = dv.getBigUint64(8, true) + (dv.getBigUint64(16, true) << 64n), minA = dv.getBigUint64(24, true), minB = dv.getBigUint64(32, true);
+      if (liquidity !== big(ctx.liquidity)) bad("withdraws other than the position's whole liquidity");
+      if (minA < big(ctx.minA) || minB < big(ctx.minB)) bad("minimum amounts out below what was worked out for this position (or missing)");
+      // 16 accounts, the tick-array bitmap extension (optional), then for each reward the pool has set: its vault, the
+      // owner's own account for its mint, the mint (Raydium pays a reward to whatever account is named here)
+      const ex = ix.keys.length - 16 - 3 * rewards.length;
+      if (ex !== 0 && ex !== 1) return bad(`unexpected number of accounts (${rewards.length ? `this pool's ${rewards.length} farm reward${rewards.length === 1 ? "" : "s"} need exactly their own` : "reward accounts aren't allowed"})`);
+      if (k(0) !== owner) bad("the position is withdrawn by someone other than the owner");
+      if (k(1) !== nftAcc) bad("the position NFT account isn't the owner's own");
+      if (k(2) !== position) bad("unexpected position record address");
+      if (k(3) !== pool) bad("withdraws from another pool");
+      if (k(4) !== pda([enc("position"), pk(pool).toBytes(), i32(tickLower, true), i32(tickUpper, true)], IDS.CLMM)) bad("unexpected protocol position address");
+      if (k(5) !== keyOf(ctx.vaultA) || k(6) !== keyOf(ctx.vaultB)) bad("funds come from accounts that aren't this pool's vaults");
+      if (!(Number.isInteger(sp) && sp > 0) || k(7) !== pda([enc("tick_array"), pk(pool).toBytes(), i32(startLo, false)], IDS.CLMM) || k(8) !== pda([enc("tick_array"), pk(pool).toBytes(), i32(startHi, false)], IDS.CLMM)) bad("tick arrays that don't match the position's ticks");
+      if (k(9) !== ata(owner, mintA, programA) || k(10) !== ata(owner, mintB, programB)) bad("funds go to accounts that aren't the owner's own");
+      if (k(11) !== IDS.TOKEN || k(12) !== IDS.TOKEN22 || k(13) !== MEMO) bad("unexpected program accounts");
+      if (k(14) !== mintA || k(15) !== mintB) bad("the instruction names other mints than the pool's");
+      if (ex === 1 && k(16) !== pda([enc("pool_tick_array_bitmap_extension"), pk(pool).toBytes()], IDS.CLMM)) bad("unexpected bitmap extension account");
+      rewards.forEach((r, i) => {
+        const o = 16 + ex + 3 * i, mint = keyOf(r.mint), prog = keyOf(r.program);
+        if (prog !== IDS.TOKEN && prog !== IDS.TOKEN22) return bad(`farm reward ${i + 1}: unexpected token program`);
+        if (k(o) !== keyOf(r.vault) || [keyOf(ctx.vaultA), keyOf(ctx.vaultB)].includes(k(o))) bad(`farm reward ${i + 1} comes from an account that isn't this pool's reward vault`);
+        if (k(o + 1) !== ata(owner, mint, prog)) bad(`farm reward ${i + 1} goes to an account that isn't the owner's own for its mint`);
+        if (k(o + 2) !== mint) bad(`farm reward ${i + 1} names another mint`);
+      });
+    };
+    const close = ({ ix, n, d }) => {
+      const k = (i) => (ix.keys[i] ? keyOf(ix.keys[i].pubkey) : null);
       const bad = (why) => problems.push(`instruction ${n + 1}: ${why}`);
-      if (hex8(d) !== CLOSE_POSITION || d.length !== 8) bad("the second Raydium instruction must close the position (close_position)");
-      else {
-        if (!(ix.keys.length === 6 || ix.keys.length === 7)) bad("unexpected number of accounts");
-        if (k(0) !== owner) bad("the position is closed by, or its rent goes to, someone other than the owner");
-        if (k(1) !== nft || k(2) !== nftAcc || k(3) !== position) bad("closes a position other than the one withdrawn");
-        if (k(4) !== IDS.SYSTEM || k(5) !== IDS.TOKEN22) bad("unexpected program accounts");
-        if (ix.keys.length === 7 && k(6) !== pool) bad("names another pool");
-      }
-    }
+      if (hex8(d) !== CLOSE_POSITION || d.length !== 8) return bad(`the ${want.length === 2 ? "second" : "only"} Raydium instruction must close the position (close_position)`);
+      if (!(ix.keys.length === 6 || ix.keys.length === 7)) bad("unexpected number of accounts");
+      if (k(0) !== owner) bad("the position is closed by, or its rent goes to, someone other than the owner");
+      if (k(1) !== nft || k(2) !== nftAcc || k(3) !== position) bad("closes a position other than the one withdrawn");
+      if (k(4) !== IDS.SYSTEM || k(5) !== IDS.TOKEN22) bad("unexpected program accounts");
+      if (ix.keys.length === 7 && k(6) !== pool) bad("names another pool");
+    };
+    want.forEach((w, i) => (w === "withdraw" ? withdraw : close)(venue[i]));
+    // what came out as wrapped SOL arrives as SOL: the last instruction closes that account back to the owner
     const last = tx.instructions[tx.instructions.length - 1];
-    if (!last || keyOf(last.programId) !== IDS.TOKEN || Uint8Array.from(last.data)[0] !== 9) problems.push("the owner's wrapped-SOL account isn't closed back to the owner at the end");
+    if (step !== "close" && (!last || keyOf(last.programId) !== IDS.TOKEN || Uint8Array.from(last.data)[0] !== 9)) problems.push("the owner's wrapped-SOL account isn't closed back to the owner at the end");
     return problems;
   }
 
