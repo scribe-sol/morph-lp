@@ -1,4 +1,4 @@
-// GET /api/see-it?coin=<mint>[&pool=<pool>]&sol=<amount>[&days=3..7]
+// GET /api/see-it?coin=<mint>[&pool=<pool>]&sol=<amount>[&days=3..7][&cf=<creator fee % of trading, 0–1>]
 // "See it on your coin": how Morph would have done on this coin's real trading over the last few days, tested fairly
 // (the shape is picked on the earlier days and judged only on the later days it never saw), next to holding the SOL and
 // a set-once range. Read-only: no wallet, no transactions, no keys. The replay itself is netlify/lib/seeit.mjs.
@@ -92,7 +92,7 @@ const cached = handleCached(600, async (req) => {
   const q = parseSeeItQuery(new URL(req.url).searchParams);
   if (q.error) throw new HttpError(400, q.error);
   const { facts, candles, windowEnd, failedRequests } = await loadData(q);
-  const res = seeItReplay({ candles, pool: facts, depositSol: q.sol, days: q.days, nowSec: windowEnd });
+  const res = seeItReplay({ candles, pool: facts, depositSol: q.sol, days: q.days, nowSec: windowEnd, cfRate: q.cfRate });
   // a failed liquidity read is worth retrying in a minute: an error, so the CDN doesn't keep it
   if (!res.ok && res.retry) throw new HttpError(503, res.message);
   return {
@@ -104,10 +104,10 @@ const cached = handleCached(600, async (req) => {
   };
 });
 
-// cached per coin / pool / sol / days only (other query parameters don't make a new replay)
+// cached per coin / pool / sol / days / cf only (other query parameters don't make a new replay)
 export default async (req) => {
   const r = await cached(req);
-  if (r.status === 200) r.headers.set("netlify-vary", "query=coin|pool|sol|days");
+  if (r.status === 200) r.headers.set("netlify-vary", "query=coin|pool|sol|days|cf");
   return r;
 };
 
