@@ -301,7 +301,9 @@ const frac = (pct: any, f: any) => (pct != null && Number.isFinite(Number(pct)) 
 function routerShares(rt: any): string {
   const pools = Array.isArray(rt?.pools) ? rt.pools : [];
   if (!pools.length) return "Watching where this coin's volume trades.";
-  return pools.slice(0, 4).map((p: any) => `<a href="https://app.meteora.ag/dlmm/${esc(p.pool)}" target="_blank" rel="noopener">${esc(shortA(p.pool))}</a>${p.feePct != null ? ` (${esc(p.feePct)}% fee)` : ""}: volume ${pctOf(frac(p.volSharePct, p.volumeShare))}, ours ${pctOf(frac(p.ourSharePct, p.ourShare))}${frac(p.targetPct, p.target) != null ? `, target ${pctOf(frac(p.targetPct, p.target))}` : ""}`).join("<br>");
+  // venue pools (Raydium CLMM / Orca, Phase 10) link to Solscan and carry their venue's name; the venue line says what the Router would move
+  const venue = typeof rt?.venue?.line === "string" ? `<br>${esc(rt.venue.line)}` : "";
+  return pools.slice(0, rt?.venue ? 6 : 4).map((p: any) => `${p.venue ? `${esc(p.venue)} ` : ""}<a href="${p.role === "venue" ? "https://solscan.io/account/" : "https://app.meteora.ag/dlmm/"}${esc(p.pool)}" target="_blank" rel="noopener">${esc(shortA(p.pool))}</a>${p.feePct != null ? ` (${esc(p.feePct)}% fee)` : ""}: volume ${pctOf(frac(p.volSharePct, p.volumeShare))}, ours ${pctOf(frac(p.ourSharePct, p.ourShare))}${frac(p.targetPct, p.target) != null ? `, target ${pctOf(frac(p.targetPct, p.target))}` : ""}`).join("<br>") + venue;
 }
 let copiesAt = 0, copies: number | null = null;
 async function loadCopies() {

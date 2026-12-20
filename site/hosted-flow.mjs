@@ -300,10 +300,13 @@ export const SETUP_WAIT_TEXT = "Setting up your keeper wallet… (about a minute
 /**
  * One read of the keeper list while /run waits for a keeper wallet it just asked for. list: GET /api/hosted?owner=
  * (null when the read failed). The list can lag the request by a little, so "not there yet" is still waiting.
+ * oldKeeper: on Start again with a new keeper wallet (netlify/lib/hosted.mjs renewsKeeper), the old keeper wallet's
+ * address; a record still showing it is the old one (the list lags), so it is still waiting for the new one.
  * Returns { done, state: "waiting" | "creating" | "ready" | "failed" | "timeout", rec, text }.
  */
-export function setupStep({ list, pool, startedAt, now = Date.now(), timeoutMs = SETUP_TIMEOUT_MS }) {
-  const rec = keeperFor(list, pool);
+export function setupStep({ list, pool, startedAt, now = Date.now(), timeoutMs = SETUP_TIMEOUT_MS, oldKeeper = null }) {
+  let rec = keeperFor(list, pool);
+  if (oldKeeper && rec?.keeper === oldKeeper) rec = null;
   if (rec?.keeper && (rec.status === "ready" || rec.status === "running"))
     return { done: true, state: "ready", rec, text: rec.status === "running" ? "Your keeper is running." : "Your keeper wallet is ready. Send SOL to it below to start." };
   if (rec && rec.status === "failed" && !rec.keeper)

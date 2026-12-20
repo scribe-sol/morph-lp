@@ -23,7 +23,7 @@ let keepers: any[] = [];
 let picker: ReturnType<typeof genomePicker>;
 // after Start: the pool whose keeper wallet is being made, when it was asked for, and the record the request returned
 // (the keeper list can lag the request by a moment, so that record is shown until the list has it)
-let setup: { pool: string; startedAt: number; pending: any; seen: boolean; note?: string } | null = null;
+let setup: { pool: string; startedAt: number; pending: any; seen: boolean; note?: string; old?: string | null } | null = null;
 // a deposit waiting for Confirm in its card: the amounts exactly as checked (the inputs are locked meanwhile)
 const confirmFor = new Map<string, { sol: number; coin: number; keeper: string; from: string }>();
 // pools with a deposit waiting in the wallet: no second deposit there until it's settled (a rebuilt card stays locked)
@@ -104,12 +104,12 @@ function setSolWallReady(ok: unknown) {
   if (n) n.style.display = solWallReady ? "" : "none";
   if (!solWallReady) { const b = wallBox(); if (b) b.checked = false; wallTouched = false; wallUI(); }
 }
-// ---- Sniper (beta) and DLMM Pro (beta) for hosted keepers: offered only once /api/hosted says Morph Guardian can take
+// ---- Sniper (beta) and DLMM Pro for hosted keepers: offered only once /api/hosted says Morph Guardian can take
 // them (atlas in its answers: a guardian of 1.4.0 or later whose own Turnkey self-test for that feature passed). Until
 // then the boxes stay hidden, unticked and never sent. Both are chosen when the keeper wallet is made (they go into its
 // Turnkey policy); a keeper wallet made without one can't get it later: once it is withdrawn, Start again with the box
 // ticked asks for a new keeper wallet for the pool (netlify/lib/hosted.mjs renewsKeeper; the old one stays listed).
-const SNIPER_LABEL = "Sniper (beta)", PRO_LABEL = "DLMM Pro (beta)";
+const SNIPER_LABEL = "Sniper (beta)", PRO_LABEL = "DLMM Pro";
 const SNIPER_WHAT = "Places limit orders in your pool from your keeper wallet: dip buys below the price, and take-profits that only sell coin it bought, above what it paid. It uses up to 0.25 SOL of the keeper wallet. Withdraw cancels its orders first.";
 const PRO_WHAT = "Lets your keeper wallet also hold one position in a Meteora DLMM Pro pool for this coin, in your Morph shape. It opens or closes it only when you ask on this page, and never moves it by itself. Withdraw closes it first.";
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -260,15 +260,17 @@ async function enroll() {
   if (!wallet) { const c = await connectWallet(); if (!c) return; setWallet(c); }
   if (!found) return;
   const pool = found.pool, btn = document.getElementById("enroll") as HTMLButtonElement | null;
+  const old = renewing(pool) ? keepers.find((x) => x.pool === pool)?.keeper || null : null; // a new keeper wallet replaces this one
   if (renewing(pool) && !confirm(RENEW_CONFIRM)) return;
   if (btn) btn.disabled = true;
-  try { const j = await sign("enroll", pool); watchSetup(pool, j?.keeper, j?.note); }
+  try { const j = await sign("enroll", pool); watchSetup(pool, j?.keeper, j?.note, old); }
   catch (e: any) { if (btn) btn.disabled = false; toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
 }
 
 // ---- after Start: say so in place, read the keeper list every few seconds, and show the new card when it's there ----
-function watchSetup(pool: string, pending: any, note?: string) {
-  setup = { pool, startedAt: Date.now(), pending: pending && pending.pool === pool ? pending : { pool, status: "creating", keeper: null }, seen: false, note };
+// old: on Start again with a new keeper wallet, the old one's address (its record can still show for a little)
+function watchSetup(pool: string, pending: any, note?: string, old: string | null = null) {
+  setup = { pool, startedAt: Date.now(), pending: pending && pending.pool === pool ? pending : { pool, status: "creating", keeper: null }, seen: false, note, old };
   if (!setupLine(SETUP_WAIT_TEXT, "wait")) toast(`Making your keeper wallet (about a minute).${note ? ` ${esc(note)}` : ""}`);
   refresh();
 }
@@ -282,7 +284,7 @@ function setupLine(text: string, state: string) {
 /** One step of the wait, after each read of the list (null when the read failed). Returns whether it's still waiting. */
 function setupTick(list: any[] | null) {
   if (!setup) return false;
-  const st = setupStep({ list, pool: setup.pool, startedAt: setup.startedAt });
+  const st = setupStep({ list, pool: setup.pool, startedAt: setup.startedAt, oldKeeper: setup.old });
   const shown = setupLine(st.text, st.done ? st.state : "wait");
   const card = cardEl(setup.pool);
   if (card && st.rec && (!setup.seen || st.done)) {
@@ -379,7 +381,8 @@ async function act(kind: "withdraw" | "resume", pool: string) {
   // Start again with the Sniper or DLMM Pro ticked, on a keeper stopped with everything sent back: a new keeper wallet
   if (kind === "resume" && renewing(pool)) {
     if (!confirm(RENEW_CONFIRM)) return;
-    try { const j = await sign("enroll", pool); watchSetup(pool, j?.keeper, j?.note); }
+    const old = keepers.find((x) => x.pool === pool)?.keeper || null;
+    try { const j = await sign("enroll", pool); watchSetup(pool, j?.keeper, j?.note, old); }
     catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
     return;
   }

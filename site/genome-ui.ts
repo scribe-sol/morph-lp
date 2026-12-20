@@ -102,6 +102,7 @@ export const GENOME_CSS = `
 .gpick .warn{color:#ff8a80}
 .gopt{display:flex;align-items:flex-start;gap:8px;font-size:15px;margin-top:10px}
 .gopt input{width:18px;height:18px;margin-top:2px;accent-color:var(--acc);flex:none}
+.gopt input[type=text]{width:100%;height:auto;margin-top:6px} /* a text box inside an option (the DLMM Pro pool): full width, not checkbox-sized */
 .gopt small{display:block;color:var(--mute);font-size:13px;line-height:1.35}
 `;
 /** The opt-in Multi-pool Router checkbox (off by default). extra: a sentence added to the explanation. */
