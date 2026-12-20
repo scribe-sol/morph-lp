@@ -365,3 +365,115 @@ test("keeper + real builders and guards: an Orca re-morph closes both positions 
   assert.equal(r.st.pending, null); assert.equal(r.st.remorph.total, 1);
   assert.equal(r.st.mints.length, r.sent.length - 2, "the closed positions' mints dropped, each opened one kept");
 });
+
+// ---- POST /api/venue-build { action: "close" } and the Atlas panel's "Your positions here" / "Close all" ---------------
+test("/api/venue-build close: the owner's positions with guarded close transactions, re-checked by the page", async () => {
+  const { readBody, venueClose } = await import("../netlify/functions/venue-build.mjs");
+  const { atlasCheckClose, atlasClosePreviewHtml, atlasCloseRequest } = await import("../site/atlas-view.mjs");
+  const { makeRaydiumGuard } = await import("../netlify/lib/venue-raydium-guard.mjs");
+  const guard = makeRaydiumGuard(PublicKey), priority = async () => 50_000, load = async () => import("../netlify/lib/venue-orca.mjs");
+  const st = (f) => { try { f(); return 0; } catch (e) { return e.status; } };
+  // the page's request, checked like a deploy's (no legs needed)
+  const body = atlasCloseRequest({ venue: "raydium", pool: RPOOL, owner: OWNER, coin: RCOIN });
+  assert.deepEqual(body, { action: "close", venue: "raydium", pool: RPOOL, owner: OWNER, mint: RCOIN });
+  assert.deepEqual(readBody(body), { action: "close", venue: "raydium", pool: RPOOL, owner: OWNER, mint: RCOIN });
+  assert.equal(st(() => readBody({ ...body, owner: "nope" })), 400);
+  assert.equal(st(() => readBody({ ...body, owner: RPOOL })), 400);
+  assert.equal(st(() => readBody({ ...body, venue: "meteora" })), 400);
+  assert.equal(st(() => readBody({ ...body, action: "drain" })), 400);
+  for (const [venue, W, pool, coin] of [["raydium", rWorld(), RPOOL, RCOIN], ["orca", orcaWorld(), OPOOL, OCOIN]]) {
+    const req = readBody({ action: "close", venue, pool, owner: OWNER, mint: coin });
+    const out = await venueClose(req, { conn: W.conn, priority, load });
+    assert.deepEqual(out.positions.map((p) => p.nftMint), [W.m1, W.m2], `${venue}: only this owner's positions in this pool`);
+    const back = JSON.parse(JSON.stringify(out)); // what the page gets (no bigints left)
+    const txs = back.txs.map(decode);
+    for (const [k, tx] of txs.entries()) {
+      const p = back.positions[k];
+      assert.ok(Number.isFinite(p.lowPct) && Number.isFinite(p.highPct) && p.lowPct < p.highPct);
+      assert.equal(tx.feePayer.toBase58(), OWNER); assert.equal(tx.recentBlockhash, BH);
+      if (venue === "raydium") assert.deepEqual(checkCloseTx(tx, p.ctx), []); else assert.equal(checkOrcaCloseTx(tx, p.ctx), null);
+    }
+    const at = { owner: OWNER, pool, coin, venue };
+    assert.deepEqual(atlasCheckClose(back, txs, at, guard), [], `${venue}: the page's own check passes`);
+    assert.match(atlasClosePreviewHtml(back, { sym: "X" }), /Close <b>2<\/b>/);
+    // the page refuses an answer for another wallet or pool, or a transaction paying a stranger
+    assert.match(atlasCheckClose(back, txs, { ...at, owner: STRANGER }, guard).join(), /another wallet/);
+    assert.match(atlasCheckClose(back, txs, { ...at, pool: pk(79) }, guard).join(), /another wallet, pool/);
+    assert.match(atlasCheckClose(back, txs, { ...at, coin: pk(8) }, guard).join(), /isn't this coin/);
+    const strangerAta = getAssociatedTokenAddressSync(new PublicKey(coin), new PublicKey(STRANGER), true).toBase58();
+    const bad = tamper(back.txs[0], (tx) => { const ix = tx.instructions.find((x) => x.keys.length >= 15); setKey(ix, 9, strangerAta); });
+    assert.ok(atlasCheckClose(back, [bad, txs[1]], at, guard).length > 0, `${venue}: paying a stranger is refused in the page`);
+    // a stranger's wallet: nothing listed, nothing built; another coin: refused
+    const none = await venueClose({ ...req, owner: STRANGER }, { conn: W.conn, priority, load });
+    assert.deepEqual([none.positions, none.txs], [[], []]);
+    assert.match(atlasClosePreviewHtml(JSON.parse(JSON.stringify(none))), /no .* positions in this pool/);
+    await assert.rejects(venueClose({ ...req, mint: pk(8) }, { conn: W.conn, priority, load }), (e) => e.status === 400 && /isn't for that coin/.test(e.message));
+    await assert.rejects(venueClose({ ...req, pool: pk(78) }, { conn: W.conn, priority, load }), (e) => e.status === 404 || e.status === 400);
+  }
+  // pools with rewards: a plain 400
+  await assert.rejects(venueClose(readBody({ action: "close", venue: "raydium", pool: RPOOL, owner: OWNER }), { conn: rWorld({ pool: { rewardMint: pk(56) } }).conn, priority }), (e) => e.status === 400 && /farm rewards/.test(e.message));
+  await assert.rejects(venueClose(readBody({ action: "close", venue: "orca", pool: OPOOL, owner: OWNER }), { conn: orcaWorld({ pool: { rewardMint: pk(55) } }).conn, priority, load }), (e) => e.status === 400 && /rewards/.test(e.message));
+  await assert.rejects(venueClose(readBody({ action: "close", venue: "orca", pool: OPOOL, owner: OWNER }), { conn: {}, priority, load: async () => { throw new Error("x"); } }), (e) => e.status === 501);
+  // the panel: the request comes from atlasCloseRequest with the live wallet; the page checks before signing; signAll then relay
+  const { readFileSync } = await import("node:fs");
+  const ui = readFileSync(new URL("../site/atlas-deploy.ts", import.meta.url), "utf8");
+  assert.match(ui, /atlasCloseRequest\(\{ venue, pool, owner: w\.address, coin: o\.coin \}\)/);
+  assert.ok(ui.includes("atlasCheckClose(built, txs, { owner: w.address, pool, coin: o.coin, venue }, makeRaydiumGuard(web3.PublicKey))"));
+  assert.ok(ui.indexOf("atlasCheckClose(") < ui.indexOf("signAll(w.provider, txs)") && ui.includes("relayOne(t)") && ui.includes("Your positions here") && ui.includes("Close all"));
+});
+
+test("Atlas close page check: a crafted answer can't pay anyone else, add instructions or lower the minimums it shows", async () => {
+  const { venueClose } = await import("../netlify/functions/venue-build.mjs");
+  const { atlasCheckClose } = await import("../site/atlas-view.mjs");
+  const { makeRaydiumGuard } = await import("../netlify/lib/venue-raydium-guard.mjs");
+  const { createApproveInstruction, createSetAuthorityInstruction, AuthorityType, createCloseAccountInstruction, createTransferInstruction } = await import("@solana/spl-token");
+  const guard = makeRaydiumGuard(PublicKey), priority = async () => 50_000, load = async () => import("../netlify/lib/venue-orca.mjs");
+  const owner = new PublicKey(OWNER), stranger = new PublicKey(STRANGER);
+  for (const [venue, W, pool, coin] of [["raydium", rWorld(), RPOOL, RCOIN], ["orca", orcaWorld(), OPOOL, OCOIN]]) {
+    const back = JSON.parse(JSON.stringify(await venueClose({ action: "close", venue, pool, owner: OWNER, mint: coin }, { conn: W.conn, priority, load })));
+    const at = { owner: OWNER, pool, coin, venue };
+    const check = (tx0, b = back) => atlasCheckClose(b, [tx0, decode(back.txs[1])], at, guard);
+    assert.deepEqual(check(decode(back.txs[0])), [], `${venue}: untouched passes`);
+    const coinAta = getAssociatedTokenAddressSync(new PublicKey(coin), owner, true), wsol = getAssociatedTokenAddressSync(new PublicKey(SOL), owner, true);
+    const strangerAta = getAssociatedTokenAddressSync(new PublicKey(coin), stranger, true);
+    const addLast = (ix) => (tx) => tx.instructions.push(ix);
+    const addFirst = (ix) => (tx) => tx.instructions.unshift(ix);
+    const whirlOrClmm = (tx) => tx.instructions.filter((x) => [P.WHIRLPOOL, RAYDIUM_CLMM].includes(x.programId.toBase58()));
+    const cases = {
+      "SOL to a stranger": addFirst(SystemProgram.transfer({ fromPubkey: owner, toPubkey: stranger, lamports: 1 })),
+      "SOL into the owner's own wrapped SOL": addFirst(SystemProgram.transfer({ fromPubkey: owner, toPubkey: wsol, lamports: 1 })),
+      "approve a stranger": addLast(createApproveInstruction(coinAta, stranger, owner, 1n)),
+      "set authority to a stranger": addLast(createSetAuthorityInstruction(coinAta, owner, AuthorityType.AccountOwner, stranger)),
+      "close the wrapped SOL to a stranger": (tx) => { tx.instructions[tx.instructions.length - 1] = createCloseAccountInstruction(wsol, stranger, owner); },
+      "token transfer to a stranger": addLast(createTransferInstruction(coinAta, strangerAta, owner, 1n)),
+      "Token-2022 transfer": addLast(createTransferInstruction(coinAta, strangerAta, owner, 1n, [], TOKEN_2022_PROGRAM_ID)),
+      "another program": addLast(new TransactionInstruction({ programId: new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"), keys: [], data: Buffer.from("hi") })),
+      "a venue instruction twice": (tx) => { const v = whirlOrClmm(tx); tx.instructions.splice(tx.instructions.indexOf(v[v.length - 1]), 0, v[0]); },
+      "a second signer": addLast(SystemProgram.transfer({ fromPubkey: stranger, toPubkey: owner, lamports: 1 })),
+      "withdraw paid to a stranger": (tx) => setKey(whirlOrClmm(tx)[0], 9, strangerAta.toBase58()),
+      "lower minimums": (tx) => { const ix = whirlOrClmm(tx)[0]; const d = Buffer.from(ix.data); d.writeBigUInt64LE(0n, 24); d.writeBigUInt64LE(0n, 32); ix.data = d; },
+      "close rent to a stranger": (tx) => { const v = whirlOrClmm(tx); setKey(v[v.length - 1], venue === "orca" ? 1 : 0, STRANGER); },
+      "close another position": (tx) => { const v = whirlOrClmm(tx); setKey(v[v.length - 1], venue === "orca" ? 3 : 1, pk(103)); },
+    };
+    if (venue === "orca") cases["fees collected from another position"] = (tx) => setKey(whirlOrClmm(tx)[1], 3, t22Ata(OWNER, pk(103)));
+    for (const [name, f] of Object.entries(cases)) assert.ok(check(tamper(back.txs[0], f)).length > 0, `${venue}: ${name} is refused in the page`);
+    // the floor is what the page shows ("At least"), not a ctx the answer could set lower
+    const shown = JSON.parse(JSON.stringify(back));
+    shown.positions[0].min = { solLamports: String(BigInt(shown.positions[0].min.solLamports) + 1n), coinRaw: String(BigInt(shown.positions[0].min.coinRaw) + 1n) };
+    const hasMin = BigInt(back.positions[0].min.solLamports) > 0n || BigInt(back.positions[0].min.coinRaw) > 0n;
+    if (hasMin) assert.match(check(decode(back.txs[0]), shown).join(), /minimum/, `${venue}: minimums below what the page shows are refused`);
+    const noMin = JSON.parse(JSON.stringify(back)); delete noMin.positions[0].min;
+    assert.ok(check(decode(back.txs[0]), noMin).length > 0, `${venue}: no minimums, refused`);
+  }
+});
+
+test("/api/venue-build close: at most MAX_CLOSE positions per request, with a note on the rest", async () => {
+  const { venueClose, MAX_CLOSE } = await import("../netlify/functions/venue-build.mjs");
+  const many = Array.from({ length: MAX_CLOSE + 3 }, (_, i) => ({ nftMint: pk(150 + i) }));
+  let asked = null;
+  const mod = { coinRangePct: () => ({ lowPct: -1, highPct: 1 }), readOrcaPositions: async () => ({ pool: OPOOL, coin: OCOIN, coinDecimals: 6, solIsA: false, w: { tickCurrent: 0 }, positions: many }),
+    buildOrcaClose: async ({ only }) => { asked = only; return { mintA: OCOIN, mintB: SOL, solIsA: false, positions: only.map((m) => ({ nftMint: m, ctx: {} })), txs: only.map(() => "") }; } };
+  const out = await venueClose({ action: "close", venue: "orca", pool: OPOOL, owner: OWNER, mint: OCOIN }, { conn: {}, priority: async () => 5_000, load: async () => mod });
+  assert.equal(asked.length, MAX_CLOSE); assert.deepEqual(asked, many.slice(0, MAX_CLOSE).map((x) => x.nftMint));
+  assert.equal(out.txs.length, MAX_CLOSE); assert.ok(out.notes.some((n) => /3 more positions/.test(n)));
+});
