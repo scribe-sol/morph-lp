@@ -206,7 +206,7 @@ test("/run: Start again with the Sniper / DLMM Pro ticked asks for a new keeper 
   // a new keeper wallet's Router / SOL-only wall are compared with "off", not with the old wallet's settings
   assert.match(src, /if \(want !== \(!fresh && routerOf\(pool\)\)\) out\.router = want;/);
   assert.match(src, /if \(want !== \(!fresh && wallOf\(pool\)\)\) out\.solBelow = want;/);
-  assert.match(src, /const j = await sign\("enroll", pool\); watchSetup\(pool, j\?\.keeper, j\?\.note\);/);
+  assert.match(src, /const j = await sign\("enroll", pool\); watchSetup\(pool, j\?\.keeper, j\?\.note, old\);/, "the old keeper wallet goes along, so the wait is for the new one");
   assert.match(src, /Earlier keeper wallet <a href="https:\/\/solscan\.io\/account\/\$\{esc\(o\.keeper\)\}"/);
   assert.match(src, /<a href="\/me\?wallet=\$\{esc\(o\.keeper\)\}">positions<\/a>/);
 });
