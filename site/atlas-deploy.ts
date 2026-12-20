@@ -11,7 +11,7 @@
 import { connectWallet } from "./wallet";
 import { b64ToBytes, signEachInOrder, relayOne, freshenTx, siteBlockhash, liveAddress, walletMoved, fromWalletText } from "./wallet-core.mjs";
 import { escHtml as esc } from "./venues-view.mjs";
-import { atlasLegs, atlasPreviewHtml, atlasBinStep, atlasCheckAll, atlasCheckClose, atlasClosePreviewHtml, atlasCloseRequest } from "./atlas-view.mjs";
+import { atlasLegs, atlasPreviewHtml, atlasBinStep, atlasCheckAll, atlasCheckClose, atlasClosePreviewHtml, atlasCloseRequest, atlasCloseSteps, atlasCloseLanded, atlasCloseHalfway } from "./atlas-view.mjs";
 import { makeRaydiumGuard } from "../netlify/lib/venue-raydium-guard.mjs";
 
 const WEB3 = "https://unpkg.com/@solana/web3.js@1.99.0/lib/index.iife.min.js"; // as /app, /bond and /me load it
@@ -108,19 +108,20 @@ export function mountAtlas(box: HTMLElement, o: Opts) {
       if (!txs.length) return;
       builtFor = w.address;
       const g = gen;
-      out.querySelector("#atlas-close-all")!.addEventListener("click", () => { if (g === gen) closeAll(txs, w, out); }, { once: true });
+      out.querySelector("#atlas-close-all")!.addEventListener("click", () => { if (g === gen) closeAll(txs, atlasCloseSteps(built), w, out); }, { once: true });
     } catch (e: any) {
       out.innerHTML = `<p>Something went wrong: ${esc(e?.message ?? e)}</p>`;
     } finally { busy = false; building = ""; }
   }
 
-  // one approval per close, in order (signEachInOrder); each is checked in mine() before the button shows
-  async function closeAll(txs: any[], w: { provider: any; address: string }, out: HTMLElement) {
+  // one approval per close transaction, in order (signEachInOrder); each is checked in mine() before the button shows.
+  // steps: atlasCloseSteps (in a pool with rewards a position can take two: withdraw, then close)
+  async function closeAll(txs: any[], steps: { no: number; step: string | null }[], w: { provider: any; address: string }, out: HTMLElement) {
     if (busy) return;
     if (walletMoved(w.provider, w.address) || builtFor !== w.address) { dropBuilt("Your wallet is now on another account than the one these were built for."); return; }
     busy = true;
     const log = out.querySelector("#atlas-log") as HTMLElement;
-    const n = txs.length;
+    const n = txs.length, np = steps.length ? steps[steps.length - 1].no : n;
     const line = (h: string) => { log.insertAdjacentHTML("beforeend", `<div>${h}</div>`); };
     try {
       // same path as deploy: a fresh blockhash right before each approval, and the wallet sends an owner-only
@@ -132,15 +133,20 @@ export function mountAtlas(box: HTMLElement, o: Opts) {
           line(`<span class="mute">Approve ${n > 1 ? `${i + 1} of ${n} ` : ""}in your wallet (${esc(fromWalletText(w.address))})…</span>`);
         },
       });
-      sigs.forEach((s, i) => line(`Position ${i + 1} closed · ${solscan(s)}`));
-      line(`Done: ${n} of ${n} closed. What came back is in your wallet (SOL and ${esc(o.sym())}).`);
+      sigs.forEach((s, i) => line(atlasCloseLanded(steps[i], solscan(s))));
+      line(`Done: ${np} of ${np} closed. What came back is in your wallet (SOL and ${esc(o.sym())}).`);
     } catch (e: any) {
       const landed: string[] = Array.isArray(e?.sigs) ? e.sigs : [];
-      landed.forEach((s, i) => line(`Position ${i + 1} closed · ${solscan(s)}`));
+      landed.forEach((s, i) => line(atlasCloseLanded(steps[i], solscan(s))));
       const declined = e?.code === 4001 || /reject|denied|declin|cancel|closed/i.test(String(e?.message ?? e));
-      line(declined ? `Stopped in the wallet after ${landed.length} of ${n}.` : `Position ${landed.length + 1} didn't close: ${esc(e?.message ?? e)}. ${landed.length} of ${n} closed.`);
+      // positions fully closed so far, and what the transaction that stopped was doing
+      const closed = steps.slice(0, landed.length).filter((s) => s.step !== "withdraw").length, next = steps[landed.length] ?? { no: closed + 1, step: null };
+      const what = next.step === "withdraw" ? "wasn't withdrawn" : next.step === "close" ? "was withdrawn but didn't close" : "didn't close";
+      line(declined ? `Stopped in the wallet: ${closed} of ${np} closed.` : `Position ${next.no} ${what}: ${esc(e?.message ?? e)}. ${closed} of ${np} closed.`);
+      const halfway = atlasCloseHalfway(steps, landed.length);
       if (e?.pending) line(`<b>Check that transaction on Solscan before doing anything else</b>: it may still land.`);
-      else if (landed.length < n) line(`Press "Your positions here" again to see what's left.`);
+      else if (halfway) line(halfway);
+      else if (closed < np) line(`Press "Your positions here" again to see what's left.`);
     } finally { busy = false; builtFor = ""; gen++; }
   }
 
