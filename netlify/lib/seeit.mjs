@@ -82,7 +82,10 @@ export function parseSeeItQuery(q) {
     days = Number(daysRaw);
     if (days < SEEIT.minDays || days > SEEIT.maxDays) return { error: `days must be ${SEEIT.minDays} to ${SEEIT.maxDays}.` };
   }
-  return { coin, pool: pool || null, sol, days };
+  // cf: creator fees as a % of trading (optional, 0–1): the replay adds them as they're earned (see runStrategy)
+  const cfRaw = String(get("cf")).trim();
+  if (cfRaw && !(/^\d+(\.\d+)?$/.test(cfRaw) && Number(cfRaw) <= 1)) return { error: "cf must be a % from 0 to 1." };
+  return { coin, pool: pool || null, sol, days, ...(cfRaw ? { cfRate: Math.round(Number(cfRaw) * 1e4) / 1e6 } : {}) };
 }
 
 // ---------------------------------------------------------------- Meteora answers --------------------------------------
@@ -241,7 +244,10 @@ export function pathOf(candles, binStepBps) {
  *   depositSol  the SOL that goes in (a SOL deposit fills the bins at and below price)
  * Returns the numbers and an hourly series of the position's value (SOL, before the closing cost).
  */
-export function runStrategy(points, { shape, keeper = true, pool, depositSol, trigger = SEEIT.trigger, remorphCostSol = SEEIT.remorphCostSol, series = false } = {}) {
+//   cfRate    creator fees as a share of each move's volume (0 = none), added once an hour into the SOL bins at and below
+//             price (the creator-fee wall), the same rule for the keeper and set-once; kept aside while there are none (the
+//             keeper puts that back at its next re-morph). It is money put in, so holding gets the same SOL and vsHold counts it.
+export function runStrategy(points, { shape, keeper = true, pool, depositSol, trigger = SEEIT.trigger, remorphCostSol = SEEIT.remorphCostSol, series = false, cfRate = 0 } = {}) {
   const s = pool.binStep / 1e4, ln = Math.log(1 + s);
   const binOf = (p) => Math.floor(Math.log(p) / ln + 1e-9);
   const P = (k) => Math.exp(k * ln);
@@ -288,7 +294,7 @@ export function runStrategy(points, { shape, keeper = true, pool, depositSol, tr
   let a = binOf(points[0].p), prevP = points[0].p;
   place(a, depositSol, 0, R);
   let feeSol = 0, feeCoin = 0, costSol = SEEIT.openCostSol, remorphs = 0, blocked = 0, blockedNow = false;
-  let inRange = 0, steps = 0, feeSolAt = 0, feeCoinAt = 0;
+  let inRange = 0, steps = 0, feeSolAt = 0, feeCoinAt = 0, cfIn = 0, cfIdle = 0, cfDue = 0;
   let st = { times: [], lastAt: points[0].t * 1000 };
   const out = [], events = [];
   const t0 = points[0].t;
@@ -310,6 +316,12 @@ export function runStrategy(points, { shape, keeper = true, pool, depositSol, tr
     if (na > a) { for (const [k, b] of bins) if (k >= a && k < na && b.x > 0) { b.y += b.x * P(k); b.x = 0; } }
     else if (na < a) { for (const [k, b] of bins) if (k > na && k <= a && b.y > 0) { b.x += b.y / P(k); b.y = 0; } }
     a = na; prevP = p;
+    if (cfRate > 0 && pt.v > 0) { cfDue += pt.v * cfRate; cfIn += pt.v * cfRate; }
+    if (cfDue > 0 && (pt.close || j === points.length - 1)) {
+      let solIn = 0; for (const [k, b] of bins) if (k <= a) solIn += b.y;
+      if (solIn > 0) { for (const [k, b] of bins) if (k <= a && b.y > 0) b.y += (cfDue * b.y) / solIn; } else cfIdle += cfDue;
+      cfDue = 0;
+    }
 
     const now = pt.t * 1000;
     const geo = shapeGeometry({ lowerBinId: lo, upperBinId: hi }, a, anchor);
@@ -323,6 +335,7 @@ export function runStrategy(points, { shape, keeper = true, pool, depositSol, tr
         if (gate.ok) {
           let sol = 0, coin = 0;
           for (const b of bins.values()) { sol += b.y; coin += b.x; }
+          sol += cfIdle; cfIdle = 0;
           const widen = remorphWiden(st, now, o, { next: true });
           st = recordRemorph(st, { now, costSol: remorphCostSol, feesSol: feesSince, reason: geo.out ? "out-of-range" : "drift", widen }, o);
           R = Math.min(SEEIT.maxHalfWidth, Math.max(3, Math.round(shape.R * widen)));
@@ -333,15 +346,15 @@ export function runStrategy(points, { shape, keeper = true, pool, depositSol, tr
       }
     }
     // what you'd walk away with if you closed here (the closing cost included)
-    if (series && pt.close) out.push({ t: pt.t + 1 - t0, p, v: valueAt(p) + feeSol + feeCoin * p - costSol - SEEIT.closeCostSol });
+    if (series && pt.close) out.push({ t: pt.t + 1 - t0, p, v: valueAt(p) + feeSol + feeCoin * p + cfIdle + cfDue - costSol - SEEIT.closeCostSol, hold: depositSol + cfIn });
   }
   const pEnd = points[points.length - 1].p;
   costSol += SEEIT.closeCostSol;
   const posValue = valueAt(pEnd), fees = feeSol + feeCoin * pEnd;
-  const endValue = posValue + fees - costSol;
+  const endValue = posValue + fees + cfIdle + cfDue - costSol, held = depositSol + cfIn;
   return {
-    feesSol: fees, positionSol: posValue, costSol, endValueSol: endValue,
-    vsHoldSol: endValue - depositSol, vsHoldPct: depositSol > 0 ? ((endValue - depositSol) / depositSol) * 100 : 0,
+    feesSol: fees, positionSol: posValue, costSol, endValueSol: endValue, cfInSol: cfIn,
+    vsHoldSol: endValue - held, vsHoldPct: held > 0 ? ((endValue - held) / held) * 100 : 0,
     inRangePct: steps ? (inRange / steps) * 100 : 0, remorphs, blockedRemorphs: blocked, events,
     ...(series ? { series: out } : {}),
   };
@@ -375,7 +388,7 @@ const thin = (why, coverage) => ({ ok: false, reason: "thin", message: `Not enou
 export const NO_LIQUIDITY = "Can't test this fairly: couldn't read the pool's liquidity.";
 export const LIQUIDITY_READ_FAILED = "Couldn't read where the pool's liquidity sits; try again in a minute.";
 
-export function seeItReplay({ candles, pool, depositSol, days = SEEIT.defaultDays, nowSec = null } = {}) {
+export function seeItReplay({ candles, pool, depositSol, days = SEEIT.defaultDays, nowSec = null, cfRate = 0 } = {}) {
   // our share of the fees depends on where everyone else's liquidity sits: without that reading there's no fair test
   if (!hasProfile(pool)) {
     return pool?.tvlSol > 0 ? { ok: false, reason: "liquidity-read", retry: true, message: LIQUIDITY_READ_FAILED } : { ok: false, reason: "no-liquidity", message: NO_LIQUIDITY };
@@ -410,11 +423,11 @@ export function seeItReplay({ candles, pool, depositSol, days = SEEIT.defaultDay
 
   // 2) test on the later days it never saw
   const testPts = pathOf(test, pool.binStep);
-  const morph = runStrategy(testPts, { shape: best.shape, keeper: true, pool, depositSol, series: true });
+  const morph = runStrategy(testPts, { shape: best.shape, keeper: true, pool, depositSol, series: true, cfRate });
   // the cautious run: the same shape on the same days, with other LPs holding twice the liquidity read
-  const cautious = runStrategy(testPts, { shape: best.shape, keeper: true, pool: { ...pool, extScale: SEEIT.cautiousExtScale }, depositSol });
+  const cautious = runStrategy(testPts, { shape: best.shape, keeper: true, pool: { ...pool, extScale: SEEIT.cautiousExtScale }, depositSol, cfRate });
   const setOnceShape = { id: `spot-R${SEEIT.setOnceHalfWidth}`, kind: "spot", R: SEEIT.setOnceHalfWidth, label: `Meteora Spot ±${SEEIT.setOnceHalfWidth} bins, set once` };
-  const setOnce = runStrategy(testPts, { shape: setOnceShape, keeper: false, pool, depositSol, series: true });
+  const setOnce = runStrategy(testPts, { shape: setOnceShape, keeper: false, pool, depositSol, series: true, cfRate });
   const p0 = test[0].o, p1 = test[test.length - 1].c;
 
   const pack = (x) => ({ feesSol: r(x.feesSol), endValueSol: r(x.endValueSol), vsHoldSol: r(x.vsHoldSol), vsHoldPct: r2(x.vsHoldPct),
@@ -423,12 +436,13 @@ export function seeItReplay({ candles, pool, depositSol, days = SEEIT.defaultDay
   const call = morph.vsHoldSol > 0 ? (cautious.vsHoldSol > 0 ? "beat" : "close") : "behind";
   const beatHold = call === "beat", beatSetOnce = morph.endValueSol > setOnce.endValueSol;
   const daysTxt = `${testDays} day${testDays === 1 ? "" : "s"}`;
+  const heldTxt = cfRate > 0 ? "your SOL plus the creator fees" : "your SOL";
   const verdict = call === "close"
     ? `Too close to call on this data: on the last ${daysTxt}, which the pick never saw, Morph ends ${plain(morph.vsHoldSol)} SOL ahead of holding with the pool's liquidity as read, but ${cautious.vsHoldSol < 0 ? `${plain(Math.abs(cautious.vsHoldSol))} SOL behind` : "level"} if other LPs had twice as much.`
     : beatHold
-    ? `On the last ${daysTxt}, which the pick never saw, Morph would have beaten holding your SOL by ${plain(morph.vsHoldSol)} SOL (${sgn(morph.vsHoldPct)}${pctTxt(morph.vsHoldPct)}%)${beatSetOnce ? ", and done better than a set-once range" : ", but a plain set-once range would have done better"}.`
-    : `On the last ${daysTxt}, which the pick never saw, Morph would not have beaten holding: it ends ${plain(Math.abs(morph.vsHoldSol))} SOL (${pctTxt(morph.vsHoldPct)}%) below just keeping your SOL${setOnce.vsHoldSol > morph.vsHoldSol ? ", and a set-once range would have done better" : ""}.`;
-  const series = morph.series.map((m, i) => ({ t: m.t, price: r(m.p / p0, 6), morph: r(m.v, 6), setOnce: r(setOnce.series[i]?.v, 6) }));
+    ? `On the last ${daysTxt}, which the pick never saw, Morph would have beaten holding ${heldTxt} by ${plain(morph.vsHoldSol)} SOL (${sgn(morph.vsHoldPct)}${pctTxt(morph.vsHoldPct)}%)${beatSetOnce ? ", and done better than a set-once range" : ", but a plain set-once range would have done better"}.`
+    : `On the last ${daysTxt}, which the pick never saw, Morph would not have beaten holding: it ends ${plain(Math.abs(morph.vsHoldSol))} SOL (${pctTxt(morph.vsHoldPct)}%) below just keeping ${heldTxt}${setOnce.vsHoldSol > morph.vsHoldSol ? ", and a set-once range would have done better" : ""}.`;
+  const series = morph.series.map((m, i) => ({ t: m.t, price: r(m.p / p0, 6), morph: r(m.v, 6), setOnce: r(setOnce.series[i]?.v, 6), ...(cfRate > 0 ? { hold: r(m.hold, 6) } : {}) }));
   return {
     ok: true,
     deposit: { sol: depositSol, mix: "sol" },
@@ -438,7 +452,8 @@ export function seeItReplay({ candles, pool, depositSol, days = SEEIT.defaultDay
     tested: { days: testDays, from: fmtDay(testStart), to: fmtDay(end - 1), fromSec: test[0].t, priceChangePct: r2((p1 / p0 - 1) * 100) },
     morph: { ...pack(morph), blockedRemorphs: morph.blockedRemorphs },
     setOnce: { ...pack(setOnce), label: setOnceShape.label },
-    hold: { endValueSol: r(depositSol), vsHoldSol: 0 },
+    hold: { endValueSol: r(depositSol + morph.cfInSol), vsHoldSol: 0 },
+    ...(cfRate > 0 ? { creatorFees: { ratePct: r(cfRate * 100, 4), inSol: r(morph.cfInSol), note: "Creator fees assumed as this share of this pool's trading, added once an hour with no transaction cost. Every line gets the same SOL: Morph and set-once put it into their SOL bins below price, holding keeps it." } } : {}),
     series,
     coverage: { ...coverage, trainCandles: train.length, testCandles: test.length },
     assumptions: {
