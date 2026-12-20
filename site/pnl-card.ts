@@ -3,7 +3,8 @@
 import { toast } from "./wallet";
 
 const W = 1200, H = 675;
-const C = { bg: "#f3e4d4", card: "#faf0e7", line: "#e6d3c0", ink: "#1a1414", mute: "#7a6a6a", acc: "#6b35d6", up: "#1d7a46", down: "#b3261e" };
+// Morph's dark brand, the same as the Truth Card (netlify/functions/og.mjs)
+const C = { bg: "#0b0a10", glow: "rgba(124,77,255,0.34)", card: "rgba(255,255,255,0.05)", line: "rgba(255,255,255,0.09)", ink: "#f5ede0", mute: "rgba(245,237,224,0.6)", acc: "#c4a8ff", up: "#c4a8ff", down: "#ff8a7a" };
 
 // plain decimals only, never scientific notation
 function num(x: number, fixed?: number) {
@@ -18,7 +19,7 @@ const pctTxt = (x: number | null) => x == null ? "" : `${x > 0 ? "+" : x < 0 ? "
 let logo: HTMLImageElement | null = null;
 function loadLogo(): Promise<HTMLImageElement | null> {
   if (logo) return Promise.resolve(logo);
-  return new Promise((ok) => { const i = new Image(); i.onload = () => { logo = i; ok(i); }; i.onerror = () => ok(null); i.src = "/logo.png"; });
+  return new Promise((ok) => { const i = new Image(); i.onload = () => { logo = i; ok(i); }; i.onerror = () => ok(null); i.src = "/logo-light.png"; });
 }
 
 function round(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -40,13 +41,20 @@ function helix(ctx: CanvasRenderingContext2D) {
 
 type Opts = { mode: "all" | "now"; unit: "SOL" | "USD"; hide: boolean };
 
+// each draw waits for fonts and the logo first; only the newest one paints (an older one finishing late
+// would paint over it, e.g. "Not indexed yet" on top of the real number)
+let drawGen = 0;
 async function draw(cv: HTMLCanvasElement, p: any, d: any, o: Opts) {
+  const gen = ++drawGen;
   await (document as any).fonts?.ready;
+  const lg = await loadLogo();
+  if (gen !== drawGen) return;
   const ctx = cv.getContext("2d")!; cv.width = W; cv.height = H;
   const F = (w: number, s: number) => `${w} ${s}px Geist, Inter, system-ui, sans-serif`;
   ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+  const g = ctx.createRadialGradient(W * 0.82, H * 0.35, 0, W * 0.82, H * 0.35, W * 0.7);
+  g.addColorStop(0, C.glow); g.addColorStop(1, "rgba(124,77,255,0)"); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
   helix(ctx);
-  const lg = await loadLogo();
   if (lg) ctx.drawImage(lg, 56, 44, 150, 150 * lg.height / lg.width);
   ctx.textAlign = "right"; ctx.fillStyle = C.acc; ctx.font = F(600, 26); ctx.fillText("morphliquidity.fun", W - 56, 84);
   ctx.textAlign = "left";
