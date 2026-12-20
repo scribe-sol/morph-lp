@@ -85,7 +85,9 @@ export function parseSeeItQuery(q) {
   // cf: creator fees as a % of trading (optional, 0–1): the replay adds them as they're earned (see runStrategy)
   const cfRaw = String(get("cf")).trim();
   if (cfRaw && !(/^\d+(\.\d+)?$/.test(cfRaw) && Number(cfRaw) <= 1)) return { error: "cf must be a % from 0 to 1." };
-  return { coin, pool: pool || null, sol, days, ...(cfRaw ? { cfRate: Math.round(Number(cfRaw) * 1e4) / 1e6 } : {}) };
+  // full=1: the whole chart (up to maxDays) with one fixed shape (see seeItReplay)
+  const full = String(get("full")).trim() === "1";
+  return { coin, pool: pool || null, sol, days, ...(cfRaw ? { cfRate: Math.round(Number(cfRaw) * 1e4) / 1e6 } : {}), ...(full ? { full } : {}) };
 }
 
 // ---------------------------------------------------------------- Meteora answers --------------------------------------
@@ -388,7 +390,9 @@ const thin = (why, coverage) => ({ ok: false, reason: "thin", message: `Not enou
 export const NO_LIQUIDITY = "Can't test this fairly: couldn't read the pool's liquidity.";
 export const LIQUIDITY_READ_FAILED = "Couldn't read where the pool's liquidity sits; try again in a minute.";
 
-export function seeItReplay({ candles, pool, depositSol, days = SEEIT.defaultDays, nowSec = null, cfRate = 0 } = {}) {
+// full: replay the whole window (the coin's whole chart, up to maxDays) with one fixed shape, the SOL bid wall 20% deep,
+// not picked on this data (so nothing to hold back for a fair test), instead of picking on the earlier days.
+export function seeItReplay({ candles, pool, depositSol, days = SEEIT.defaultDays, nowSec = null, cfRate = 0, full = false } = {}) {
   // our share of the fees depends on where everyone else's liquidity sits: without that reading there's no fair test
   if (!hasProfile(pool)) {
     return pool?.tvlSol > 0 ? { ok: false, reason: "liquidity-read", retry: true, message: LIQUIDITY_READ_FAILED } : { ok: false, reason: "no-liquidity", message: NO_LIQUIDITY };
@@ -406,20 +410,22 @@ export function seeItReplay({ candles, pool, depositSol, days = SEEIT.defaultDay
   if (spanHours < SEEIT.minHours) return thin(`this pool has ${spanHours} hours of trading in the window, and a fair test needs at least ${SEEIT.minHours}.`, coverage);
   if (win.length / spanHours < SEEIT.minCoverage) return thin(`only ${win.length} of the last ${spanHours} hours have any trades.`, coverage);
   const fullDays = Math.floor(spanHours / 24);
-  const testDays = Math.max(1, Math.floor(fullDays / 2));
-  const testStart = end - testDays * DAY;
+  const testDays = full ? r2(spanHours / 24) : Math.max(1, Math.floor(fullDays / 2));
+  const testStart = full ? firstT : end - testDays * DAY;
   const train = win.filter((c) => c.t + HOUR <= testStart), test = win.filter((c) => c.t >= testStart);
   const trainHours = Math.round((testStart - firstT) / HOUR);
-  if (trainHours < SEEIT.minTrainHours || train.length < SEEIT.minCandlesPerPart) return thin("too little trading before the test days to pick a shape on.", coverage);
+  if (!full && (trainHours < SEEIT.minTrainHours || train.length < SEEIT.minCandlesPerPart)) return thin("too little trading before the test days to pick a shape on.", coverage);
   if (test.length < SEEIT.minCandlesPerPart || testDays * 24 < SEEIT.minTestHours) return thin("too little trading in the test days.", coverage);
   if (!(test.reduce((t, c) => t + c.v, 0) > 0)) return thin("nothing traded in the test days.", coverage);
   const lnS = Math.log(1 + pool.binStep / 1e4);
   if (win.some((c) => Math.log(c.h / c.l) / lnS > SEEIT.maxCandleBins)) return { ok: false, reason: "jumpy", message: "Can't test this fairly: price moved too far inside a single hour to replay it.", coverage };
 
   // 1) pick on the earlier days only
-  const trainPts = pathOf(train, pool.binStep);
-  const cands = candidateShapes(pool.binStep).map((shape) => ({ shape, res: runStrategy(trainPts, { shape, keeper: true, pool, depositSol }) }));
-  const best = cands.reduce((x, y) => (y.res.vsHoldSol > x.res.vsHoldSol ? y : x));
+  const best = full ? { shape: candidateShapes(pool.binStep).find((x) => x.id === "solbid-20"), res: null } : (() => {
+    const trainPts = pathOf(train, pool.binStep);
+    const cands = candidateShapes(pool.binStep).map((shape) => ({ shape, res: runStrategy(trainPts, { shape, keeper: true, pool, depositSol }) }));
+    return cands.reduce((x, y) => (y.res.vsHoldSol > x.res.vsHoldSol ? y : x));
+  })();
 
   // 2) test on the later days it never saw
   const testPts = pathOf(test, pool.binStep);
@@ -437,18 +443,21 @@ export function seeItReplay({ candles, pool, depositSol, days = SEEIT.defaultDay
   const beatHold = call === "beat", beatSetOnce = morph.endValueSol > setOnce.endValueSol;
   const daysTxt = `${testDays} day${testDays === 1 ? "" : "s"}`;
   const heldTxt = cfRate > 0 ? "your SOL plus the creator fees" : "your SOL";
+  const seen = full ? `over the whole ${daysTxt} replayed, with one fixed shape not picked on this data` : `on the last ${daysTxt}, which the pick never saw`;
+  const Seen = seen[0].toUpperCase() + seen.slice(1);
   const verdict = call === "close"
-    ? `Too close to call on this data: on the last ${daysTxt}, which the pick never saw, Morph ends ${plain(morph.vsHoldSol)} SOL ahead of holding with the pool's liquidity as read, but ${cautious.vsHoldSol < 0 ? `${plain(Math.abs(cautious.vsHoldSol))} SOL behind` : "level"} if other LPs had twice as much.`
+    ? `Too close to call on this data: ${seen}, Morph ends ${plain(morph.vsHoldSol)} SOL ahead of holding with the pool's liquidity as read, but ${cautious.vsHoldSol < 0 ? `${plain(Math.abs(cautious.vsHoldSol))} SOL behind` : "level"} if other LPs had twice as much.`
     : beatHold
-    ? `On the last ${daysTxt}, which the pick never saw, Morph would have beaten holding ${heldTxt} by ${plain(morph.vsHoldSol)} SOL (${sgn(morph.vsHoldPct)}${pctTxt(morph.vsHoldPct)}%)${beatSetOnce ? ", and done better than a set-once range" : ", but a plain set-once range would have done better"}.`
-    : `On the last ${daysTxt}, which the pick never saw, Morph would not have beaten holding: it ends ${plain(Math.abs(morph.vsHoldSol))} SOL (${pctTxt(morph.vsHoldPct)}%) below just keeping ${heldTxt}${setOnce.vsHoldSol > morph.vsHoldSol ? ", and a set-once range would have done better" : ""}.`;
+    ? `${Seen}, Morph would have beaten holding ${heldTxt} by ${plain(morph.vsHoldSol)} SOL (${sgn(morph.vsHoldPct)}${pctTxt(morph.vsHoldPct)}%)${beatSetOnce ? ", and done better than a set-once range" : ", but a plain set-once range would have done better"}.`
+    : `${Seen}, Morph would not have beaten holding: it ends ${plain(Math.abs(morph.vsHoldSol))} SOL (${pctTxt(morph.vsHoldPct)}%) below just keeping ${heldTxt}${setOnce.vsHoldSol > morph.vsHoldSol ? ", and a set-once range would have done better" : ""}.`;
   const series = morph.series.map((m, i) => ({ t: m.t, price: r(m.p / p0, 6), morph: r(m.v, 6), setOnce: r(setOnce.series[i]?.v, 6), ...(cfRate > 0 ? { hold: r(m.hold, 6) } : {}) }));
   return {
     ok: true,
     deposit: { sol: depositSol, mix: "sol" },
     verdict, call, beatHold, beatSetOnce,
     cautious: { vsHoldSol: r(cautious.vsHoldSol), vsHoldPct: r2(cautious.vsHoldPct), feesSol: r(cautious.feesSol), otherLiquidityTimes: SEEIT.cautiousExtScale },
-    picked: { id: best.shape.id, label: best.shape.label, trainVsHoldPct: r2(best.res.vsHoldPct), trainDays: r2(trainHours / 24), from: fmtDay(firstT), to: fmtDay(testStart - 1), untilSec: Math.max(...train.map((c) => c.t + HOUR)) },
+    picked: full ? { id: best.shape.id, label: best.shape.label, fixed: true }
+      : { id: best.shape.id, label: best.shape.label, trainVsHoldPct: r2(best.res.vsHoldPct), trainDays: r2(trainHours / 24), from: fmtDay(firstT), to: fmtDay(testStart - 1), untilSec: Math.max(...train.map((c) => c.t + HOUR)) },
     tested: { days: testDays, from: fmtDay(testStart), to: fmtDay(end - 1), fromSec: test[0].t, priceChangePct: r2((p1 / p0 - 1) * 100) },
     morph: { ...pack(morph), blockedRemorphs: morph.blockedRemorphs },
     setOnce: { ...pack(setOnce), label: setOnceShape.label },
