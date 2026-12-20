@@ -109,3 +109,85 @@ export function atlasPreviewHtml(b, { sym = "coin", venueLabel = "Raydium CLMM",
   return `<p style="margin:6px 0">Open <b>${n}</b> ${esc(venueLabel)} position${n === 1 ? "" : "s"} with up to <b>${esc(solPlain(sol))} SOL</b>${coin > 0 ? ` and <b>${esc(solPlain(coin))} ${esc(sym)}</b>` : ""}.${rent} Your wallet asks you to approve ${n} transaction${n === 1 ? "" : "s"}, one at a time.</p>`
     + `<table class="pos" style="margin-top:6px"><thead><tr><th>#</th><th>Coin price range (from today)</th><th>At most</th><th>At today's price</th></tr></thead><tbody>${rows}</tbody></table>${notes}`;
 }
+
+// ---- closing the owner's own positions (POST /api/venue-build { action: "close" }) ----------------------------------
+const WHIRLPOOL = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
+const [DECREASE, COLLECT, CLOSE] = ["3a7fbc3e4f52c460", "cf755fbfe5b4e20f", "01b6873b9b1963df"]; // decrease_liquidity_v2, collect_fees_v2, close_position_with_token_extensions
+const T22 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+const hex8 = (d) => Array.from(Uint8Array.from(d).subarray(0, 8), (x) => x.toString(16).padStart(2, "0")).join("");
+const k58 = (k) => (k?.toBase58 ? k.toBase58() : String(k));
+const u64le = (d, o) => new DataView(Uint8Array.from(d).buffer).getBigUint64(o, true);
+
+/** Every close transaction of an answer checked in the page before the wallet is asked, with the wallet and pool the
+ *  page knows itself, and the minimum amounts it shows ("At least") as the floor. Raydium: the full close guard
+ *  (checkCloseTx). Orca: the shared part (no SOL in, the owner's own token accounts, the owner the only signer), then
+ *  exactly [withdraw (left out when empty)], collect fees, close, all on this position (its NFT in the owner's own
+ *  account), withdraw and collect from this pool, into the owner's own accounts, rent to the owner (its full guard,
+ *  checkOrcaCloseTx, needs Node-only modules and runs on the server).
+ *  guard: makeRaydiumGuard(solanaWeb3.PublicKey). Returns a list of problems ([] = fine). */
+export function atlasCheckClose(b, txs, { owner, pool, coin, venue }, guard) {
+  if (!b || b.pool !== pool || b.venue !== venue || b.owner !== owner) return ["the answer is for another wallet, pool or venue"];
+  if (!Array.isArray(b.positions) || !Array.isArray(txs) || txs.length !== b.positions.length) return ["the answer doesn't match its transactions"];
+  if (!txs.length) return [];
+  const solIsA = b.mintA === "So11111111111111111111111111111111111111112";
+  if (!((b.mintA === coin && !solIsA) || (b.mintB === coin && solIsA))) return ["the pool isn't this coin and SOL"];
+  const mints = b.positions.map((p) => p?.nftMint);
+  if (new Set(mints).size !== mints.length) return ["the answer closes one position twice"];
+  const out = [];
+  txs.forEach((tx, k) => {
+    const p = b.positions[k];
+    const uint = (v) => (typeof v === "string" && /^\d{1,20}$/.test(v) ? BigInt(v) : null);
+    const minSol = uint(p?.min?.solLamports), minCoin = uint(p?.min?.coinRaw);
+    if (typeof p?.nftMint !== "string" || minSol == null || minCoin == null) { out.push(`transaction ${k + 1}: no position or minimum amounts to check it against`); return; }
+    const minA = solIsA ? minSol : minCoin, minB = solIsA ? minCoin : minSol;
+    const ctx = { ...(p.ctx || {}), owner, pool, mintA: b.mintA, mintB: b.mintB, solMax: 0n, minA, minB };
+    let bad;
+    if (venue === "orca") {
+      bad = guard.checkCommonTx(tx, ctx, WHIRLPOOL);
+      const msg = tx.compileMessage(), signers = msg.accountKeys.slice(0, msg.header.numRequiredSignatures).map(k58);
+      if (signers.length !== 1 || signers[0] !== owner) bad.push("someone other than the owner signs");
+      const mine = [guard.ata(owner, b.mintA, ctx.programA), guard.ata(owner, b.mintB, ctx.programB)], nftAcc = guard.ata(owner, p.nftMint, T22);
+      const ixs = tx.instructions.filter((ix) => k58(ix.programId) === WHIRLPOOL);
+      const tags = ixs.map((ix) => hex8(ix.data)).join(",");
+      if (tags !== `${DECREASE},${COLLECT},${CLOSE}` && tags !== `${COLLECT},${CLOSE}`) { bad.push("Whirlpool instructions other than withdraw, collect fees and close, in that order"); }
+      else for (const ix of ixs) {
+        const h = hex8(ix.data), d = Uint8Array.from(ix.data), key = (i) => (ix.keys[i] ? k58(ix.keys[i].pubkey) : null);
+        if (h === DECREASE) {
+          if (ix.keys.length !== 15 || d.length !== 41 || d[40] !== 0) { bad.push("unexpected withdraw instruction"); continue; }
+          if (key(0) !== pool || key(4) !== owner || key(6) !== nftAcc) bad.push("the withdraw names another pool or position");
+          if (key(9) !== mine[0] || key(10) !== mine[1]) bad.push("the withdraw pays out to accounts that aren't the owner's own");
+          if (u64le(d, 24) < minA || u64le(d, 32) < minB) bad.push("minimum amounts out below what the page shows");
+        } else if (h === COLLECT) {
+          if (ix.keys.length !== 13 || d.length !== 9 || d[8] !== 0) { bad.push("unexpected collect-fees instruction"); continue; }
+          if (key(0) !== pool || key(1) !== owner || key(3) !== nftAcc) bad.push("collects from another pool or position");
+          if (key(6) !== mine[0] || key(8) !== mine[1]) bad.push("the fees go to accounts that aren't the owner's own");
+        } else {
+          if (ix.keys.length !== 6 || d.length !== 8) { bad.push("unexpected close instruction"); continue; }
+          if (key(0) !== owner || key(1) !== owner || key(3) !== p.nftMint || key(4) !== nftAcc || key(5) !== T22) bad.push("closes another position, or its rent goes to someone other than the owner");
+        }
+      }
+    } else bad = guard.checkCloseTx(tx, { ...ctx, nftMint: p.nftMint });
+    for (const x of bad) out.push(`transaction ${k + 1}: ${x}`);
+  });
+  return out;
+}
+
+/** What closing would bring back, before the wallet opens. Returns HTML. */
+export function atlasClosePreviewHtml(b, { sym = "coin", venueLabel = "Raydium CLMM", esc = escHtml } = {}) {
+  if (!b || !Array.isArray(b.positions) || !b.positions.length) return `<p class="mute">This wallet has no ${esc(venueLabel)} positions in this pool that Morph can close.</p>`;
+  const d = b.decimals || { sol: 9, coin: 0 };
+  const amt = (s, c) => [s > 0 ? `${esc(solPlain(s))} SOL` : "", c > 0 ? `${esc(solPlain(c))} ${esc(sym)}` : ""].filter(Boolean).join(" + ") || "0";
+  let sol = 0, coin = 0;
+  const rows = b.positions.map((p, i) => {
+    const s = units(p.expected?.solLamports, 9), c = units(p.expected?.coinRaw, d.coin);
+    const ms = units(p.min?.solLamports, 9), mc = units(p.min?.coinRaw, d.coin);
+    sol += s; coin += c;
+    return `<tr><td>${i + 1}</td><td>${esc(pctText(p.lowPct))} to ${esc(pctText(p.highPct))}</td><td>${amt(s, c)}</td><td>${amt(ms, mc)}</td></tr>`;
+  }).join("");
+  const n = b.positions.length;
+  const notes = (Array.isArray(b.notes) ? b.notes : []).slice(0, 4).map((t) => `<p class="mute small" style="margin:4px 0">${esc(t)}</p>`).join("");
+  return `<p style="margin:6px 0">Close <b>${n}</b> ${esc(venueLabel)} position${n === 1 ? "" : "s"}: about <b>${esc(solPlain(sol))} SOL</b>${coin > 0 ? ` and <b>${esc(solPlain(coin))} ${esc(sym)}</b>` : ""} back to your wallet, fees included, plus the positions' rent. One transaction per position.</p>`
+    + `<table class="pos" style="margin-top:6px"><thead><tr><th>#</th><th>Coin price range (from today)</th><th>Back at today's price</th><th>At least</th></tr></thead><tbody>${rows}</tbody></table>${notes}`;
+}
+/** The body of the close request: the wallet the page is connected to now, the pool it clicked, its coin. */
+export const atlasCloseRequest = ({ venue, pool, owner, coin }) => ({ action: "close", venue, pool, owner, mint: coin });

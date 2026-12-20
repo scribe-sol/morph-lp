@@ -5,11 +5,13 @@
 // uses (netlify/lib/venue-raydium-guard.mjs; for Orca its shared part), previews the ranges and amounts, then the
 // wallet signs each transaction in order (wallet first, then the page's own position NFT keys), each sent only after
 // the one before landed. If one fails part way, only the positions that didn't open are offered again.
-// Morph's keeper doesn't manage these positions yet.
+// Morph's keeper doesn't manage these positions yet. "Your positions here" lists the wallet's own positions in that
+// pool (/api/venue-build action "close"), checks each close transaction in the page, and "Close all" asks the wallet to
+// sign them all (signAllTransactions when it has it, else one by one), then relays each and shows it on Solscan.
 import { connectWallet } from "./wallet";
-import { b64ToBytes, signEachInOrder, relayOne, freshenTx, siteBlockhash, liveAddress, walletMoved, fromWalletText } from "./wallet-core.mjs";
+import { b64ToBytes, signEachInOrder, signAll, relayOne, freshenTx, siteBlockhash, liveAddress, walletMoved, fromWalletText } from "./wallet-core.mjs";
 import { escHtml as esc } from "./venues-view.mjs";
-import { atlasLegs, atlasPreviewHtml, atlasBinStep, atlasCheckAll } from "./atlas-view.mjs";
+import { atlasLegs, atlasPreviewHtml, atlasBinStep, atlasCheckAll, atlasCheckClose, atlasClosePreviewHtml, atlasCloseRequest } from "./atlas-view.mjs";
 import { makeRaydiumGuard } from "../netlify/lib/venue-raydium-guard.mjs";
 
 const WEB3 = "https://unpkg.com/@solana/web3.js@1.99.0/lib/index.iife.min.js"; // as /app, /bond and /me load it
@@ -69,11 +71,73 @@ export function mountAtlas(box: HTMLElement, o: Opts) {
       <label style="margin-left:10px">${esc(o.sym())} <input id="atlas-coin" type="number" min="0" step="any" value="0" style="width:9em"></label>
       <button type="button" class="btn primary" id="atlas-preview" style="margin-left:10px">Preview</button>
       <button type="button" class="btn" id="atlas-close" style="margin-left:6px">Close</button>
+      <button type="button" class="btn" id="atlas-mine" style="margin-left:6px">Your positions here</button>
       <div id="atlas-out" style="margin-top:8px"></div></div>`;
     const out = panel!.querySelector("#atlas-out") as HTMLElement;
     builtFor = ""; gen++; outNow = out;
     panel!.querySelector("#atlas-close")!.addEventListener("click", () => { if (!busy) { builtFor = ""; gen++; panel!.innerHTML = ""; } });
     panel!.querySelector("#atlas-preview")!.addEventListener("click", () => preview(pool, venue, label, out));
+    panel!.querySelector("#atlas-mine")!.addEventListener("click", () => mine(pool, venue, label, out));
+  }
+
+  // "Your positions here": the connected wallet's own positions in this pool, each with its close transaction, checked
+  async function mine(pool: string, venue: "raydium" | "orca", label: string, out: HTMLElement) {
+    if (busy) return;
+    busy = true; builtFor = ""; gen++;
+    try {
+      out.innerHTML = `<p class="mute">Connecting your wallet…</p>`;
+      const c = await connectWallet();
+      if (!c) { out.innerHTML = ""; return; }
+      const w = { provider: c.provider, address: liveAddress(c.provider) || c.address };
+      building = w.address;
+      const g0 = gen;
+      watch(w.provider);
+      const head = `<p style="margin:6px 0"><b>Your positions here</b> · ${esc(fromWalletText(w.address))} <span class="mono small">${esc(w.address)}</span></p>`;
+      out.innerHTML = head + `<p class="mute">Reading your positions…</p>`;
+      const web3 = await loadWeb3();
+      const r = await fetch("/api/venue-build", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify(atlasCloseRequest({ venue, pool, owner: w.address, coin: o.coin })) });
+      const built = await r.json().catch(() => ({}));
+      if (!r.ok) { out.innerHTML = head + `<p>Couldn't read them: ${esc(built.error || `HTTP ${r.status}`)}</p>`; return; }
+      const txs = (Array.isArray(built.txs) ? built.txs : []).map((b: string) => web3.Transaction.from(b64ToBytes(b)));
+      const problems = atlasCheckClose(built, txs, { owner: w.address, pool, coin: o.coin, venue }, makeRaydiumGuard(web3.PublicKey));
+      if (problems.length) { out.innerHTML = head + `<p>Morph's page refused these transactions, so nothing was sent to your wallet: ${esc(problems.slice(0, 3).join("; "))}</p>`; return; }
+      if (g0 !== gen || walletMoved(w.provider, w.address)) { out.innerHTML = `<p>Your wallet switched to another account while this was being read. Nothing was sent. Press the button again.</p>`; return; }
+      out.innerHTML = head + atlasClosePreviewHtml(built, { sym: o.sym(), venueLabel: label })
+        + (txs.length ? `<button type="button" class="btn primary" id="atlas-close-all" style="margin-top:8px">Close all</button><div id="atlas-log" style="margin-top:8px"></div>` : "");
+      if (!txs.length) return;
+      builtFor = w.address;
+      const g = gen;
+      out.querySelector("#atlas-close-all")!.addEventListener("click", () => { if (g === gen) closeAll(txs, w, out); }, { once: true });
+    } catch (e: any) {
+      out.innerHTML = `<p>Something went wrong: ${esc(e?.message ?? e)}</p>`;
+    } finally { busy = false; building = ""; }
+  }
+
+  // closes are independent of each other: one approval for all where the wallet allows it, then each is relayed
+  async function closeAll(txs: any[], w: { provider: any; address: string }, out: HTMLElement) {
+    if (busy) return;
+    if (walletMoved(w.provider, w.address) || builtFor !== w.address) { dropBuilt("Your wallet is now on another account than the one these were built for."); return; }
+    busy = true;
+    const log = out.querySelector("#atlas-log") as HTMLElement;
+    const n = txs.length;
+    const line = (h: string) => { log.insertAdjacentHTML("beforeend", `<div>${h}</div>`); };
+    try {
+      const bh = await siteBlockhash().catch(() => null);
+      for (const t of txs) await freshenTx(t, async () => bh);
+      line(`<span class="mute">Approve ${n > 1 ? `all ${n} ` : ""}in your wallet (${esc(fromWalletText(w.address))})…</span>`);
+      const signed = await signAll(w.provider, txs);
+      if (walletMoved(w.provider, w.address) || builtFor !== w.address) throw new Error("your wallet switched to another account; nothing was sent");
+      let ok = 0;
+      for (const [i, t] of signed.entries()) {
+        try { line(`Position ${i + 1} closed · ${solscan(await relayOne(t))}`); ok++; }
+        catch (e: any) { line(`Position ${i + 1} didn't close: ${esc(e?.message ?? e)}`); }
+      }
+      line(`Done: ${ok} of ${n} closed. What came back is in your wallet (SOL and ${esc(o.sym())}).${ok < n ? " Press \"Your positions here\" again to see what's left." : ""}`);
+    } catch (e: any) {
+      const declined = e?.code === 4001 || /reject|denied|declin|cancel|closed/i.test(String(e?.message ?? e));
+      line(declined ? `Stopped in the wallet. Nothing was sent.` : `Didn't go through: ${esc(e?.message ?? e)}`);
+    } finally { busy = false; builtFor = ""; gen++; }
   }
 
   // rest: the legs still to open after a run that stopped part way (never the whole shape again)
