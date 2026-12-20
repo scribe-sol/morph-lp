@@ -30,6 +30,19 @@ async function markSent(b64s) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// One RPC node behind a load balancer can lag the one /api/blockhash asked by a slot or two, and its preflight then says
+// "Blockhash not found" for a hash a moment old. Preflight refused it, so nothing went out: the same signed bytes are
+// sent once more after a short pause (same signature, so it can't land twice); a really expired one fails again.
+export async function sendRaw(conn, raw, wait = sleep) {
+  const go = () => conn.sendRawTransaction(raw, { skipPreflight: false, maxRetries: 5 });
+  try { return await go(); }
+  catch (e) {
+    if (!/blockhash not found/i.test(e?.message ?? "")) throw e;
+    await wait(1_500);
+    return go();
+  }
+}
+
 // web3.js puts the real cause on the line after "Simulation failed." — keep it, in plain words.
 function reason(msg, why) {
   const m = String(msg);
@@ -73,7 +86,7 @@ export default handle(async (req) => {
     let sig = null;
     try {
       // preflight simulation catches most failures here, with a readable reason
-      sig = await conn.sendRawTransaction(Buffer.from(b64, "base64"), { skipPreflight: false, maxRetries: 5 });
+      sig = await sendRaw(conn, Buffer.from(b64, "base64"));
     } catch (e) {
       const logs = e?.logs ?? e?.transactionLogs;
       const why = Array.isArray(logs) ? logs.filter((l) => /Error|error|insufficient|failed/.test(l)).slice(-2).join(" | ") : "";
