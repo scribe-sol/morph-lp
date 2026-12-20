@@ -294,3 +294,27 @@ test("cautious run: 'would have beaten holding' only when twice the other LPs st
   }
   assert.ok(calls.has("close"), `calls seen: ${[...calls]}`);
 });
+
+test("creator fees: every line gets the same SOL, added hourly into the SOL bins below price; holding keeps it", () => {
+  const shape = { id: "spot-R10", kind: "spot", R: 10 };
+  const p = 0.00001, pool0 = { binStep: 100, baseFeePct: 1, tvlSol: 0, lpFrac: 0.9 };
+  const pts = [{ t: T0, p, v: 0 }, { t: T0 + 1200, p, v: 100, close: true }];
+  const base = runStrategy(pts, { shape, keeper: false, pool: pool0, depositSol: 1 });
+  const once = runStrategy(pts, { shape, keeper: false, pool: pool0, depositSol: 1, cfRate: 0.003, series: true });
+  assert.ok(Math.abs(once.cfInSol - 0.3) < 1e-12);
+  // no move after it went in: worth exactly itself, so vs holding (which gets it too) is unchanged
+  assert.ok(Math.abs(once.endValueSol - (base.endValueSol + 0.3)) < 1e-9);
+  assert.ok(Math.abs(once.vsHoldSol - base.vsHoldSol) < 1e-9);
+  assert.ok(Math.abs(once.series.at(-1).hold - 1.3) < 1e-12);
+  const kept = runStrategy(pts, { shape, keeper: true, pool: pool0, depositSol: 1, cfRate: 0.003 });
+  assert.ok(Math.abs(kept.endValueSol - once.endValueSol) < 1e-9);
+  // in the SOL bins it buys coin if price then falls (the wall), for set-once the same way
+  const fall = [...pts, { t: T0 + 2400, p: p * 0.9, v: 0 }];
+  const a = runStrategy(fall, { shape, keeper: false, pool: pool0, depositSol: 1, cfRate: 0 });
+  const b = runStrategy(fall, { shape, keeper: false, pool: pool0, depositSol: 1, cfRate: 0.003 });
+  assert.ok(b.positionSol > a.positionSol && b.vsHoldSol < a.vsHoldSol, "the fee SOL bought coin on the way down");
+  // cf=0 is exactly the old run
+  assert.equal(runStrategy(pts, { shape, keeper: true, pool: pool0, depositSol: 1, cfRate: 0 }).endValueSol, runStrategy(pts, { shape, keeper: true, pool: pool0, depositSol: 1 }).endValueSol);
+  assert.equal(parseSeeItQuery(new URLSearchParams({ coin: COIN, sol: "1", cf: "0.3" })).cfRate, 0.003);
+  assert.ok(parseSeeItQuery(new URLSearchParams({ coin: COIN, sol: "1", cf: "2" })).error);
+});
