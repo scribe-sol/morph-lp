@@ -140,7 +140,7 @@ function shapesHtml(sh: any): string {
   const fresh = `${fmt((m.looked ?? 0) + (m.cached ?? 0), 0)} wallets read in the last 10 minutes${m.stale ? ` · ${fmt(m.stale, 0)} from an older read` : ""}${m.failed ? ` · ${fmt(m.failed, 0)} couldn't be read` : ""}`;
   return `<h3>Wallets that built a Morph shape, from Meteora's data</h3><p class="mute">${esc(sh.definition)} ${esc(fresh)}.</p><div class="card-grid">`
     + c("Users' PNL (Meteora)", pnl(u.pnlSol), `${fmt(u.winning, 0)} of ${fmt(u.pools, 0)} in profit · ${fmt(u.wallets, 0)} wallet${u.wallets === 1 ? "" : "s"}`)
-    + c("Users' LP fees", `${fmt(u.feesSol)} SOL`, `${fmt(u.depositedSol, 2)} SOL put in · ${fmt(u.valueSol, 2)} SOL in now`)
+    + c("Users' LP fees", `${fmt(u.feesSol)} SOL`, `${fmt(u.valueSol, 2)} SOL in pools now · ${fmt(u.open, 0)} open`)
     + (o ? c("Ours", pnl(o.pnlSol), `${fmt(o.feesSol)} SOL fees · ${fmt(o.pools, 0)} pool${o.pools === 1 ? "" : "s"}`) : "")
     + `</div>${top ? `<h3>Users' best by PNL</h3><div class="tw"><table class="proof"><tbody>${top}</tbody></table></div>` : ""}`;
 }
