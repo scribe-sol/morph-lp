@@ -265,11 +265,15 @@ async function poolRound(io, v) {
       // a close always moves the wallet's SOL (rent comes back): an unchanged balance is a reading from before it landed
       let after = await wal();
       for (let i = 0; i < 4 && after.lamports === before.lamports; i++) { await pause(1500); after = await wal(); }
-      // what really came back (rent of the closed accounts included), never more than this close was expected to return
+      // what really came back (rent of the closed accounts included), never more than this close was expected to return:
+      // farm rewards aren't in that: reward tokens other than the coin and SOL aren't read at all, and one paid in the
+      // coin or SOL itself is never counted past what the position was expected to return; the rest stays in the wallet
       const got = { sol: minB(exp.sol, after.lamports > before.lamports ? after.lamports - before.lamports : 0n), coin: minB(exp.coin, after.coin > before.coin ? after.coin - before.coin : 0n) };
+      // a close in two steps (pools with rewards): the position is still this keeper's until its second step lands
       save({ pending: { ...st.pending, closed: (Number(st.pending.closed) || 0) + 1, sol: String(big(st.pending.sol) + got.sol), coin: String(big(st.pending.coin) + got.coin) },
-        mints: (st.mints || []).filter((m) => m !== c.nftMint) });
-      say(`  closed a position: ${fmt(Number(got.sol) / 1e9)} SOL + ${coinUi(got.coin)} coin back  https://solscan.io/tx/${sig}`);
+        ...(c.step === "withdraw" ? {} : { mints: (st.mints || []).filter((m) => m !== c.nftMint) }) });
+      // its second step only brings back the position's rent, which isn't counted
+      say(c.step === "close" ? `  closed the emptied position  https://solscan.io/tx/${sig}` : `  ${c.step === "withdraw" ? "withdrew" : "closed"} a position: ${fmt(Number(got.sol) / 1e9)} SOL + ${coinUi(got.coin)} coin back  https://solscan.io/tx/${sig}`);
     }
     save({ pending: { ...st.pending, phase: "open" } });
   };
@@ -324,7 +328,7 @@ async function poolRound(io, v) {
   if (!d.ok) { held(d); return sent; }
   const reason = d.geo.out ? "out-of-range" : "drift";
   save({ base: d.st.base, remorph: d.st.remorph, pending: { phase: "close", sol: "0", coin: "0", mint: read.coin, dec: read.coinDecimals, at: now, reason, costSol: Math.round(costSol * 1e6) / 1e6, feesSol: Math.round(feesSol * 1e6) / 1e6 } });
-  say(`${tag}: re-morphing on ${label}: price ${d.geo.out ? "has left the positions" : `drifted ${Math.round(Math.abs(d.geo.drift))} ticks from centre`}. Fees earned ${fmt(feesSol)} SOL; the move costs about ${fmt(costSol)} SOL. Closing ${closes.txs.length} position${closes.txs.length === 1 ? "" : "s"}...`);
+  say(`${tag}: re-morphing on ${label}: price ${d.geo.out ? "has left the positions" : `drifted ${Math.round(Math.abs(d.geo.drift))} ticks from centre`}. Fees earned ${fmt(feesSol)} SOL; the move costs about ${fmt(costSol)} SOL. Closing ${read.positions.length} position${read.positions.length === 1 ? "" : "s"}...`);
   await closeAll(closes);
   await openPending();
   return sent;
