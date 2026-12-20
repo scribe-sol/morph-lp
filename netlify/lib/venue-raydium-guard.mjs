@@ -19,6 +19,16 @@
 // checkCommonTx(tx, ctx, venueProgram) runs only the shared part (fee payer, signers, compute budget, SOL, token
 // accounts) and leaves the venue's own instructions alone: the page uses it for Orca, whose full guard (checkOrcaTx in
 // netlify/lib/venue-orca.mjs) needs Node-only modules.
+//
+// checkCloseTx(tx, ctx) is the close side (the keeper's re-morph on Raydium, roadmap Phase 10), as strict as the deploy:
+//   the same compute budget and token-account rules, no SOL moved in at all, and exactly two Raydium instructions in
+//   this order: decrease_liquidity_v2 of the position's whole liquidity (ctx.liquidity) in this pool, from its own
+//   ticks and tick arrays, out of this pool's vaults into the owner's own token accounts, with minimum amounts at
+//   least ctx.minA / ctx.minB (both required) and no reward accounts; then close_position of that same position (its
+//   Token-2022 NFT burned and closed, its rent to the owner). The last instruction closes the owner's wrapped-SOL
+//   account back to the owner (what came out as wrapped SOL arrives as SOL). Signer: the owner only.
+//   ctx: { owner, pool, mintA, mintB, vaultA, vaultB, programA, programB, tickSpacing, nftMint, tickLower, tickUpper,
+//          liquidity, minA, minB }.
 
 export const IDS = Object.freeze({
   SYSTEM: "11111111111111111111111111111111",
@@ -33,6 +43,9 @@ export const IDS = Object.freeze({
 });
 export const OPEN_TOKEN22_NFT = "4dffae527d1dc92e"; // sha256("global:open_position_with_token22_nft")[0..8]
 export const OPEN_DATA_LEN = 59;                    // discriminator + 4 × i32 + u128 + 2 × u64 + bool + option tag + bool
+export const DECREASE_V2 = "3a7fbc3e4f52c460";      // sha256("global:decrease_liquidity_v2")[0..8]
+export const CLOSE_POSITION = "7b86510031446262";   // sha256("global:close_position")[0..8]
+export const MEMO = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 export const COMPUTE_CAP = 600_000;                 // the builder's 400k, or a fitted limit of at most this
 export const MAX_PRIORITY_MICRO = 1_000_000;        // top of dlmm.mjs CU_PRICES
 const TICK_ARRAY_SIZE = 60;
@@ -41,7 +54,7 @@ const hex8 = (d) => Array.from(d.subarray(0, 8), (b) => b.toString(16).padStart(
 const big = (v) => (v == null ? null : BigInt(v));
 const keyOf = (k) => (k?.toBase58 ? k.toBase58() : String(k));
 
-/** Builds the guard with this PublicKey class (web3.js's). Returns { checkDeployTx, checkCommonTx, ata }. */
+/** Builds the guard with this PublicKey class (web3.js's). Returns { checkDeployTx, checkCommonTx, checkCloseTx, ata }. */
 export function makeRaydiumGuard(PublicKey) {
   const pk = (s) => new PublicKey(s);
   const enc = (s) => new TextEncoder().encode(s);
@@ -168,5 +181,55 @@ export function makeRaydiumGuard(PublicKey) {
     return problems;
   }
 
-  return { checkDeployTx, checkCommonTx, ata };
+  function checkCloseTx(tx, ctx) {
+    const problems = [], owner = keyOf(ctx.owner), pool = keyOf(ctx.pool), nft = keyOf(ctx.nftMint);
+    const mintA = keyOf(ctx.mintA), mintB = keyOf(ctx.mintB), programA = keyOf(ctx.programA), programB = keyOf(ctx.programB);
+    const venue = common(tx, { ...ctx, solMax: 0n }, IDS.CLMM, problems);
+    signers(tx, owner, [], problems);
+    if (ctx.minA == null || ctx.minB == null || ctx.liquidity == null) { problems.push("no minimum amounts or liquidity to check the close against"); return problems; }
+    if (venue.length !== 2) { problems.push(`must hold exactly two Raydium instructions, a withdraw and a close (has ${venue.length})`); return problems; }
+    const [dec, cls] = venue;
+    const sp = Number(ctx.tickSpacing), tickLower = Number(ctx.tickLower), tickUpper = Number(ctx.tickUpper);
+    const startLo = arrayStart(tickLower, sp), startHi = arrayStart(tickUpper, sp);
+    const position = pda([enc("position"), pk(nft).toBytes()], IDS.CLMM), nftAcc = ata(owner, nft, IDS.TOKEN22);
+    {
+      const { ix, n, d, dv } = dec, k = (i) => (ix.keys[i] ? keyOf(ix.keys[i].pubkey) : null);
+      const bad = (why) => problems.push(`instruction ${n + 1}: ${why}`);
+      if (hex8(d) !== DECREASE_V2 || d.length !== 40) bad("the first Raydium instruction must withdraw the position (decrease_liquidity_v2)");
+      else {
+        const liquidity = dv.getBigUint64(8, true) + (dv.getBigUint64(16, true) << 64n), minA = dv.getBigUint64(24, true), minB = dv.getBigUint64(32, true);
+        if (liquidity !== big(ctx.liquidity)) bad("withdraws other than the position's whole liquidity");
+        if (minA < big(ctx.minA) || minB < big(ctx.minB)) bad("minimum amounts out below what was worked out for this position (or missing)");
+        if (!(ix.keys.length === 16 || ix.keys.length === 17)) bad("unexpected number of accounts (reward accounts aren't allowed)");
+        if (k(0) !== owner) bad("the position is withdrawn by someone other than the owner");
+        if (k(1) !== nftAcc) bad("the position NFT account isn't the owner's own");
+        if (k(2) !== position) bad("unexpected position record address");
+        if (k(3) !== pool) bad("withdraws from another pool");
+        if (k(4) !== pda([enc("position"), pk(pool).toBytes(), i32(tickLower, true), i32(tickUpper, true)], IDS.CLMM)) bad("unexpected protocol position address");
+        if (k(5) !== keyOf(ctx.vaultA) || k(6) !== keyOf(ctx.vaultB)) bad("funds come from accounts that aren't this pool's vaults");
+        if (!(Number.isInteger(sp) && sp > 0) || k(7) !== pda([enc("tick_array"), pk(pool).toBytes(), i32(startLo, false)], IDS.CLMM) || k(8) !== pda([enc("tick_array"), pk(pool).toBytes(), i32(startHi, false)], IDS.CLMM)) bad("tick arrays that don't match the position's ticks");
+        if (k(9) !== ata(owner, mintA, programA) || k(10) !== ata(owner, mintB, programB)) bad("funds go to accounts that aren't the owner's own");
+        if (k(11) !== IDS.TOKEN || k(12) !== IDS.TOKEN22 || k(13) !== MEMO) bad("unexpected program accounts");
+        if (k(14) !== mintA || k(15) !== mintB) bad("the instruction names other mints than the pool's");
+        if (ix.keys.length === 17 && k(16) !== pda([enc("pool_tick_array_bitmap_extension"), pk(pool).toBytes()], IDS.CLMM)) bad("unexpected bitmap extension account");
+      }
+    }
+    {
+      const { ix, n, d } = cls, k = (i) => (ix.keys[i] ? keyOf(ix.keys[i].pubkey) : null);
+      const bad = (why) => problems.push(`instruction ${n + 1}: ${why}`);
+      if (hex8(d) !== CLOSE_POSITION || d.length !== 8) bad("the second Raydium instruction must close the position (close_position)");
+      else {
+        if (!(ix.keys.length === 6 || ix.keys.length === 7)) bad("unexpected number of accounts");
+        if (k(0) !== owner) bad("the position is closed by, or its rent goes to, someone other than the owner");
+        if (k(1) !== nft || k(2) !== nftAcc || k(3) !== position) bad("closes a position other than the one withdrawn");
+        if (k(4) !== IDS.SYSTEM || k(5) !== IDS.TOKEN22) bad("unexpected program accounts");
+        if (ix.keys.length === 7 && k(6) !== pool) bad("names another pool");
+      }
+    }
+    const last = tx.instructions[tx.instructions.length - 1];
+    if (!last || keyOf(last.programId) !== IDS.TOKEN || Uint8Array.from(last.data)[0] !== 9) problems.push("the owner's wrapped-SOL account isn't closed back to the owner at the end");
+    return problems;
+  }
+
+  return { checkDeployTx, checkCommonTx, checkCloseTx, ata };
 }

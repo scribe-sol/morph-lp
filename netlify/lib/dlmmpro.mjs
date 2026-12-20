@@ -1,4 +1,4 @@
-// Morph on Meteora DLMM Pro (beta): unsigned transactions to open a multi-range position from a compiled shape
+// Morph on Meteora DLMM Pro: unsigned transactions to open a multi-range position from a compiled shape
 // (dlmmpro-shape.mjs), read a position back, and empty and close one. Nothing here signs or sends anything.
 // Used by the keeper (keeper-src/dlmmprorun.mjs) and, with oneTx, by hosted keepers.
 //
@@ -244,6 +244,8 @@ export async function buildOpenPosition({ client: given, pool, owner, nftMint, c
   if (budX.isZero() && budY.isZero()) throw new Error("nothing to deposit");
   if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 1000) throw new Error("slippageBps must be 0..1000");
   const p = await loadProPool(client, pool);
+  // buildClosePosition can't close a position on such a pool yet, so none is opened there
+  if (p.withReward) throw new Error("pools with liquidity-mining rewards are not supported yet (their positions can't be closed by Morph)");
   const closed = await proOpenRefusal(client, await client.state.getAccountData(pool), owner);
   if (closed) { const e = new Error(closed); e.code = "POOL_ACCESS"; throw e; }
   const ranges = compiled?.ranges;

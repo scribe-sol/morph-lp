@@ -35,7 +35,7 @@
 import { createHash } from "node:crypto";
 import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, createCloseAccountInstruction, createSyncNativeInstruction } from "@solana/spl-token";
-import { decodeWhirlpool, SOL } from "./venues.mjs";
+import { decodeWhirlpool, SOL, ownerNftMints, sqrtX64ToPrice } from "./venues.mjs";
 import { shapeToTicks, MIN_TICK, MAX_TICK, MAX_POSITIONS, floorTo } from "./clmm-shape.mjs";
 import { HttpError, snapCompute, snapPriceDown } from "./dlmm.mjs";
 
@@ -68,6 +68,10 @@ export const DISC = Object.freeze({
   openPositionWithTokenExtensions: disc("open_position_with_token_extensions"),
   initializeDynamicTickArray: disc("initialize_dynamic_tick_array"),
   increaseLiquidityV2: disc("increase_liquidity_v2"),
+  // the close side (the keeper's re-morph, roadmap Phase 10)
+  decreaseLiquidityV2: disc("decrease_liquidity_v2"),
+  collectFeesV2: disc("collect_fees_v2"),
+  closePositionWithTokenExtensions: disc("close_position_with_token_extensions"),
 });
 const pk = (k) => (k instanceof PublicKey ? k : new PublicKey(k));
 const b58 = (k) => (typeof k === "string" ? k : k?.toBase58?.() ?? null);
@@ -178,6 +182,31 @@ export function increaseLiquidityIx({ owner, pool, positionMint, w, programA, pr
   });
 }
 
+/** decrease_liquidity_v2(liquidity_amount, token_min_a, token_min_b, remaining_accounts_info = None): the same accounts
+ *  as increase_liquidity_v2, the tokens going out of the pool's vaults into the owner's own accounts. */
+export function decreaseLiquidityIx({ owner, pool, positionMint, w, programA, programB, liquidity, minA, minB, tickLower, tickUpper }) {
+  const ix = increaseLiquidityIx({ owner, pool, positionMint, w, programA, programB, liquidity, maxA: minA, maxB: minB, tickLower, tickUpper });
+  ix.data = Buffer.concat([DISC.decreaseLiquidityV2, ix.data.subarray(8)]);
+  return ix;
+}
+/** collect_fees_v2(remaining_accounts_info = None): the position's fees from the pool's vaults to the owner's own accounts. */
+export function collectFeesIx({ owner, pool, positionMint, w, programA, programB }) {
+  return new TransactionInstruction({
+    programId: pk(P.WHIRLPOOL),
+    keys: [meta(pool), meta(owner, false, true), meta(positionPda(positionMint), true), meta(ataOf(owner, positionMint, P.TOKEN22)), meta(w.mintA), meta(w.mintB),
+      meta(ataOf(owner, w.mintA, programA), true), meta(w.vaultA, true), meta(ataOf(owner, w.mintB, programB), true), meta(w.vaultB, true), meta(programA), meta(programB), meta(P.MEMO)],
+    data: Buffer.concat([DISC.collectFeesV2, Buffer.from([0])]),
+  });
+}
+/** close_position_with_token_extensions: burns the position NFT, closes its mint, account and the position, rent to the owner. */
+export function closePositionIx({ owner, positionMint }) {
+  return new TransactionInstruction({
+    programId: pk(P.WHIRLPOOL),
+    keys: [meta(owner, false, true), meta(owner, true), meta(positionPda(positionMint), true), meta(positionMint, true), meta(ataOf(owner, positionMint, P.TOKEN22), true), meta(P.TOKEN22)],
+    data: Buffer.from(DISC.closePositionWithTokenExtensions),
+  });
+}
+
 // ---- the safety invariant ---------------------------------------------------------------------------------------------
 /**
  * null if `tx` (a legacy web3.js Transaction) only moves the owner's own SOL and tokens into the owner's own position or
@@ -187,13 +216,16 @@ export function increaseLiquidityIx({ owner, pool, positionMint, w, programA, pr
  * limit (at most COMPUTE_CAP) and one priority fee (at most MAX_PRIORITY_MICRO). Runs on every transaction
  * buildOrcaDeploy returns, and in the tests.
  */
-export function checkOrcaTx(tx, { owner, pool, mintA, mintB, vaultA, vaultB, programA, programB, tickSpacing, maxA = null, maxB = null }) {
-  owner = b58(owner); pool = b58(pool); mintA = b58(mintA); mintB = b58(mintB); vaultA = b58(vaultA); vaultB = b58(vaultB); programA = b58(programA); programB = b58(programB);
+/** The part every Orca transaction shares: fee payer, signers, compute budget, SOL into the owner's own wrapped-SOL account
+ *  (allowSol), sync / close of that account, the owner's own token accounts. Returns a reason (string), or { myAta,
+ *  whirlpool: the Whirlpool instructions, in order, for the caller to check }. Only an open's position mint may sign
+ *  besides the owner. */
+function baseCheck(tx, { owner, mintA, mintB, programA, programB, allowSol }) {
   if (b58(tx.feePayer) !== owner) return "not paid by the owner";
   const wsolProg = mintA === SOL ? programA : programB;
   const myWsol = ataOf(owner, SOL, wsolProg).toBase58();
   const myAta = { [mintA]: ataOf(owner, mintA, programA).toBase58(), [mintB]: ataOf(owner, mintB, programB).toBase58() };
-  const opens = [], increases = [], inits = [], cb = { 2: 0, 3: 0 };
+  const whirlpool = [], cb = { 2: 0, 3: 0 };
   for (const [i, ix] of tx.instructions.entries()) {
     const pid = ix.programId.toBase58(), d = Buffer.from(ix.data), k = ix.keys.map((x) => x.pubkey.toBase58()), where = `instruction ${i + 1}`;
     if (!ALLOWED_PROGRAMS.includes(pid)) return `${where}: program ${pid} is not allowed`;
@@ -210,6 +242,7 @@ export function checkOrcaTx(tx, { owner, pool, mintA, mintB, vaultA, vaultB, pro
       continue;
     }
     if (pid === P.SYSTEM) {
+      if (!allowSol) return `${where}: no SOL may move in this transaction`;
       if (d.length !== 12 || d.readUInt32LE(0) !== 2 || k[0] !== owner || k[1] !== myWsol) return `${where}: SOL would go somewhere other than the owner's own wrapped-SOL account`;
       continue;
     }
@@ -224,7 +257,18 @@ export function checkOrcaTx(tx, { owner, pool, mintA, mintB, vaultA, vaultB, pro
       if (!ok) return `${where}: token account for someone else`;
       continue;
     }
-    // Whirlpool
+    whirlpool.push({ where, ix, d, k });
+  }
+  return { myAta, myWsol, whirlpool };
+}
+
+export function checkOrcaTx(tx, { owner, pool, mintA, mintB, vaultA, vaultB, programA, programB, tickSpacing, maxA = null, maxB = null }) {
+  owner = b58(owner); pool = b58(pool); mintA = b58(mintA); mintB = b58(mintB); vaultA = b58(vaultA); vaultB = b58(vaultB); programA = b58(programA); programB = b58(programB);
+  const base = baseCheck(tx, { owner, mintA, mintB, programA, programB, allowSol: true });
+  if (typeof base === "string") return base;
+  const { myAta } = base;
+  const opens = [], increases = [], inits = [];
+  for (const { where, ix, d, k } of base.whirlpool) {
     const tag = d.subarray(0, 8);
     if (tag.equals(DISC.openPositionWithTokenExtensions)) {
       const mint = k[3];
@@ -259,6 +303,53 @@ export function checkOrcaTx(tx, { owner, pool, mintA, mintB, vaultA, vaultB, pro
   if (inc.position !== positionPda(o.mint).toBase58() || inc.nftAccount !== ataOf(owner, o.mint, P.TOKEN22).toBase58() ||
     inc.lower !== tickArrayPda(pool, ends[0]).toBase58() || inc.upper !== tickArrayPda(pool, ends[1]).toBase58()) return "liquidity would go to a position other than the one opened";
   if (inits.length > 2 || new Set(inits).size !== inits.length || inits.some((s) => !ends.includes(s))) return "tick arrays other than the position's own two ends";
+  return null;
+}
+
+/**
+ * The close side, as strict as checkOrcaTx: null if `tx` only takes the owner's own position out of this pool and back
+ * to the owner, else the reason it doesn't. Allowed, and nothing else: the shared part (no SOL moved in at all, the
+ * owner's own token accounts, compute budget under the caps); then, in this order, decrease_liquidity_v2 of the
+ * position's whole liquidity (left out when it has none), with minimum amounts at least ctx.minA / ctx.minB (both
+ * required), out of this pool's vaults into the owner's own accounts; collect_fees_v2 to the owner's own accounts;
+ * close_position_with_token_extensions with its rent to the owner; and last the owner's wrapped-SOL account closed back
+ * to the owner. Signer: the owner only. ctx: { owner, pool, mintA, mintB, vaultA, vaultB, programA, programB, tickSpacing,
+ * positionMint, tickLower, tickUpper, liquidity, minA, minB }.
+ */
+export function checkOrcaCloseTx(tx, ctx) {
+  const owner = b58(ctx.owner), pool = b58(ctx.pool), mintA = b58(ctx.mintA), mintB = b58(ctx.mintB), vaultA = b58(ctx.vaultA), vaultB = b58(ctx.vaultB);
+  const programA = b58(ctx.programA), programB = b58(ctx.programB), mint = b58(ctx.positionMint);
+  if (ctx.minA == null || ctx.minB == null || ctx.liquidity == null || !mint) return "no position, liquidity or minimum amounts to check the close against";
+  const base = baseCheck(tx, { owner, mintA, mintB, programA, programB, allowSol: false });
+  if (typeof base === "string") return base;
+  const { myAta, myWsol } = base;
+  const liquidity = BigInt(ctx.liquidity), sp = Number(ctx.tickSpacing);
+  const position = positionPda(mint).toBase58(), nftAcc = ataOf(owner, mint, P.TOKEN22).toBase58();
+  const lower = tickArrayPda(pool, tickArrayStart(Number(ctx.tickLower), sp)).toBase58(), upper = tickArrayPda(pool, tickArrayStart(Number(ctx.tickUpper), sp)).toBase58();
+  const want = [...(liquidity > 0n ? ["decrease"] : []), "collect", "close"];
+  if (base.whirlpool.length !== want.length) return `must hold exactly ${want.length} Whirlpool instructions (${want.join(", ")}), has ${base.whirlpool.length}`;
+  for (const [n, { where, d, k }] of base.whirlpool.entries()) {
+    const tag = d.subarray(0, 8);
+    if (want[n] === "decrease") {
+      if (!tag.equals(DISC.decreaseLiquidityV2) || d.length !== 41 || d[40] !== 0 || k.length !== 15) return `${where}: expected the withdraw (decrease_liquidity_v2)`;
+      const ok = k[0] === pool && k[1] === programA && k[2] === programB && k[3] === P.MEMO && k[4] === owner && k[5] === position && k[6] === nftAcc && k[7] === mintA && k[8] === mintB &&
+        k[9] === myAta[mintA] && k[10] === myAta[mintB] && k[11] === vaultA && k[12] === vaultB && k[13] === lower && k[14] === upper;
+      if (!ok) return `${where}: the withdraw would come from another position or pool, or go to accounts that aren't the owner's own`;
+      const L = d.readBigUInt64LE(8) + (d.readBigUInt64LE(16) << 64n);
+      if (L !== liquidity) return `${where}: withdraws other than the position's whole liquidity`;
+      if (d.readBigUInt64LE(24) < BigInt(ctx.minA) || d.readBigUInt64LE(32) < BigInt(ctx.minB)) return `${where}: minimum amounts out below what was worked out for this position (or missing)`;
+    } else if (want[n] === "collect") {
+      if (!tag.equals(DISC.collectFeesV2) || d.length !== 9 || d[8] !== 0 || k.length !== 13) return `${where}: expected collecting the fees (collect_fees_v2)`;
+      const ok = k[0] === pool && k[1] === owner && k[2] === position && k[3] === nftAcc && k[4] === mintA && k[5] === mintB && k[6] === myAta[mintA] && k[7] === vaultA &&
+        k[8] === myAta[mintB] && k[9] === vaultB && k[10] === programA && k[11] === programB && k[12] === P.MEMO;
+      if (!ok) return `${where}: the fees would come from another position or pool, or go to accounts that aren't the owner's own`;
+    } else {
+      if (!tag.equals(DISC.closePositionWithTokenExtensions) || d.length !== 8 || k.length !== 6) return `${where}: expected closing the position (close_position_with_token_extensions)`;
+      if (!(k[0] === owner && k[1] === owner && k[2] === position && k[3] === mint && k[4] === nftAcc && k[5] === P.TOKEN22)) return `${where}: closes another position, or its rent goes to someone other than the owner`;
+    }
+  }
+  const last = tx.instructions[tx.instructions.length - 1], lk = last?.keys?.[0]?.pubkey?.toBase58?.();
+  if (!last || ![P.TOKEN, P.TOKEN22].includes(last.programId.toBase58()) || Buffer.from(last.data)[0] !== 9 || lk !== myWsol) return "the owner's wrapped-SOL account isn't closed back to the owner at the end";
   return null;
 }
 
@@ -480,4 +571,164 @@ export async function buildOrcaDeploy({ conn, pool, owner, legs, binStep, coin =
     decimals: { sol: 9, coin: coinDecimals }, tickArrayRentLamports: String(seenArrays.size * TICK_ARRAY_RENT_LAMPORTS),
     positions, txs, legIndex, notes,
   };
+}
+
+// ---- the close side (roadmap Phase 10 "Everywhere": the self-run keeper re-morphs Orca positions) -----------------------
+// The keeper (keeper-src/venuekeep.mjs) reads the owner's positions in one Whirlpool, and when a re-morph is due closes
+// each with ONE transaction (buildOrcaClose), then opens the shape again with buildOrcaDeploy. A close transaction does,
+// in order, and nothing else: compute limit and priority fee; create (idempotent) the owner's coin and wrapped-SOL
+// accounts; decrease_liquidity_v2 of the position's whole liquidity (which also brings its fees up to date), with
+// minimum amounts that still hold if the price moves by the slippage either way; collect_fees_v2 into the owner's own
+// accounts; close_position_with_token_extensions (NFT burned, accounts closed, rent to the owner); close the
+// wrapped-SOL account back to the owner. Every transaction passes checkOrcaCloseTx before it's returned.
+// The instruction bytes and account order, the Position / tick-array layouts and the fee maths are proven equal to
+// Orca's SDK (0.22.0) by reference vectors in test/venue-close.test.mjs.
+export const CLOSE_CU_LIMIT = 300_000; // one of dlmm.mjs CU_LIMITS
+const ACC = Object.freeze({
+  position: Buffer.from([170, 188, 143, 228, 122, 64, 247, 208]),     // sha256("account:Position")[0..8]
+  tickArray: Buffer.from([69, 97, 189, 190, 110, 7, 66, 187]),        // sha256("account:TickArray")[0..8]
+  dynamicTickArray: Buffer.from([17, 216, 246, 142, 225, 199, 218, 56]), // sha256("account:DynamicTickArray")[0..8]
+});
+const rd128 = (b, o) => b.readBigUInt64LE(o) + (b.readBigUInt64LE(o + 8) << 64n);
+const wrap = (x) => BigInt.asUintN(128, x);
+
+/** A Position account → its fields, or null (layout as Orca's IDL). */
+export function decodePosition(data) {
+  const b = Buffer.isBuffer(data) ? data : Buffer.from(data || []);
+  if (b.length < 216 || !b.subarray(0, 8).equals(ACC.position)) return null;
+  return { whirlpool: new PublicKey(b.subarray(8, 40)).toBase58(), positionMint: new PublicKey(b.subarray(40, 72)).toBase58(), liquidity: rd128(b, 72),
+    tickLower: b.readInt32LE(88), tickUpper: b.readInt32LE(92), feeGrowthCheckpointA: rd128(b, 96), feeOwedA: b.readBigUInt64LE(112),
+    feeGrowthCheckpointB: rd128(b, 120), feeOwedB: b.readBigUInt64LE(136) };
+}
+/** Fee growth outside one tick of a tick array account (fixed or dynamic layout) → { a, b }, zero for an uninitialized
+ *  tick; null if the account isn't a tick array starting at `start`. */
+export function tickFeeGrowth(data, start, tick, tickSpacing) {
+  const b = Buffer.isBuffer(data) ? data : Buffer.from(data || []), i = (tick - start) / tickSpacing;
+  if (!Number.isInteger(i) || i < 0 || i >= TICK_ARRAY_SIZE || b.length < 12 || b.readInt32LE(8) !== start) return null;
+  const tag = b.subarray(0, 8);
+  if (tag.equals(ACC.tickArray)) {
+    const o = 12 + i * 113;
+    if (b.length < o + 113) return null;
+    return b[o] === 1 ? { a: rd128(b, o + 33), b: rd128(b, o + 49) } : { a: 0n, b: 0n };
+  }
+  if (tag.equals(ACC.dynamicTickArray)) {
+    let o = 60;
+    for (let j = 0; j < i; j++) { if (b[o] === 1) o += 113; else if (b[o] === 0) o += 1; else return null; }
+    if (o >= b.length) return null;
+    if (b[o] === 0) return { a: 0n, b: 0n };
+    return b[o] === 1 && b.length >= o + 113 ? { a: rd128(b, o + 33), b: rd128(b, o + 49) } : null;
+  }
+  return null;
+}
+/** Fees a position has earned so far (Orca's collect-fees maths: fee growth inside since its checkpoint × liquidity). */
+export function positionFees({ tickCurrent, feeGrowthGlobalA, feeGrowthGlobalB }, pos, lower, upper) {
+  const side = (g, lo, up, checkpoint, owed) => {
+    const below = tickCurrent < pos.tickLower ? wrap(g - lo) : lo, above = tickCurrent < pos.tickUpper ? up : wrap(g - up);
+    return owed + ((wrap(wrap(g - below) - above - checkpoint) * pos.liquidity) >> 64n);
+  };
+  return { a: side(feeGrowthGlobalA, lower.a, upper.a, pos.feeGrowthCheckpointA, pos.feeOwedA), b: side(feeGrowthGlobalB, lower.b, upper.b, pos.feeGrowthCheckpointB, pos.feeOwedB) };
+}
+/** What a position pays out at a sqrt price (rounded down, as a withdraw pays). */
+export function heldAt(sqrt, tickLower, tickUpper, liquidity) {
+  const lo = tickToSqrtPriceX64(tickLower), hi = tickToSqrtPriceX64(tickUpper);
+  if (sqrt <= lo) return { a: amountDeltaA(lo, hi, liquidity, false), b: 0n };
+  if (sqrt >= hi) return { a: 0n, b: amountDeltaB(lo, hi, liquidity, false) };
+  return { a: amountDeltaA(sqrt, hi, liquidity, false), b: amountDeltaB(lo, sqrt, liquidity, false) };
+}
+
+/**
+ * The owner's positions in one Orca coin/SOL Whirlpool: every Token-2022 position NFT in the owner's own token accounts
+ * whose position is in this pool (Morph opens them this way; positions with a classic NFT are left alone), each with
+ * what it holds at today's price and the fees it has earned so far.
+ * → { venue, pool, w (the pool), solIsA, coin, programA, programB, coinDecimals, coinPriceSol, positions: [{ nftMint,
+ *   tickLower, tickUpper, liquidity, held: { a, b }, fees: { a, b } }] } (bigints)
+ */
+export async function readOrcaPositions({ conn, pool, owner }) {
+  let poolKey, ownerKey;
+  try { poolKey = pk(pool); ownerKey = pk(owner); } catch { refuse("invalid pool or wallet address"); }
+  pool = poolKey.toBase58(); owner = ownerKey.toBase58();
+  const read = async (keys) => (keys.length ? ((await conn.getMultipleAccountsInfo(keys.map(pk), "confirmed")) || []).map(normAcc) : []);
+  const [poolAcc] = await read([pool]);
+  if (!poolAcc) refuse("pool not found on Solana", 404);
+  if (poolAcc.owner !== P.WHIRLPOOL) refuse("not an Orca Whirlpool (its account isn't owned by Orca's Whirlpool program)");
+  const w = decodeWhirlpool(poolAcc.data);
+  if (!w) refuse("not an Orca Whirlpool account");
+  if ((w.mintA === SOL) === (w.mintB === SOL)) refuse("Morph only runs on coin/SOL Orca pools.");
+  if (owner === pool || owner === w.vaultA || owner === w.vaultB) refuse("invalid wallet");
+  const solIsA = w.mintA === SOL;
+  const mints = await ownerNftMints(conn, owner);
+  const found = (await read(mints.map((m) => positionPda(m).toBase58()))).map((a, i) => {
+    const x = a && a.owner === P.WHIRLPOOL ? decodePosition(a.data) : null;
+    return x && x.whirlpool === pool && x.positionMint === mints[i] ? x : null;
+  }).filter(Boolean);
+  const starts = [...new Set(found.flatMap((x) => [tickArrayStart(x.tickLower, w.tickSpacing), tickArrayStart(x.tickUpper, w.tickSpacing)]))];
+  const accs = await read([w.mintA, w.mintB, ...starts.map((s) => tickArrayPda(pool, s).toBase58())]);
+  const prog = (acc, what) => {
+    if (!acc || ![P.TOKEN, P.TOKEN22].includes(acc.owner) || acc.data.length < 82) refuse(`couldn't read the pool's ${what} mint`);
+    if (acc.owner === P.TOKEN22) for (const t of mintExtensions(acc.data)) if (EXT_REFUSED[t]) refuse(`This Token-2022 coin has ${EXT_REFUSED[t]}; Morph doesn't run such coins on Orca.`);
+    return { program: acc.owner, decimals: acc.data[44] };
+  };
+  const mA = prog(accs[0], solIsA ? "SOL" : "coin"), mB = prog(accs[1], solIsA ? "coin" : "SOL");
+  if ((solIsA ? mA : mB).program !== P.TOKEN) refuse("unexpected SOL mint program");
+  const arrays = new Map(starts.map((s, i) => [s, accs[2 + i]]));
+  const growth = (t) => {
+    const s = tickArrayStart(t, w.tickSpacing), a = arrays.get(s);
+    const g = a && a.owner === P.WHIRLPOOL ? tickFeeGrowth(a.data, s, t, w.tickSpacing) : null;
+    if (!g) refuse("a position's tick array wasn't found on Solana; try again in a minute");
+    return g;
+  };
+  const positions = found.map((x) => ({ nftMint: x.positionMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: x.liquidity,
+    held: heldAt(w.sqrtPriceX64, x.tickLower, x.tickUpper, x.liquidity), fees: positionFees(w, x, growth(x.tickLower), growth(x.tickUpper)) }));
+  const coinDecimals = solIsA ? mB.decimals : mA.decimals, priceAB = sqrtX64ToPrice(w.sqrtPriceX64, mA.decimals, mB.decimals);
+  return { venue: "orca", pool, w, solIsA, coin: solIsA ? w.mintB : w.mintA, programA: mA.program, programB: mB.program, coinDecimals,
+    coinPriceSol: priceAB ? (solIsA ? 1 / priceAB : priceAB) : null, positions };
+}
+
+/**
+ * Transactions that close the owner's positions in one Whirlpool (all, or the NFT mints in `only`), one per position,
+ * unsigned. Same answer as venue-raydium.mjs's buildRaydiumClose. Refused in pools with rewards set (closing there
+ * needs reward accounts, which Morph doesn't handle).
+ */
+export async function buildOrcaClose({ conn, pool, owner, only = null, read = null, priorityMicroLamports = 50_000, slippagePct = DEFAULT_SLIPPAGE_PCT }) {
+  const r = read || await readOrcaPositions({ conn, pool, owner });
+  const { w, solIsA, programA, programB } = r;
+  pool = r.pool; owner = pk(owner).toBase58();
+  // shortcut: pools with rewards are refused; add collect_reward_v2 to the owner's own accounts if a Morph pool needs it
+  if (w.rewardMints.length) refuse("This Orca pool pays rewards; Morph doesn't close positions in such pools yet.");
+  const list = only ? r.positions.filter((x) => only.includes(x.nftMint)) : r.positions;
+  if (!list.length) refuse("this wallet has no Morph positions in this pool");
+  const ownerKey = pk(owner), wsolProg = solIsA ? programA : programB, myWsol = ataOf(owner, SOL, wsolProg);
+  const slip = Math.min(10, Math.max(0.5, Number(slippagePct) || DEFAULT_SLIPPAGE_PCT)) / 100;
+  const up = Math.ceil(Math.log(1 + slip) / LN_TICK), down = Math.ceil(-Math.log(1 - slip) / LN_TICK);
+  const band = [tickToSqrtPriceX64(Math.max(MIN_TICK, w.tickCurrent - down)), w.sqrtPriceX64, tickToSqrtPriceX64(Math.min(MAX_TICK, w.tickCurrent + 1 + up))];
+  const micro = snapPriceDown(Math.min(MAX_PRIORITY_MICRO, Math.max(0, Math.floor(Number(priorityMicroLamports) || 0))));
+  const { blockhash } = await conn.getLatestBlockhash("confirmed");
+  const positions = [], txs = [];
+  for (const x of list) {
+    // the least of each token the withdraw pays anywhere in the band
+    const at = band.map((q) => heldAt(q, x.tickLower, x.tickUpper, x.liquidity));
+    const minA = at.reduce((m, v) => (v.a < m ? v.a : m), at[0].a), minB = at.reduce((m, v) => (v.b < m ? v.b : m), at[0].b);
+    const tx = new Transaction();
+    tx.feePayer = ownerKey; tx.recentBlockhash = blockhash;
+    tx.add(
+      ComputeBudgetProgram.setComputeUnitLimit({ units: CLOSE_CU_LIMIT }),
+      ComputeBudgetProgram.setComputeUnitPrice({ microLamports: micro }),
+      createAssociatedTokenAccountIdempotentInstruction(ownerKey, ataOf(owner, w.mintA, programA), ownerKey, pk(w.mintA), pk(programA)),
+      createAssociatedTokenAccountIdempotentInstruction(ownerKey, ataOf(owner, w.mintB, programB), ownerKey, pk(w.mintB), pk(programB)),
+    );
+    const args = { owner, pool, positionMint: x.nftMint, w, programA, programB, tickLower: x.tickLower, tickUpper: x.tickUpper };
+    if (x.liquidity > 0n) tx.add(decreaseLiquidityIx({ ...args, liquidity: x.liquidity, minA, minB }));
+    tx.add(collectFeesIx(args), closePositionIx(args), createCloseAccountInstruction(myWsol, ownerKey, ownerKey, [], pk(wsolProg)));
+    const ctx = { owner, pool, mintA: w.mintA, mintB: w.mintB, vaultA: w.vaultA, vaultB: w.vaultB, programA, programB, tickSpacing: w.tickSpacing,
+      positionMint: x.nftMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: x.liquidity, minA, minB };
+    const bad = checkOrcaCloseTx(tx, ctx);
+    if (bad) throw new Error(`refusing to hand out an Orca transaction that fails its own close check: ${bad}`);
+    const bytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+    if (bytes.length > TX_MAX_BYTES) throw new Error(`transaction too large (${bytes.length} bytes)`);
+    const side = (a, b) => ({ solLamports: String(solIsA ? a : b), coinRaw: String(solIsA ? b : a) });
+    positions.push({ nftMint: x.nftMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: String(x.liquidity),
+      expected: side(x.held.a + x.fees.a, x.held.b + x.fees.b), fees: side(x.fees.a, x.fees.b), min: side(minA, minB), ctx });
+    txs.push(bytes.toString("base64"));
+  }
+  return { venue: "orca", pool, mintA: w.mintA, mintB: w.mintB, solIsA, positions, txs };
 }

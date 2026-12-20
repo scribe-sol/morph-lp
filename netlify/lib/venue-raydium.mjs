@@ -34,9 +34,10 @@ import {
 import BN from "bn.js";
 import {
   ClmmInstrument, PoolInfoLayout, TickArrayLayout, TickUtil, LiquidityMathUtil, TickArrayUtil, PoolUtil, getPdaTickArrayAddress, getPdaExBitmapAccount,
+  PersonalPositionLayout, PositionUtils, getPdaPersonalPositionAddress,
 } from "@raydium-io/raydium-sdk-v2";
 import { shapeToTicks, floorTo, MAX_POSITIONS, MIN_TICK, MAX_TICK } from "./clmm-shape.mjs";
-import { SOL, USDC, USD1, PROGRAM_OF, decodeClmmPool } from "./venues.mjs";
+import { SOL, USDC, USD1, PROGRAM_OF, decodeClmmPool, ownerNftMints, sqrtX64ToPrice } from "./venues.mjs";
 import { makeRaydiumGuard, COMPUTE_CAP, MAX_PRIORITY_MICRO } from "./venue-raydium-guard.mjs";
 
 export const RAYDIUM_CLMM = PROGRAM_OF["raydium-clmm"]; // CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK
@@ -185,6 +186,9 @@ export function readPoolAccount(acc, pool) {
     pool, mintA: p.mintA.toBase58(), mintB: p.mintB.toBase58(), vaultA: p.vaultA.toBase58(), vaultB: p.vaultB.toBase58(),
     decimalsA: p.mintDecimalsA, decimalsB: p.mintDecimalsB, tickSpacing: p.tickSpacing, tickCurrent: p.tickCurrent,
     sqrtPriceX64: new BN(p.sqrtPriceX64.toString()), status: p.status,
+    // the close side (fees earned, and pools with farm rewards, which it doesn't close)
+    feeGrowthGlobalX64A: new BN(p.feeGrowthGlobalX64A.toString()), feeGrowthGlobalX64B: new BN(p.feeGrowthGlobalX64B.toString()),
+    rewardMints: p.rewardInfos.map((r) => r.mint.toBase58()).filter((m) => m !== PublicKey.default.toBase58()),
   };
 }
 
@@ -208,7 +212,7 @@ function readMint(acc, mint, what) {
 const ata = (owner, mint, program) => getAssociatedTokenAddressSync(new PublicKey(mint), new PublicKey(owner), true, new PublicKey(program));
 
 /** The deploy guard (netlify/lib/venue-raydium-guard.mjs), with the server's PublicKey: checkDeployTx(tx, ctx) → problems. */
-export const { checkDeployTx, checkCommonTx } = makeRaydiumGuard(PublicKey);
+export const { checkDeployTx, checkCommonTx, checkCloseTx } = makeRaydiumGuard(PublicKey);
 
 /**
  * Unsigned-by-the-owner transactions that open a Morph shape as Raydium CLMM positions.
@@ -331,4 +335,123 @@ export async function buildRaydiumDeploy({ conn, pool, owner, legs, binStep, coi
     rentLamports: { tickArrays: String(seenArrays.size * TICK_ARRAY_RENT_LAMPORTS), positions: String(positions.length * POSITION_RENT_LAMPORTS) },
     positions, txs, legIndex, notes,
   };
+}
+
+// ---- the close side (roadmap Phase 10 "Everywhere": the self-run keeper re-morphs Raydium positions) -------------------
+// The keeper (keeper-src/venuekeep.mjs) reads the owner's positions in one pool, and when a re-morph is due closes each
+// with ONE transaction (this builder), then opens the shape again with buildRaydiumDeploy. A close transaction does, in
+// order, and nothing else: compute limit and priority fee; create the owner's wrapped-SOL and coin accounts if needed
+// (idempotent); decrease_liquidity_v2 of the position's whole liquidity, its fees with it, into the owner's own token
+// accounts, with minimum amounts that still hold if the price moves by the slippage either way; close_position (the
+// Token-2022 position NFT is burned and its accounts closed, rent back to the owner); close the wrapped-SOL account
+// back to the owner. Every transaction passes checkCloseTx (netlify/lib/venue-raydium-guard.mjs) before it's returned.
+const PERSONAL_DISC = [70, 111, 150, 126, 230, 15, 25, 117]; // sha256("account:PersonalPositionState")[0..8]
+export const CLOSE_CU_LIMIT = 300_000;  // a withdraw + close is well under this (the deploy's 400k is for a new tick array)
+
+/** What a position holds at a sqrt price (rounded down, as a withdraw pays out). */
+const heldAt = (sqrt, sa, sb, L) => LiquidityMathUtil.getAmountsForLiquidity(sqrt, sa, sb, L, false);
+
+/**
+ * The owner's positions in one Raydium CLMM coin/SOL pool: every Token-2022 position NFT in the owner's own token
+ * accounts whose position record is in this pool (Morph opens positions this way; positions with a classic NFT are left
+ * alone). Each with what it holds at today's price and the fees it has earned so far (Raydium's own fee maths).
+ * → { venue, pool, p (the pool), solIsA, coin, programA, programB, coinDecimals, coinPriceSol, positions: [{ nftMint,
+ *   tickLower, tickUpper, liquidity (BN), held: { a, b } (BN), fees: { a, b } (BN), state (the decoded record) }] }
+ */
+export async function readRaydiumPositions({ conn, pool, owner }) {
+  const poolKey = new PublicKey(pool), ownerKey = new PublicKey(owner);
+  const [poolAcc] = await conn.getMultipleAccountsInfo([poolKey]);
+  const p = readPoolAccount(poolAcc, pool);
+  const solIsA = p.mintA === SOL, solIsB = p.mintB === SOL;
+  if (solIsA === solIsB) refuse("Morph only runs on coin/SOL Raydium pools.");
+  if (owner === pool || owner === p.vaultA || owner === p.vaultB) refuse("invalid wallet");
+  const mints = await ownerNftMints(conn, ownerKey.toBase58());
+  const recs = mints.length ? await conn.getMultipleAccountsInfo(mints.map((m) => getPdaPersonalPositionAddress(CLMM_KEY, new PublicKey(m)).publicKey)) : [];
+  const found = [];
+  recs.forEach((a, i) => {
+    const data = a ? Buffer.from(a.data || []) : null;
+    const prog = a?.owner?.toBase58 ? a.owner.toBase58() : String(a?.owner || "");
+    if (!data || prog !== RAYDIUM_CLMM || data.length < PersonalPositionLayout.span || !PERSONAL_DISC.every((b, j) => data[j] === b)) return;
+    const st = PersonalPositionLayout.decode(data);
+    if (st.poolId.toBase58() === pool && st.nftMint.toBase58() === mints[i]) found.push(st);
+  });
+  const arrayOf = (t) => TickArrayUtil.getTickArrayStartIndex(t, p.tickSpacing);
+  const starts = [...new Set(found.flatMap((st) => [arrayOf(st.tickLower), arrayOf(st.tickUpper)]))];
+  const accs = await conn.getMultipleAccountsInfo([new PublicKey(p.mintA), new PublicKey(p.mintB), ...starts.map((s) => getPdaTickArrayAddress(CLMM_KEY, poolKey, s).publicKey)]);
+  const mA = readMint(accs[0], p.mintA, solIsA ? "SOL" : "coin"), mB = readMint(accs[1], p.mintB, solIsB ? "SOL" : "coin");
+  if ((solIsA ? mA : mB).program !== PROGRAMS.TOKEN) refuse("unexpected SOL mint program");
+  const arrays = new Map(starts.map((s, i) => [s, accs[2 + i]]));
+  const tickState = (t) => {
+    const a = arrays.get(arrayOf(t));
+    const prog = a?.owner?.toBase58 ? a.owner.toBase58() : String(a?.owner || "");
+    if (!a || prog !== RAYDIUM_CLMM || Buffer.from(a.data).length < TickArrayLayout.span) throw new VenueRefusal("a position's tick array wasn't found on Solana; try again in a minute");
+    // the tick's own index, as the program reads it (the SDK compares against the state's `tick` field)
+    return { ...TickArrayLayout.decode(Buffer.from(a.data)).ticks[(t - arrayOf(t)) / p.tickSpacing], tick: t };
+  };
+  const positions = found.map((st) => {
+    const L = new BN(st.liquidity.toString()), sa = TickUtil.getSqrtPriceAtTick(st.tickLower), sb = TickUtil.getSqrtPriceAtTick(st.tickUpper);
+    const f = PositionUtils.GetPositionFees(p, st, tickState(st.tickLower), tickState(st.tickUpper));
+    const h = heldAt(p.sqrtPriceX64, sa, sb, L);
+    return { nftMint: st.nftMint.toBase58(), tickLower: st.tickLower, tickUpper: st.tickUpper, liquidity: L, held: { a: h.amountA, b: h.amountB }, fees: { a: f.tokenFeeAmountA, b: f.tokenFeeAmountB }, state: st };
+  });
+  const coinDecimals = solIsA ? p.decimalsB : p.decimalsA, priceAB = sqrtX64ToPrice(BigInt(p.sqrtPriceX64.toString()), p.decimalsA, p.decimalsB);
+  return { venue: "raydium", pool, p, solIsA, coin: solIsA ? p.mintB : p.mintA, programA: mA.program, programB: mB.program, coinDecimals,
+    coinPriceSol: priceAB ? (solIsA ? 1 / priceAB : priceAB) : null, positions };
+}
+
+/**
+ * Transactions that close the owner's positions in one Raydium pool (all of them, or the NFT mints in `only`), one per
+ * position, unsigned. read: readRaydiumPositions's answer (read again when not given). Refused in pools with farm
+ * rewards (closing there needs reward accounts, which Morph doesn't handle).
+ * → { venue, pool, mintA, mintB, solIsA, positions: [{ nftMint, tickLower, tickUpper, liquidity, expected: { solLamports,
+ *   coinRaw } (today's price, fees included), fees: { solLamports, coinRaw }, min: { solLamports, coinRaw } }], txs (base64) }
+ */
+export async function buildRaydiumClose({ conn, pool, owner, only = null, read = null, priorityMicroLamports = 50_000, slippagePct = DEFAULT_SLIPPAGE_PCT }) {
+  const r = read || await readRaydiumPositions({ conn, pool, owner });
+  const { p, solIsA } = r;
+  // shortcut: pools with farm rewards are refused; handle reward accounts (owner's own, per reward mint) if a Morph pool needs it
+  if (p.rewardMints.length) refuse("This Raydium pool pays farm rewards; Morph doesn't close positions in such pools yet.");
+  // status bits 1 (decrease liquidity) and 2 (collect fees): set, a withdraw would fail on chain
+  if ((p.status & 0b110) !== 0) refuse("This Raydium pool has withdrawals turned off right now.");
+  const list = only ? r.positions.filter((x) => only.includes(x.nftMint)) : r.positions;
+  if (!list.length) refuse("this wallet has no Morph positions in this pool");
+  const ownerKey = new PublicKey(owner);
+  const coinProgram = solIsA ? r.programB : r.programA, wsolAta = ata(owner, SOL, PROGRAMS.TOKEN), coinAta = ata(owner, r.coin, coinProgram);
+  const ownerA = solIsA ? wsolAta : coinAta, ownerB = solIsA ? coinAta : wsolAta;
+  const slippageBps = Math.round(Math.min(10, Math.max(0.5, Number(slippagePct) || DEFAULT_SLIPPAGE_PCT)) * 100), s = slippageBps / 10_000;
+  const down = Math.ceil(-Math.log(1 - s) / LN_TICK), up = Math.ceil(Math.log(1 + s) / LN_TICK);
+  const band = [TickUtil.getSqrtPriceAtTick(Math.max(MIN_TICK, p.tickCurrent - down)), p.sqrtPriceX64, TickUtil.getSqrtPriceAtTick(Math.min(MAX_TICK, p.tickCurrent + 1 + up))];
+  const micro = snapPriceDown(Math.min(MAX_PRIORITY_MICRO, Math.max(0, Math.floor(Number(priorityMicroLamports) || 0))));
+  const { blockhash } = await conn.getLatestBlockhash("confirmed");
+  const poolInfo = { programId: RAYDIUM_CLMM, id: pool, config: { tickSpacing: p.tickSpacing }, mintA: { address: p.mintA }, mintB: { address: p.mintB } };
+  const poolKeys = { vault: { A: p.vaultA, B: p.vaultB }, rewardInfos: [] };
+  const positions = [], txs = [];
+  for (const x of list) {
+    const sa = TickUtil.getSqrtPriceAtTick(x.tickLower), sb = TickUtil.getSqrtPriceAtTick(x.tickUpper);
+    // the least of each token the withdraw pays anywhere in the band (token A is least at the top, B at the bottom)
+    const at = band.map((q) => heldAt(q, sa, sb, x.liquidity));
+    const minA = at.reduce((m, v) => BN.min(m, v.amountA), at[0].amountA), minB = at.reduce((m, v) => BN.min(m, v.amountB), at[0].amountB);
+    const dec = ClmmInstrument.decreaseLiquidityInstructions({ poolInfo, poolKeys, ownerPosition: x.state, ownerInfo: { wallet: ownerKey, tokenAccountA: ownerA, tokenAccountB: ownerB, rewardAccounts: [] },
+      liquidity: x.liquidity, amountMinA: minA, amountMinB: minB, nft2022: true });
+    const cls = ClmmInstrument.closePositionInstructions({ poolInfo, poolKeys, ownerInfo: { wallet: ownerKey }, ownerPosition: x.state, nft2022: true });
+    const tx = new Transaction();
+    tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: CLOSE_CU_LIMIT }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: micro }));
+    tx.add(createAssociatedTokenAccountIdempotentInstruction(ownerKey, wsolAta, ownerKey, NATIVE_MINT, TOKEN_PROGRAM_ID));
+    tx.add(createAssociatedTokenAccountIdempotentInstruction(ownerKey, coinAta, ownerKey, new PublicKey(r.coin), new PublicKey(coinProgram)));
+    tx.add(...dec.instructions, ...cls.instructions);
+    tx.add(createCloseAccountInstruction(wsolAta, ownerKey, ownerKey));
+    tx.feePayer = ownerKey;
+    tx.recentBlockhash = blockhash;
+    const ctx = { owner, pool, mintA: p.mintA, mintB: p.mintB, vaultA: p.vaultA, vaultB: p.vaultB, programA: r.programA, programB: r.programB, tickSpacing: p.tickSpacing,
+      nftMint: x.nftMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: BigInt(x.liquidity.toString()), minA: BigInt(minA.toString()), minB: BigInt(minB.toString()) };
+    const problems = checkCloseTx(tx, ctx);
+    if (problems.length) throw new Error(`refusing to hand out a transaction that fails the close guard: ${problems.join("; ")}`);
+    const bytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+    if (bytes.length > TX_MAX_BYTES) throw new Error(`transaction too large (${bytes.length} bytes)`);
+    const side = (a, b) => ({ solLamports: (solIsA ? a : b).toString(), coinRaw: (solIsA ? b : a).toString() });
+    positions.push({ nftMint: x.nftMint, tickLower: x.tickLower, tickUpper: x.tickUpper, liquidity: x.liquidity.toString(),
+      expected: side(x.held.a.add(x.fees.a), x.held.b.add(x.fees.b)), fees: side(x.fees.a, x.fees.b), min: side(minA, minB), ctx });
+    txs.push(bytes.toString("base64"));
+  }
+  return { venue: "raydium", pool, mintA: p.mintA, mintB: p.mintB, solIsA, positions, txs };
 }

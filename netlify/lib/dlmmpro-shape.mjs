@@ -1,4 +1,4 @@
-// Morph shapes on Meteora DLMM Pro (beta). Pure maths only: no Solana, no SDK, nothing sent anywhere.
+// Morph shapes on Meteora DLMM Pro. Pure maths only: no Solana, no SDK, nothing sent anywhere.
 //
 // DLMM Pro is a tick-based CLMM. Ticks are 0.01% apart (price = 1.0001^tick, the raw price of token X in token Y
 // atomic units). A position is one NFT holding 1–45 ranges ("slots"), each [tickLowerId, tickUpperId) on multiples of

@@ -208,7 +208,10 @@ export function decodeWhirlpool(data, decA = null, decB = null) {
     const sqrt = u128(b, 65);
     return { venue: "orca", config: key(b, 8), tickSpacing: b.readUInt16LE(41), feeRate: b.readUInt16LE(45), feePct: b.readUInt16LE(45) / 1e4,
       liquidity: u128(b, 49), sqrtPriceX64: sqrt, tickCurrent: b.readInt32LE(81), mintA: key(b, 101), vaultA: key(b, 133), mintB: key(b, 181), vaultB: key(b, 213),
-      price: decA != null && decB != null ? sqrtX64ToPrice(sqrt, decA, decB) : null };
+      price: decA != null && decB != null ? sqrtX64ToPrice(sqrt, decA, decB) : null,
+      // for the keeper's close side (venue-orca.mjs): fee growth, and reward mints that are set (none = default key)
+      feeGrowthGlobalA: u128(b, 165), feeGrowthGlobalB: u128(b, 245),
+      rewardMints: b.length >= 653 ? [0, 1, 2].map((i) => key(b, 269 + i * 128)).filter((m) => m !== DEFAULT_KEY) : [] };
   } catch { return null; }
 }
 /**
@@ -241,6 +244,24 @@ export function decodeLaunchLab(data) {
 
 // ---- addresses ------------------------------------------------------------------------------------------------------
 const pda = (seeds, program) => PublicKey.findProgramAddressSync(seeds, new PublicKey(program))[0].toBase58();
+const TOKEN22_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", ATA_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+/**
+ * Mints of the Token-2022 NFTs (amount 1) the owner holds in their own associated token accounts: where Raydium CLMM
+ * and Orca keep a position's NFT when Morph opens it (venue-raydium.mjs / venue-orca.mjs read the positions from these).
+ * conn: anything with getTokenAccountsByOwner (a web3.js Connection, or a mock). NFTs held anywhere else are skipped.
+ */
+export async function ownerNftMints(conn, owner) {
+  const r = await conn.getTokenAccountsByOwner(new PublicKey(owner), { programId: new PublicKey(TOKEN22_ID) }, "confirmed");
+  const out = [];
+  for (const { pubkey, account } of r?.value || []) {
+    const b = asBuf(account?.data);
+    if (b.length < 72 || b.readBigUInt64LE(64) !== 1n || key(b, 32) !== String(owner)) continue;
+    const mint = key(b, 0);
+    if ((pubkey?.toBase58 ? pubkey.toBase58() : String(pubkey)) !== pda([new PublicKey(owner).toBuffer(), new PublicKey(TOKEN22_ID).toBuffer(), new PublicKey(mint).toBuffer()], ATA_ID)) continue;
+    if (!out.includes(mint)) out.push(mint);
+  }
+  return out;
+}
 export const pumpCurvePda = (mint) => pda([Buffer.from("bonding-curve"), new PublicKey(mint).toBuffer()], PROGRAM_OF.pumpfun);
 export const launchLabPoolPda = (mint, quote = SOL) => pda([Buffer.from("pool"), new PublicKey(mint).toBuffer(), new PublicKey(quote).toBuffer()], PROGRAM_OF.launchlab);
 /** The PumpSwap pool pump.fun migrates a coin into (index 0, owned by the coin's pool-authority PDA), as the pinned pump SDK derives it. */
