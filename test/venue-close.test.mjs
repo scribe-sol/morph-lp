@@ -59,6 +59,29 @@ function mockConn(accounts, nfts) {
 function tamper(b64, f) { const tx = decode(b64); f(tx); return tx; }
 const setKey = (ix, i, key) => { ix.keys[i] = { ...ix.keys[i], pubkey: new PublicKey(key) }; };
 
+// ---- pool / farm rewards: fixtures shared by both venues ------------------------------------------------------------
+const RW_MINT = [pk(161), pk(162), pk(163)], RW_VAULT = [pk(171), pk(172), pk(173)];
+const T22_EXT = { metadataPointer: [18, 64], transferFee: [1, 108], transferHook: [14, 64] };
+/** A reward mint account: SPL Token, or Token-2022 with one extension (TLV after the 165-byte base and account type). */
+function rewardMintAcc(t22 = null) {
+  const base = rMint(6);
+  if (!t22) return { owner: TOKEN_PROGRAM_ID.toBase58(), data: base };
+  const [type, len] = T22_EXT[t22], tlv = Buffer.alloc(4 + len); tlv.writeUInt16LE(type, 0); tlv.writeUInt16LE(len, 2);
+  return { owner: TOKEN_2022_PROGRAM_ID.toBase58(), data: Buffer.concat([base, Buffer.alloc(165 - 82), Buffer.from([1]), tlv]) };
+}
+/** n rewards for a pool fixture ({ mint, vault }) and the accounts behind them. kinds[i]: null (SPL) or a Token-2022
+ *  extension name; have: reward indexes whose owner account already exists. */
+function rewardSet(n, { kinds = [], have = [] } = {}) {
+  const rewards = RW_MINT.slice(0, n).map((mint, i) => ({ mint, vault: RW_VAULT[i] }));
+  const extra = rewards.flatMap((r, i) => {
+    const m = rewardMintAcc(kinds[i] ?? null), out = [[r.mint, m]];
+    if (have.includes(i)) out.push([getAssociatedTokenAddressSync(new PublicKey(r.mint), new PublicKey(OWNER), true, new PublicKey(m.owner)).toBase58(), { owner: m.owner, data: Buffer.alloc(165) }]);
+    return out;
+  });
+  return { rewards, extra };
+}
+const rewardAta = (owner, i, program = TOKEN_PROGRAM_ID) => getAssociatedTokenAddressSync(new PublicKey(RW_MINT[i]), new PublicKey(owner), true, program).toBase58();
+
 // ---- shared ------------------------------------------------------------------------------------------------------------
 test("owner NFT mints: only amount-1 Token-2022 NFTs in the owner's own associated accounts", async () => {
   const a = pk(90), b = pk(91), c = pk(92), d = pk(93);
@@ -118,18 +141,19 @@ test("orca close ref: fees owed equal the SDK's collectFeesQuote below, inside a
 // ---- Orca: the close builder and its guard ---------------------------------------------------------------------------
 const OPOOL = OREF.pool, OCOIN = OREF.coin;
 const putU128 = (b, o, v) => u128(v).copy(b, o);
-function whirlAcc({ tickCurrent = -60000, rewardMint = null, globalA = 0n, globalB = 0n } = {}) {
+function whirlAcc({ tickCurrent = -60000, rewards = [], globalA = 0n, globalB = 0n } = {}) {
   const b = Buffer.alloc(653);
   Buffer.from([63, 149, 209, 12, 225, 128, 99, 9]).copy(b, 0);
   b.writeUInt16LE(64, 41); b.writeUInt16LE(3000, 45); putU128(b, 49, 10n ** 15n); putU128(b, 65, tickToSqrtPriceX64(tickCurrent) + 12345n); b.writeInt32LE(tickCurrent, 81);
   new PublicKey(OCOIN).toBuffer().copy(b, 101); new PublicKey(OREF.vaultA).toBuffer().copy(b, 133); putU128(b, 165, globalA);
   new PublicKey(SOL).toBuffer().copy(b, 181); new PublicKey(OREF.vaultB).toBuffer().copy(b, 213); putU128(b, 245, globalB);
-  if (rewardMint) new PublicKey(rewardMint).toBuffer().copy(b, 269);
+  // rewards: [{ index?, mint, vault }] (WhirlpoolRewardInfo: mint, vault, extension, emissions, growth; 128 bytes each)
+  rewards.forEach((r, i) => { const o = 269 + (r.index ?? i) * 128; new PublicKey(r.mint).toBuffer().copy(b, o); new PublicKey(r.vault).toBuffer().copy(b, o + 32); });
   return b;
 }
 const splMint = (decimals) => { const b = Buffer.alloc(82); b[44] = decimals; b[45] = 1; return b; };
 /** Two positions of the owner in the pool (one across the price, one SOL-only below it), one in another pool, one of a stranger. */
-function orcaWorld({ pool = {}, liquidity = 10n ** 12n } = {}) {
+function orcaWorld({ pool = {}, liquidity = 10n ** 12n, extra = [] } = {}) {
   const m1 = pk(101), m2 = pk(102), m3 = pk(103);
   const acc = new Map([[OPOOL, { owner: P.WHIRLPOOL, data: whirlAcc(pool) }], [SOL, { owner: P.TOKEN, data: splMint(9) }], [OCOIN, { owner: P.TOKEN, data: splMint(6) }]]);
   acc.set(positionPda(m1).toBase58(), { owner: P.WHIRLPOOL, data: positionAcc({ mint: m1, liquidity, lower: -61440, upper: -56320, ca: 0n, oa: 5n, cb: 0n, ob: 7n }) });
@@ -137,6 +161,7 @@ function orcaWorld({ pool = {}, liquidity = 10n ** 12n } = {}) {
   acc.set(positionPda(m3).toBase58(), { owner: P.WHIRLPOOL, data: positionAcc({ mint: m3, pool: pk(77), liquidity }) });
   // empty tick arrays (fixed layout): every tick uninitialized
   for (const s of [-61952, -56320, -67584, -62]) { const st = tickArrayStart(s, 64); acc.set(tickArrayPda(OPOOL, st).toBase58(), { owner: P.WHIRLPOOL, data: Buffer.concat([Buffer.from(ORCA_DISC.tickArray), i32(st), Buffer.alloc(88 * 113), new PublicKey(OPOOL).toBuffer()]) }); }
+  for (const [k, v] of extra) acc.set(k, v);
   return { conn: mockConn(acc, [nftAccount(OWNER, m1), nftAccount(OWNER, m2), nftAccount(OWNER, m3)]), m1, m2, acc };
 }
 const orcaCtx = (c) => c.ctx;
@@ -211,9 +236,12 @@ test("orca close guard: wrong recipient, extra program, wrong pool, missing min-
   assert.equal(tx0.instructions.filter((ix) => ix.programId.toBase58() === P.WHIRLPOOL).length, 2);
 });
 
-test("orca close: refused in a pool with rewards, with no positions, or for a pool that isn't a coin/SOL Whirlpool", async () => {
+test("orca close: refused when a reward token has a transfer fee or hook, with no positions, or for a pool that isn't a coin/SOL Whirlpool", async () => {
   const rejects = async (p, re) => assert.rejects(p, (e) => { assert.equal(e.refusal, true); assert.match(e.message, re); return true; });
-  await rejects(buildOrcaClose({ conn: orcaWorld({ pool: { rewardMint: pk(55) } }).conn, pool: OPOOL, owner: OWNER }), /rewards/);
+  for (const [kind, re] of [["transferFee", /reward token has a transfer fee/], ["transferHook", /reward token has a transfer hook/]]) {
+    const R = rewardSet(2, { kinds: [null, kind] });
+    await rejects(buildOrcaClose({ conn: orcaWorld({ pool: { rewards: R.rewards }, extra: R.extra }).conn, pool: OPOOL, owner: OWNER }), re);
+  }
   await rejects(buildOrcaClose({ conn: orcaWorld().conn, pool: OPOOL, owner: STRANGER }), /no Morph positions/);
   await rejects(buildOrcaClose({ conn: orcaWorld().conn, pool: pk(78), owner: OWNER }), /not found/);
 });
@@ -223,13 +251,13 @@ const RCOIN = pk(7), RPOOL = pk(50), VAULT_A = pk(51), VAULT_B = pk(52);
 const CLMM = new PublicKey(RAYDIUM_CLMM);
 const PERSONAL_DISC = [70, 111, 150, 126, 230, 15, 25, 117];
 function rMint(decimals) { const b = Buffer.alloc(MINT_SIZE); MintLayout.encode({ mintAuthorityOption: 0, mintAuthority: PublicKey.default, supply: 1n, decimals, isInitialized: true, freezeAuthorityOption: 0, freezeAuthority: PublicKey.default }, b); return b; }
-function rPool({ tickCurrent = -69_081, rewardMint = null, globalA = 0n, globalB = 0n, status = 0 } = {}) {
+function rPool({ tickCurrent = -69_081, rewards = [], globalA = 0n, globalB = 0n, status = 0, tickSpacing = 60 } = {}) {
   const o = PoolInfoLayout.decode(Buffer.alloc(PoolInfoLayout.span));
   const lo = TickUtil.getSqrtPriceAtTick(tickCurrent), hi = TickUtil.getSqrtPriceAtTick(tickCurrent + 1);
   Object.assign(o, { bump: 255, mintA: new PublicKey(RCOIN), mintB: new PublicKey(SOL), vaultA: new PublicKey(VAULT_A), vaultB: new PublicKey(VAULT_B), mintDecimalsA: 6, mintDecimalsB: 9,
-    tickSpacing: 60, tickCurrent, liquidity: new BN(10).pow(new BN(12)), sqrtPriceX64: lo.add(hi.sub(lo).muln(3).divn(10)), status,
+    tickSpacing, tickCurrent, liquidity: new BN(10).pow(new BN(12)), sqrtPriceX64: lo.add(hi.sub(lo).muln(3).divn(10)), status,
     feeGrowthGlobalX64A: new BN(globalA.toString()), feeGrowthGlobalX64B: new BN(globalB.toString()) });
-  if (rewardMint) o.rewardInfos[0].mint = new PublicKey(rewardMint);
+  rewards.forEach((r, i) => { Object.assign(o.rewardInfos[r.index ?? i], { state: 1, mint: new PublicKey(r.mint), vault: new PublicKey(r.vault) }); });
   const b = Buffer.alloc(PoolInfoLayout.span); PoolInfoLayout.encode(o, b); Buffer.from([247, 237, 227, 245, 215, 195, 222, 70]).copy(b, 0);
   return b;
 }
@@ -240,15 +268,16 @@ function rPosition({ mint, pool = RPOOL, tickLower, tickUpper, liquidity, owedA 
   return b;
 }
 const rArrayKey = (s) => getPdaTickArrayAddress(CLMM, new PublicKey(RPOOL), s).publicKey.toBase58();
-function rWorld({ pool = {}, liquidity = 10n ** 12n, exBitmap = true } = {}) {
+function rWorld({ pool = {}, liquidity = 10n ** 12n, exBitmap = true, extra = [] } = {}) {
   const m1 = pk(111), m2 = pk(112), m3 = pk(113);
   const acc = new Map([[RPOOL, { owner: RAYDIUM_CLMM, data: rPool(pool) }], [SOL, { owner: TOKEN_PROGRAM_ID.toBase58(), data: rMint(9) }], [RCOIN, { owner: TOKEN_PROGRAM_ID.toBase58(), data: rMint(6) }]]);
   const put = (m, p) => acc.set(getPdaPersonalPositionAddress(CLMM, new PublicKey(m)).publicKey.toBase58(), { owner: RAYDIUM_CLMM, data: rPosition({ mint: m, liquidity, ...p }) });
   put(m1, { tickLower: -69_600, tickUpper: -68_400, owedA: 3n, owedB: 4n }); // across the price
   put(m2, { tickLower: -72_000, tickUpper: -69_600 });                       // below it: SOL (token B) only
   put(m3, { pool: pk(79), tickLower: -69_600, tickUpper: -68_400 });         // another pool
-  for (const t of [-72_000, -69_600, -68_400]) { const s = TickArrayUtil.getTickArrayStartIndex(t, 60); acc.set(rArrayKey(s), { owner: RAYDIUM_CLMM, data: Buffer.alloc(TickArrayLayout.span) }); }
+  for (const t of [-72_000, -69_600, -68_400]) { const s = TickArrayUtil.getTickArrayStartIndex(t, pool.tickSpacing ?? 60); acc.set(rArrayKey(s), { owner: RAYDIUM_CLMM, data: Buffer.alloc(TickArrayLayout.span) }); }
   if (exBitmap) acc.set(getPdaExBitmapAccount(CLMM, new PublicKey(RPOOL)).publicKey.toBase58(), { owner: RAYDIUM_CLMM, data: Buffer.alloc(1832) });
+  for (const [k, v] of extra) acc.set(k, v);
   return { conn: mockConn(acc, [nftAccount(OWNER, m1), nftAccount(OWNER, m2), nftAccount(OWNER, m3)]), m1, m2 };
 }
 const rIxs = (tx) => tx.instructions.filter((ix) => ix.programId.toBase58() === RAYDIUM_CLMM);
@@ -320,9 +349,13 @@ test("raydium close guard: wrong recipient, extra program, wrong pool, missing m
   assert.ok(checkCloseTx(decode(b64), { ...ctx, pool: pk(79) }).length > 0);
 });
 
-test("raydium close: refused in a pool with farm rewards, with no positions, or for an account that isn't a CLMM pool", async () => {
+test("raydium close: refused when a farm reward token has unsafe Token-2022 extensions or is set out of order, with no positions, or for an account that isn't a CLMM pool", async () => {
   const rejects = async (p, re) => assert.rejects(p, (e) => { assert.ok(e instanceof VenueRefusal); assert.match(e.message, re); return true; });
-  await rejects(buildRaydiumClose({ conn: rWorld({ pool: { rewardMint: pk(56) } }).conn, pool: RPOOL, owner: OWNER }), /farm rewards/);
+  const R = rewardSet(2, { kinds: [null, "transferFee"] });
+  await rejects(buildRaydiumClose({ conn: rWorld({ pool: { rewards: R.rewards }, extra: R.extra }).conn, pool: RPOOL, owner: OWNER }), /farm reward token has Token-2022 extensions Morph doesn't handle \(TransferFeeConfig\)/);
+  const G = rewardSet(1);
+  await rejects(buildRaydiumClose({ conn: rWorld({ pool: { rewards: [{ ...G.rewards[0], index: 1 }] }, extra: G.extra }).conn, pool: RPOOL, owner: OWNER }), /unusual order/);
+  await rejects(buildRaydiumClose({ conn: rWorld({ pool: { rewards: G.rewards, status: 8 }, extra: G.extra }).conn, pool: RPOOL, owner: OWNER }), /reward collection turned off/);
   await rejects(buildRaydiumClose({ conn: rWorld({ pool: { status: 2 } }).conn, pool: RPOOL, owner: OWNER }), /withdrawals turned off/);
   await rejects(buildRaydiumClose({ conn: rWorld().conn, pool: RPOOL, owner: STRANGER }), /no Morph positions/);
   await rejects(buildRaydiumClose({ conn: rWorld().conn, pool: pk(78), owner: OWNER }), /not found/);
@@ -417,9 +450,10 @@ test("/api/venue-build close: the owner's positions with guarded close transacti
     await assert.rejects(venueClose({ ...req, mint: pk(8) }, { conn: W.conn, priority, load }), (e) => e.status === 400 && /isn't for that coin/.test(e.message));
     await assert.rejects(venueClose({ ...req, pool: pk(78) }, { conn: W.conn, priority, load }), (e) => e.status === 404 || e.status === 400);
   }
-  // pools with rewards: a plain 400
-  await assert.rejects(venueClose(readBody({ action: "close", venue: "raydium", pool: RPOOL, owner: OWNER }), { conn: rWorld({ pool: { rewardMint: pk(56) } }).conn, priority }), (e) => e.status === 400 && /farm rewards/.test(e.message));
-  await assert.rejects(venueClose(readBody({ action: "close", venue: "orca", pool: OPOOL, owner: OWNER }), { conn: orcaWorld({ pool: { rewardMint: pk(55) } }).conn, priority, load }), (e) => e.status === 400 && /rewards/.test(e.message));
+  // pools whose reward tokens Morph can't handle (a transfer fee): a plain 400
+  const F = rewardSet(1, { kinds: ["transferFee"] });
+  await assert.rejects(venueClose(readBody({ action: "close", venue: "raydium", pool: RPOOL, owner: OWNER }), { conn: rWorld({ pool: { rewards: F.rewards }, extra: F.extra }).conn, priority }), (e) => e.status === 400 && /farm reward token/.test(e.message));
+  await assert.rejects(venueClose(readBody({ action: "close", venue: "orca", pool: OPOOL, owner: OWNER }), { conn: orcaWorld({ pool: { rewards: F.rewards }, extra: F.extra }).conn, priority, load }), (e) => e.status === 400 && /reward token has a transfer fee/.test(e.message));
   await assert.rejects(venueClose(readBody({ action: "close", venue: "orca", pool: OPOOL, owner: OWNER }), { conn: {}, priority, load: async () => { throw new Error("x"); } }), (e) => e.status === 501);
   // the panel: the request comes from atlasCloseRequest with the live wallet; the page checks before signing; then the
   // deploy path: a fresh blockhash before each approval, the wallet sends owner-only steps itself, else the site relays
@@ -486,4 +520,252 @@ test("/api/venue-build close: at most MAX_CLOSE positions per request, with a no
   const out = await venueClose({ action: "close", venue: "orca", pool: OPOOL, owner: OWNER, mint: OCOIN }, { conn: {}, priority: async () => 5_000, load: async () => mod });
   assert.equal(asked.length, MAX_CLOSE); assert.deepEqual(asked, many.slice(0, MAX_CLOSE).map((x) => x.nftMint));
   assert.equal(out.txs.length, MAX_CLOSE); assert.ok(out.notes.some((n) => /3 more positions/.test(n)));
+});
+
+// ---- closing in pools with rewards (Raydium farm rewards, Orca Whirlpool rewards) --------------------------------------
+// The owner's Atlas positions can sit in pools that pay rewards: a close must collect them (both programs refuse to close
+// a position with rewards owed, and Raydium's withdraw needs every reward's accounts), and only into the owner's own
+// account for each reward mint. collect_reward_v2's bytes and accounts below were generated from Orca's SDK
+// (@orca-so/whirlpools-sdk 0.22.0, WhirlpoolIx.collectRewardV2Ix) outside the repo, as ORCA_REF above.
+const ORCA_REWARD_REF = [{"index":0,"program":"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA","data":"b16b25b4a01331d10000","keys":[["cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",0,0],["AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9",1,0],["5hn5RJk7oAGhRAeCi1mTPFPQKNvkenNXiHpQJT3dQDjn",0,1],["2meyc5EGZPx66Kzdtmz41zWPRYa9tRqf8pdBGQMowdfT",0,0],["FpD1rDVyam1CJF3A2mcpJFdiVYfJAvG8h3VPJq2HE3dg",0,1],["Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp",0,0],["CZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t",0,1],["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",0,0],["MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",0,0]]},{"index":2,"program":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb","data":"b16b25b4a01331d10200","keys":[["cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",0,0],["AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9",1,0],["5hn5RJk7oAGhRAeCi1mTPFPQKNvkenNXiHpQJT3dQDjn",0,1],["2meyc5EGZPx66Kzdtmz41zWPRYa9tRqf8pdBGQMowdfT",0,0],["57CbEV9vsNw2Vg92Ei5AUvCZpAtp8WTvvEhgSU92tSpT",0,1],["C1nBL5ufPcQvjkmj6hAmRgoLntHonMuf5WdxVxJenJaE",0,0],["Cgy8m6ZmJbPC8fGoTgRxLSWyEUPpWzmrfbJX5kkeFdoJ",0,1],["TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",0,0],["MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",0,0]]}];
+const REWARD_TAG = "b16b25b4a01331d1";
+const whirlIxs = (tx) => tx.instructions.filter((ix) => ix.programId.toBase58() === P.WHIRLPOOL);
+const tagOf = (ix) => Buffer.from(ix.data).subarray(0, 8).toString("hex");
+const ataCreates = (tx) => tx.instructions.filter((ix) => ix.programId.toBase58() === P.ATA);
+// rewards in every shape the tests run: 1 SPL; 2 with one already having the owner's account; 3 with a Token-2022 one
+const REWARD_CASES = [[1, {}], [2, { have: [0] }], [3, { kinds: [null, "metadataPointer", null] }]];
+
+test("orca reward ref: collect_reward_v2 equals the SDK's bytes and accounts (SPL and Token-2022 rewards)", async () => {
+  const { collectRewardIx } = await import("../netlify/lib/venue-orca.mjs");
+  assert.deepEqual([...DISC.collectRewardV2], [177, 107, 37, 180, 160, 19, 49, 209]);
+  for (const ref of ORCA_REWARD_REF) {
+    const ix = collectRewardIx({ owner: OREF.owner, pool: OREF.pool, positionMint: OREF.positionMint, reward: { index: ref.index, mint: pk(161 + ref.index), vault: pk(171 + ref.index), program: ref.program } });
+    assert.equal(Buffer.from(ix.data).toString("hex"), ref.data); assert.deepEqual(metas(ix), ref.keys);
+  }
+});
+
+test("orca close with 1-3 rewards: each reward collected into the owner's own account, guarded on the server and in the page", async () => {
+  const { venueClose } = await import("../netlify/functions/venue-build.mjs");
+  const { atlasCheckClose, atlasClosePreviewHtml } = await import("../site/atlas-view.mjs");
+  const { makeRaydiumGuard } = await import("../netlify/lib/venue-raydium-guard.mjs");
+  const guard = makeRaydiumGuard(PublicKey), load = async () => import("../netlify/lib/venue-orca.mjs");
+  for (const [n, opts] of REWARD_CASES) {
+    const R = rewardSet(n, opts), W = orcaWorld({ pool: { rewards: R.rewards, globalA: 1n << 64n }, extra: R.extra });
+    const r = await buildOrcaClose({ conn: W.conn, pool: OPOOL, owner: OWNER });
+    assert.deepEqual(r.rewardMints, RW_MINT.slice(0, n));
+    const progs = R.rewards.map((_, i) => ((opts.kinds || [])[i] ? P.TOKEN22 : P.TOKEN));
+    for (const [k, b64] of r.txs.entries()) {
+      const tx = decode(b64), c = r.positions[k];
+      assert.equal(checkOrcaCloseTx(tx, c.ctx), null, `${n} rewards, tx ${k + 1}`);
+      assert.ok(b64.length && Buffer.from(b64, "base64").length <= 1232);
+      const rix = whirlIxs(tx).filter((ix) => tagOf(ix) === REWARD_TAG);
+      if (c.step === "close") { assert.deepEqual(whirlIxs(tx).map(tagOf), [DISC.closePositionWithTokenExtensions.toString("hex")]); continue; }
+      assert.equal(rix.length, n, "one collect per reward");
+      rix.forEach((ix, i) => {
+        assert.equal(ix.data[8], i, "reward index");
+        assert.equal(ix.keys[4].pubkey.toBase58(), ataOf(OWNER, RW_MINT[i], progs[i]).toBase58(), "into the owner's own account for the reward mint");
+        assert.equal(ix.keys[6].pubkey.toBase58(), RW_VAULT[i], "from the pool's reward vault");
+      });
+      // the owner's reward accounts are made (idempotent) only where missing
+      const made = ataCreates(tx).map((ix) => ix.keys[3].pubkey.toBase58()).filter((m) => RW_MINT.includes(m));
+      assert.deepEqual(made, RW_MINT.slice(0, n).filter((_, i) => !(opts.have || []).includes(i)));
+      assert.ok(ataCreates(tx).every((ix) => ix.data.length === 1 && ix.data[0] === 1));
+    }
+    // a split close is two entries in a row for one position: withdraw, then close
+    const steps = r.positions.map((p) => p.step ?? null);
+    steps.forEach((st, k) => { if (st === "withdraw") { assert.equal(steps[k + 1], "close"); assert.equal(r.positions[k + 1].nftMint, r.positions[k].nftMint); } });
+    // the page's own check, on what /api/venue-build answers
+    const back = JSON.parse(JSON.stringify(await venueClose({ action: "close", venue: "orca", pool: OPOOL, owner: OWNER, mint: OCOIN }, { conn: W.conn, priority: async () => 50_000, load })));
+    assert.deepEqual(atlasCheckClose(back, back.txs.map(decode), { owner: OWNER, pool: OPOOL, coin: OCOIN, venue: "orca" }, guard), [], `${n} rewards: the page passes it`);
+    const html = atlasClosePreviewHtml(back, { sym: "X", venueLabel: "Orca" });
+    assert.match(html, /Close <b>2<\/b>/); assert.match(html, /pays rewards: .* collected to your wallet too/);
+  }
+});
+
+test("raydium close with 1-3 farm rewards: each reward's accounts on the withdraw, paid to the owner's own account, guarded on the server and in the page", async () => {
+  const { venueClose } = await import("../netlify/functions/venue-build.mjs");
+  const { atlasCheckClose, atlasClosePreviewHtml } = await import("../site/atlas-view.mjs");
+  const { makeRaydiumGuard } = await import("../netlify/lib/venue-raydium-guard.mjs");
+  const guard = makeRaydiumGuard(PublicKey);
+  for (const [n, opts] of REWARD_CASES) {
+    const R = rewardSet(n, opts), W = rWorld({ pool: { rewards: R.rewards, globalA: 2n << 64n }, extra: R.extra });
+    const r = await buildRaydiumClose({ conn: W.conn, pool: RPOOL, owner: OWNER });
+    assert.deepEqual(r.rewardMints, RW_MINT.slice(0, n));
+    const progs = R.rewards.map((_, i) => ((opts.kinds || [])[i] ? TOKEN_2022_PROGRAM_ID : TOKEN_PROGRAM_ID));
+    for (const [k, b64] of r.txs.entries()) {
+      const tx = decode(b64), c = r.positions[k];
+      assert.deepEqual(checkCloseTx(tx, c.ctx), [], `${n} rewards, tx ${k + 1}`);
+      if (c.step === "close") { assert.deepEqual(rIxs(tx).map((ix) => Buffer.from(ix.data).toString("hex")), [CLOSE_POSITION]); continue; }
+      const dec = rIxs(tx)[0], ex = dec.keys.length - 16 - 3 * n;
+      assert.ok(ex === 0 || ex === 1);
+      R.rewards.forEach((rw, i) => {
+        const o = 16 + ex + 3 * i;
+        assert.deepEqual(dec.keys.slice(o, o + 3).map((x) => x.pubkey.toBase58()), [rw.vault, rewardAta(OWNER, i, progs[i]), rw.mint], `reward ${i + 1}: vault, the owner's own account, mint`);
+      });
+      const made = ataCreates(tx).map((ix) => ix.keys[3].pubkey.toBase58()).filter((m) => RW_MINT.includes(m));
+      assert.deepEqual(made, RW_MINT.slice(0, n).filter((_, i) => !(opts.have || []).includes(i)));
+    }
+    const back = JSON.parse(JSON.stringify(await venueClose({ action: "close", venue: "raydium", pool: RPOOL, owner: OWNER, mint: RCOIN }, { conn: W.conn, priority: async () => 50_000 })));
+    assert.deepEqual(atlasCheckClose(back, back.txs.map(decode), { owner: OWNER, pool: RPOOL, coin: RCOIN, venue: "raydium" }, guard), [], `${n} rewards: the page passes it`);
+    assert.match(atlasClosePreviewHtml(back, { sym: "X" }), /Close <b>2<\/b>.*collected to your wallet too/);
+  }
+});
+
+test("reward close guards: a reward paid to a stranger, from another vault, of another mint, or an extra instruction is refused on the server and in the page", async () => {
+  const { venueClose } = await import("../netlify/functions/venue-build.mjs");
+  const { atlasCheckClose } = await import("../site/atlas-view.mjs");
+  const { makeRaydiumGuard } = await import("../netlify/lib/venue-raydium-guard.mjs");
+  const { createAssociatedTokenAccountIdempotentInstruction, createAssociatedTokenAccountInstruction } = await import("@solana/spl-token");
+  const guard = makeRaydiumGuard(PublicKey), load = async () => import("../netlify/lib/venue-orca.mjs"), priority = async () => 50_000;
+  const owner = new PublicKey(OWNER), stranger = new PublicKey(STRANGER), memo = new TransactionInstruction({ programId: new PublicKey(P.MEMO), keys: [], data: Buffer.from("hi") });
+  const R = rewardSet(2);
+  for (const venue of ["raydium", "orca"]) {
+    const W = venue === "orca" ? orcaWorld({ pool: { rewards: R.rewards }, extra: R.extra }) : rWorld({ pool: { rewards: R.rewards }, extra: R.extra });
+    const [pool, coin] = venue === "orca" ? [OPOOL, OCOIN] : [RPOOL, RCOIN];
+    const back = JSON.parse(JSON.stringify(await venueClose({ action: "close", venue, pool, owner: OWNER, mint: coin }, { conn: W.conn, priority, load })));
+    const at = { owner: OWNER, pool, coin, venue }, ctx = back.positions[0].ctx;
+    const server = (tx) => (venue === "orca" ? checkOrcaCloseTx(tx, { ...ctx, liquidity: BigInt(ctx.liquidity) }) : checkCloseTx(tx, ctx).join("; ") || null);
+    const page = (tx) => atlasCheckClose(back, [tx, ...back.txs.slice(1).map(decode)], at, guard);
+    assert.equal(server(decode(back.txs[0])), null); assert.deepEqual(page(decode(back.txs[0])), []);
+    // where reward 2's vault, owner account and mint sit in this venue's instruction
+    const slot = (tx) => {
+      if (venue === "orca") { const ix = whirlIxs(tx).filter((x) => tagOf(x) === REWARD_TAG)[1]; return { ix, vault: 6, to: 4, mint: 5 }; }
+      const ix = rIxs(tx)[0], o = 16 + (ix.keys.length - 16 - 6) + 3; return { ix, vault: o, to: o + 1, mint: o + 2 };
+    };
+    const cases = {
+      "reward paid to a stranger": (tx) => { const s = slot(tx); setKey(s.ix, s.to, rewardAta(STRANGER, 1)); },
+      "reward paid to the owner's account for another mint": (tx) => { const s = slot(tx); setKey(s.ix, s.to, getAssociatedTokenAddressSync(new PublicKey(coin), owner, true).toBase58()); },
+      "reward from another vault": (tx) => { const s = slot(tx); setKey(s.ix, s.vault, pk(80)); },
+      "reward from the pool's own token vault": (tx) => { const s = slot(tx); setKey(s.ix, s.vault, venue === "orca" ? OREF.vaultA : VAULT_A); },
+      "reward of another mint": (tx) => { const s = slot(tx); setKey(s.ix, s.mint, pk(81)); },
+      "an extra program": (tx) => tx.instructions.splice(tx.instructions.length - 1, 0, memo),
+      "a reward account made for a stranger": (tx) => tx.instructions.splice(2, 0, createAssociatedTokenAccountIdempotentInstruction(owner, new PublicKey(rewardAta(STRANGER, 0)), stranger, new PublicKey(RW_MINT[0]))),
+      "a reward account made non-idempotently": (tx) => tx.instructions.splice(2, 0, createAssociatedTokenAccountInstruction(owner, new PublicKey(rewardAta(OWNER, 0)), owner, new PublicKey(RW_MINT[0]))),
+      "an account made for a mint that isn't a reward": (tx) => tx.instructions.splice(2, 0, createAssociatedTokenAccountIdempotentInstruction(owner, getAssociatedTokenAddressSync(new PublicKey(pk(81)), owner, true), owner, new PublicKey(pk(81)))),
+    };
+    if (venue === "orca") {
+      const rewardsOf = (tx) => whirlIxs(tx).filter((x) => tagOf(x) === REWARD_TAG);
+      Object.assign(cases, {
+        "a reward collected twice": (tx) => { const r0 = rewardsOf(tx)[0]; tx.instructions.splice(tx.instructions.indexOf(r0), 0, r0); },
+        "a reward left uncollected": (tx) => tx.instructions.splice(tx.instructions.indexOf(rewardsOf(tx)[1]), 1),
+        "another reward index": (tx) => { const ix = rewardsOf(tx)[1], d = Buffer.from(ix.data); d[8] = 2; ix.data = d; },
+        "a reward from another position": (tx) => setKey(rewardsOf(tx)[0], 3, t22Ata(OWNER, pk(103))),
+      });
+    } else {
+      Object.assign(cases, {
+        "reward accounts dropped": (tx) => { const ix = rIxs(tx)[0]; ix.keys.splice(ix.keys.length - 3, 3); },
+        "an extra reward group": (tx) => { const ix = rIxs(tx)[0]; ix.keys.push(...ix.keys.slice(-3).map((x) => ({ ...x }))); },
+      });
+    }
+    for (const [name, f] of Object.entries(cases)) {
+      const tx = tamper(back.txs[0], f);
+      assert.ok(server(tx), `${venue}: ${name} is refused on the server`);
+      assert.ok(page(tx).length > 0, `${venue}: ${name} is refused in the page`);
+    }
+    // the page derives the owner's reward account itself: an answer naming a stranger as the "program" or a bad step is refused
+    const lie = JSON.parse(JSON.stringify(back)); lie.positions[0].ctx.rewards[0].program = STRANGER;
+    assert.ok(atlasCheckClose(lie, back.txs.map(decode), at, guard).length > 0, `${venue}: a reward program that isn't a token program`);
+    const twice = JSON.parse(JSON.stringify(back)); twice.positions[1] = { ...twice.positions[1], nftMint: twice.positions[0].nftMint };
+    assert.match(atlasCheckClose(twice, back.txs.map(decode), at, guard).join(), /twice/);
+  }
+});
+
+test("a close with rewards too big for one transaction comes in two, each guarded; a step can't stand in for the other", async () => {
+  const { venueClose } = await import("../netlify/functions/venue-build.mjs");
+  const { atlasCheckClose, atlasClosePreviewHtml } = await import("../site/atlas-view.mjs");
+  const { makeRaydiumGuard } = await import("../netlify/lib/venue-raydium-guard.mjs");
+  const guard = makeRaydiumGuard(PublicKey), load = async () => import("../netlify/lib/venue-orca.mjs"), priority = async () => 50_000;
+  const R = rewardSet(3, { kinds: [null, "metadataPointer", null] });
+  let split = 0;
+  // on Raydium, a pool with tick spacing 1 needs its tick-array bitmap extension on the withdraw too (one account more)
+  for (const venue of ["raydium", "orca"]) {
+    const W = venue === "orca" ? orcaWorld({ pool: { rewards: R.rewards }, extra: R.extra }) : rWorld({ pool: { rewards: R.rewards, tickSpacing: 1 }, extra: R.extra });
+    const [pool, coin] = venue === "orca" ? [OPOOL, OCOIN] : [RPOOL, RCOIN];
+    const back = JSON.parse(JSON.stringify(await venueClose({ action: "close", venue, pool, owner: OWNER, mint: coin }, { conn: W.conn, priority, load })));
+    const at = { owner: OWNER, pool, coin, venue };
+    if (!back.positions.some((p) => p.step)) continue;
+    split++;
+    assert.deepEqual(back.positions.map((p) => p.step), ["withdraw", "close", "withdraw", "close"]);
+    assert.deepEqual(atlasCheckClose(back, back.txs.map(decode), at, guard), []);
+    assert.match(atlasClosePreviewHtml(back, { sym: "X" }), /Close <b>2<\/b>.*4 transactions/);
+    // the close step brings back only rent: nothing counted as expected
+    assert.deepEqual(back.positions[1].expected, { solLamports: "0", coinRaw: "0" });
+    // the withdraw's transaction passed off as the close (or the other way round) is refused, in the page and on the server
+    const swapped = back.txs.map(decode); [swapped[0], swapped[1]] = [swapped[1], swapped[0]];
+    assert.ok(atlasCheckClose(back, swapped, at, guard).length > 0);
+    const c0 = back.positions[0].ctx, c1 = back.positions[1].ctx, srv = (tx, c) => (venue === "orca" ? checkOrcaCloseTx(tx, { ...c, liquidity: BigInt(c.liquidity) }) : checkCloseTx(tx, c).join("; ") || null);
+    assert.equal(srv(decode(back.txs[0]), c0), null); assert.equal(srv(decode(back.txs[1]), c1), null);
+    assert.ok(srv(decode(back.txs[0]), c1)); assert.ok(srv(decode(back.txs[1]), c0));
+    assert.ok(srv(decode(back.txs[0]), { ...c0, step: null }), "a withdraw without its close isn't a whole close");
+    // a page answer can't drop the pairing (a lone "close" or "withdraw")
+    const lone = JSON.parse(JSON.stringify(back)); lone.positions[1].step = undefined;
+    assert.ok(atlasCheckClose(lone, back.txs.map(decode), at, guard).length > 0);
+  }
+  assert.equal(split, 2, "three rewards with new reward accounts don't fit one transaction here, on either venue");
+});
+
+test("pools without rewards: closes unchanged (no reward accounts, no extra read, no steps)", async () => {
+  for (const [W, build] of [[rWorld(), (c) => buildRaydiumClose({ conn: c, pool: RPOOL, owner: OWNER })], [orcaWorld(), (c) => buildOrcaClose({ conn: c, pool: OPOOL, owner: OWNER })]]) {
+    let reads = 0;
+    const conn = { ...W.conn, getMultipleAccountsInfo: async (keys, ...a) => { reads++; return W.conn.getMultipleAccountsInfo(keys, ...a); } };
+    const r = await build(conn);
+    assert.equal(r.rewardMints, undefined);
+    assert.ok(r.positions.every((p) => p.step === undefined && p.ctx.rewards === undefined));
+    assert.equal(r.txs.length, 2);
+    const plain = reads; reads = 0;
+    const R = rewardSet(1), W2 = r.venue === "orca" ? orcaWorld({ pool: { rewards: R.rewards }, extra: R.extra }) : rWorld({ pool: { rewards: R.rewards }, extra: R.extra });
+    const conn2 = { ...W2.conn, getMultipleAccountsInfo: async (keys, ...a) => { reads++; return W2.conn.getMultipleAccountsInfo(keys, ...a); } };
+    await (r.venue === "orca" ? buildOrcaClose({ conn: conn2, pool: OPOOL, owner: OWNER }) : buildRaydiumClose({ conn: conn2, pool: RPOOL, owner: OWNER }));
+    assert.equal(reads, plain + 1, "one more read only when the pool has rewards");
+  }
+});
+
+test("deploy refuses a pool whose reward token Morph couldn't collect (so it never opens what it can't close)", async () => {
+  const { buildRaydiumDeploy } = await import("../netlify/lib/venue-raydium.mjs");
+  const { buildOrcaDeploy } = await import("../netlify/lib/venue-orca.mjs");
+  const legs = [{ fromOffset: -10, toOffset: -1, sol: 0.1, coin: 0 }];
+  const F = rewardSet(1, { kinds: ["transferFee"] });
+  await assert.rejects(buildRaydiumDeploy({ conn: rWorld({ pool: { rewards: F.rewards }, extra: F.extra }).conn, pool: RPOOL, owner: OWNER, legs, binStep: 100 }), /farm reward token has Token-2022 extensions/);
+  await assert.rejects(buildOrcaDeploy({ conn: orcaWorld({ pool: { rewards: F.rewards }, extra: F.extra }).conn, pool: OPOOL, owner: OWNER, legs, binStep: 100 }), /reward token has a transfer fee/);
+  // ordinary reward pools (SPL reward tokens, or Token-2022 with metadata only) still deploy
+  for (const R of [rewardSet(2), rewardSet(1, { kinds: ["metadataPointer"] })]) {
+    assert.ok((await buildRaydiumDeploy({ conn: rWorld({ pool: { rewards: R.rewards }, extra: R.extra }).conn, pool: RPOOL, owner: OWNER, legs, binStep: 100 })).txs.length > 0);
+    assert.ok((await buildOrcaDeploy({ conn: orcaWorld({ pool: { rewards: R.rewards }, extra: R.extra }).conn, pool: OPOOL, owner: OWNER, legs, binStep: 100 })).txs.length > 0);
+  }
+});
+
+test("keeper + real builders and guards: re-morphs in pools with rewards too, rewards never counted as the move's budget", async () => {
+  for (const [n, opts] of [[1, {}], [3, { kinds: [null, "metadataPointer", null] }]]) {
+    const R = rewardSet(n, opts);
+    for (const [venue, W, pool, trigger] of [["raydium", rWorld({ pool: { rewards: R.rewards, globalA: 2n << 64n, globalB: 1n << 64n }, extra: R.extra }), RPOOL, 0.6],
+      ["orca", orcaWorld({ pool: { rewards: R.rewards, globalA: 1n << 64n, globalB: 3n << 64n }, extra: R.extra }), OPOOL, 0.2]]) {
+      const r = await keeperRound(W.conn, venue, pool, { trigger });
+      assert.ok(!r.log.some((m) => /refuse|stopped|can't/.test(m)), `${venue} ${n}: ${r.log.join("\n")}`);
+      const closes = r.sent.filter((x) => x === "close").length;
+      assert.ok(closes >= 2 && r.sent.slice(0, closes).every((x) => x === "close") && r.sent.slice(closes).every((x) => x === "open"), `${venue} ${n}: ${r.sent}`);
+      assert.equal(r.st.pending, null); assert.equal(r.st.remorph.total, 1);
+      assert.equal(r.st.mints.length, r.sent.length - closes, `${venue} ${n}: the closed positions' mints dropped, each opened one kept`);
+      if (closes > 2) assert.ok(r.log.some((m) => /withdrew a position/.test(m)) && r.log.some((m) => /closed the emptied position/.test(m)), "a two-step close says so");
+    }
+  }
+});
+
+test("Close all log: a two-step close reads as one position (withdrew, step 1 of 2; then closed); a stop between its steps says it's empty and how to finish", async () => {
+  const { atlasCloseSteps, atlasCloseLanded, atlasCloseHalfway } = await import("../site/atlas-view.mjs");
+  const b = { positions: [{ nftMint: "a" }, { nftMint: "b", step: "withdraw" }, { nftMint: "b", step: "close" }, { nftMint: "c" }] };
+  const steps = atlasCloseSteps(b);
+  assert.deepEqual(steps, [{ no: 1, step: null }, { no: 2, step: "withdraw" }, { no: 2, step: "close" }, { no: 3, step: null }]);
+  assert.deepEqual(steps.map((s) => atlasCloseLanded(s, "L")), ["Position 1 closed · L", "Position 2: withdrew (step 1 of 2) · L", "Position 2 closed · L", "Position 3 closed · L"]);
+  assert.equal(atlasCloseHalfway(steps, 1), null);
+  assert.match(atlasCloseHalfway(steps, 2), /^Position 2 is empty now .*isn't closed yet\. Press "Your positions here" again to finish/);
+  assert.equal(atlasCloseHalfway(steps, 3), null);
+  assert.equal(atlasCloseHalfway(steps, 0), null);
+  // no steps (pools without rewards): one row per transaction, as before
+  assert.deepEqual(atlasCloseSteps({ positions: [{}, {}] }), [{ no: 1, step: null }, { no: 2, step: null }]);
+  // the page logs with them (per transaction), counts positions, and tells a stop between the steps
+  const { readFileSync } = await import("node:fs");
+  const ui = readFileSync(new URL("../site/atlas-deploy.ts", import.meta.url), "utf8");
+  const closeFn = ui.slice(ui.indexOf("async function closeAll("), ui.indexOf("async function preview("));
+  assert.ok(ui.includes("closeAll(txs, atlasCloseSteps(built), w, out)"));
+  assert.ok(closeFn.includes("atlasCloseLanded(steps[i], solscan(s))") && closeFn.includes("atlasCloseHalfway(steps, landed.length)") && !closeFn.includes("Position ${i + 1} closed"));
 });
