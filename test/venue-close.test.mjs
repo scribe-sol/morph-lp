@@ -22,6 +22,7 @@ import {
   tickToSqrtPriceX64, tickArrayStart, heldAt, buildOrcaClose, readOrcaPositions, checkOrcaCloseTx,
 } from "../netlify/lib/venue-orca.mjs";
 import { SOL, ownerNftMints } from "../netlify/lib/venues.mjs";
+import { canWalletSend, freshenTx } from "../site/wallet-core.mjs";
 import { venueRound, venuesOpts } from "../keeper-src/venuekeep.mjs";
 import { venueLib } from "../keeper-src/venuechain.mjs";
 import { remorphOpts } from "../keeper-src/remorph.mjs";
@@ -395,6 +396,12 @@ test("/api/venue-build close: the owner's positions with guarded close transacti
     }
     const at = { owner: OWNER, pool, coin, venue };
     assert.deepEqual(atlasCheckClose(back, txs, at, guard), [], `${venue}: the page's own check passes`);
+    // "Close all": the owner is the only signer, so Phantom signs and sends each itself; a fresh blockhash before each
+    // approval doesn't touch what the page checked
+    assert.ok(canWalletSend({ signAndSendTransaction() {} }, OWNER, txs), `${venue}: owner-only, wallet sends it`);
+    for (const tx of txs) await freshenTx(tx, async () => ({ blockhash: pk(201), lastValidBlockHeight: 9 }));
+    assert.ok(txs.every((tx) => tx.recentBlockhash === pk(201)));
+    assert.deepEqual(atlasCheckClose(back, txs, at, guard), [], `${venue}: still passes after a fresh blockhash`);
     assert.match(atlasClosePreviewHtml(back, { sym: "X" }), /Close <b>2<\/b>/);
     // the page refuses an answer for another wallet or pool, or a transaction paying a stranger
     assert.match(atlasCheckClose(back, txs, { ...at, owner: STRANGER }, guard).join(), /another wallet/);
@@ -414,12 +421,15 @@ test("/api/venue-build close: the owner's positions with guarded close transacti
   await assert.rejects(venueClose(readBody({ action: "close", venue: "raydium", pool: RPOOL, owner: OWNER }), { conn: rWorld({ pool: { rewardMint: pk(56) } }).conn, priority }), (e) => e.status === 400 && /farm rewards/.test(e.message));
   await assert.rejects(venueClose(readBody({ action: "close", venue: "orca", pool: OPOOL, owner: OWNER }), { conn: orcaWorld({ pool: { rewardMint: pk(55) } }).conn, priority, load }), (e) => e.status === 400 && /rewards/.test(e.message));
   await assert.rejects(venueClose(readBody({ action: "close", venue: "orca", pool: OPOOL, owner: OWNER }), { conn: {}, priority, load: async () => { throw new Error("x"); } }), (e) => e.status === 501);
-  // the panel: the request comes from atlasCloseRequest with the live wallet; the page checks before signing; signAll then relay
+  // the panel: the request comes from atlasCloseRequest with the live wallet; the page checks before signing; then the
+  // deploy path: a fresh blockhash before each approval, the wallet sends owner-only steps itself, else the site relays
   const { readFileSync } = await import("node:fs");
   const ui = readFileSync(new URL("../site/atlas-deploy.ts", import.meta.url), "utf8");
   assert.match(ui, /atlasCloseRequest\(\{ venue, pool, owner: w\.address, coin: o\.coin \}\)/);
   assert.ok(ui.includes("atlasCheckClose(built, txs, { owner: w.address, pool, coin: o.coin, venue }, makeRaydiumGuard(web3.PublicKey))"));
-  assert.ok(ui.indexOf("atlasCheckClose(") < ui.indexOf("signAll(w.provider, txs)") && ui.includes("relayOne(t)") && ui.includes("Your positions here") && ui.includes("Close all"));
+  const closeFn = ui.slice(ui.indexOf("async function closeAll("), ui.indexOf("async function preview("));
+  assert.ok(ui.indexOf("atlasCheckClose(") < ui.indexOf("async function closeAll(") && ui.includes("Your positions here") && ui.includes("Close all"));
+  assert.ok(closeFn.includes("signEachInOrder({") && closeFn.includes("owner: w.address") && closeFn.includes("freshenTx(t, siteBlockhash)") && closeFn.includes("relayOne(t)") && !closeFn.includes("signAll("));
 });
 
 test("Atlas close page check: a crafted answer can't pay anyone else, add instructions or lower the minimums it shows", async () => {
