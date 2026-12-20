@@ -10,9 +10,15 @@
 // Without them, a fresh key per position signs here. simulate: true (testing only) adds simulation per transaction.
 // "orca" is built by netlify/lib/venue-orca.mjs (buildOrcaDeploy, same arguments and answer; its own guard checkOrcaTx);
 // without that file it answers 501. /live offers it (beta) on verified coin/SOL rows since the owner's small real test.
+// POST { action: "close", venue, pool, owner, mint? } → { venue, pool, owner, coin, mintA, mintB, solIsA, decimals,
+// positions: [{ nftMint, tickLower, tickUpper, lowPct, highPct, liquidity, expected, fees, min, ctx }], txs, notes }: the
+// owner's own positions in that pool (Token-2022 position NFTs, as Atlas opens them) and one unsigned transaction per
+// position that closes it back to the owner (buildRaydiumClose / buildOrcaClose), each passed by the venue's close guard
+// before it's handed out. At most MAX_CLOSE (8) per request (a note says how many more). No positions: positions and
+// txs are empty. Pools with rewards are refused by the builders.
 import { Transaction } from "@solana/web3.js";
 import { connection, handle, HttpError, pubkey, livePriority } from "../lib/dlmm.mjs";
-import { buildRaydiumDeploy, COMPUTE_CAP } from "../lib/venue-raydium.mjs";
+import { buildRaydiumDeploy, COMPUTE_CAP, readRaydiumPositions, buildRaydiumClose, coinRangePct } from "../lib/venue-raydium.mjs";
 import { fitCompute } from "../lib/rebalance.mjs";
 import { simulateAll } from "../lib/pdapos.mjs";
 
@@ -24,6 +30,11 @@ export function readBody(body) {
   const pool = pubkey(body.pool, "pool address").toBase58();
   const owner = pubkey(body.owner, "wallet").toBase58();
   const mint = body.mint != null ? pubkey(body.mint, "coin address").toBase58() : null;
+  if (body.action === "close") {
+    if (owner === pool) throw new HttpError(400, "invalid wallet");
+    return { action: "close", venue, pool, owner, mint };
+  }
+  if (body.action != null) throw new HttpError(400, "unknown action");
   const legs = Array.isArray(body.legs) ? body.legs : [];
   if (!legs.length || legs.length > 8) throw new HttpError(400, "1–8 legs required");
   if (!(Number.isInteger(body.binStep) && body.binStep >= 1 && body.binStep <= 1000)) throw new HttpError(400, "invalid bin step");
@@ -65,9 +76,44 @@ export async function venueBuild(req, deps = {}) {
   }
 }
 
+export const MAX_CLOSE = 8; // positions closed per request, as a deploy's 8 legs (one transaction each)
+const plain = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === "bigint" ? v.toString() : v]));
+
+/** The owner's positions in one pool and a guarded close transaction for each, for a checked close request.
+ *  deps: as venueBuild's, with for tests { conn, load, priority }. */
+export async function venueClose(req, deps = {}) {
+  const { load = loadVenue, priority = livePriority, connect = connection } = deps;
+  let read = readRaydiumPositions, build = buildRaydiumClose, rangePct = coinRangePct;
+  if (req.venue === "orca") {
+    const mod = await Promise.resolve().then(() => load("orca")).catch(() => null);
+    if (typeof mod?.buildOrcaClose !== "function") throw new HttpError(501, "Orca closes aren't available yet");
+    ({ readOrcaPositions: read, buildOrcaClose: build, coinRangePct: rangePct } = mod);
+  }
+  const conn = deps.conn ?? await connect();
+  try {
+    const r = await read({ conn, pool: req.pool, owner: req.owner });
+    if (req.mint && r.coin !== req.mint) throw new HttpError(400, "this pool isn't for that coin");
+    // shortcut: positions with a classic (non-Token-2022) NFT aren't listed; add them if someone opened Morph positions that way
+    const notes = ["Only positions held as Token-2022 position NFTs (how Morph's Atlas opens them) are listed; others in this pool aren't."];
+    const more = r.positions.length - MAX_CLOSE;
+    if (more > 0) notes.push(`${more} more position${more === 1 ? "" : "s"} in this pool: close these first, then press again.`);
+    const base = { venue: req.venue, pool: r.pool, owner: req.owner, coin: r.coin, decimals: { sol: 9, coin: r.coinDecimals }, notes };
+    if (!r.positions.length) return { ...base, positions: [], txs: [] };
+    const priorityMicroLamports = await priority(conn, [req.pool]);
+    const out = await build({ conn, pool: req.pool, owner: req.owner, read: r, only: r.positions.slice(0, MAX_CLOSE).map((x) => x.nftMint), priorityMicroLamports });
+    const tick = (r.w ?? r.p).tickCurrent;
+    const positions = out.positions.map((p) => ({ ...p, ...rangePct(p, tick, r.solIsA), ctx: plain(p.ctx) }));
+    return { ...base, mintA: out.mintA, mintB: out.mintB, solIsA: out.solIsA, positions, txs: out.txs };
+  } catch (e) {
+    if (e?.refusal) throw new HttpError(e.status || 400, e.message);
+    throw e;
+  }
+}
+
 export default handle(async (req) => {
   if (req.method !== "POST") throw new HttpError(405, "POST only");
   const r = readBody(await req.json().catch(() => null));
+  if (r.action === "close") return venueClose(r);
   const out = await venueBuild(r);
   // simulate: true (testing only) test-runs each transaction unsigned; nothing is changed
   if (r.simulate) return { ...out, simulation: await simulateAll(await connection(), out.txs.map((b) => Transaction.from(Buffer.from(b, "base64")))) };
