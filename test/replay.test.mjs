@@ -318,3 +318,17 @@ test("creator fees: every line gets the same SOL, added hourly into the SOL bins
   assert.equal(parseSeeItQuery(new URLSearchParams({ coin: COIN, sol: "1", cf: "0.3" })).cfRate, 0.003);
   assert.ok(parseSeeItQuery(new URLSearchParams({ coin: COIN, sol: "1", cf: "2" })).error);
 });
+
+test("full chart: one fixed shape over the whole window, no pick; the default replay is untouched", () => {
+  const c = market({ hours: 96, drift: -0.002 });
+  const r = seeItReplay({ candles: c, pool: POOL, depositSol: 1, days: 7, full: true, cfRate: 0.003 });
+  assert.equal(r.ok, true, r.message);
+  assert.deepEqual(r.picked, { id: "solbid-20", label: r.picked.label, fixed: true });
+  assert.equal(r.tested.from, r.coverage.from); // starts at the first candle
+  assert.ok(r.series.length >= 90, String(r.series.length));
+  assert.match(r.verdict, /over the whole .* replayed, with one fixed shape/i);
+  const d = seeItReplay({ candles: c, pool: POOL, depositSol: 1, days: 7 });
+  assert.ok(!d.picked.fixed && /which the pick never saw/.test(d.verdict));
+  assert.equal(parseSeeItQuery(new URLSearchParams({ coin: COIN, sol: "1", full: "1" })).full, true);
+  assert.equal("full" in parseSeeItQuery(new URLSearchParams({ coin: COIN, sol: "1" })), false);
+});
