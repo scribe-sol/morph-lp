@@ -1,0 +1,9 @@
+{
+  "cluster": "mainnet-beta",
+  "programId": "G7KseUgHNWS49LvsJfhQbKsS3tLaNLUbQwsqCSUiUBkH",
+  "deployedAt": "2026-12-21T08:02:42Z",
+  "commit": "cca746a7d5583bfd9209ea8e43c22cc1655b5341",
+  "sha256": "c64b8e56f2e217a0f0c55261f42b6eb66676838368b6944ecd4b3e84dbad476b",
+  "upgradeable": false,
+  "review": "AI-reviewed (see bond/README.md). Not reviewed by a human audit firm."
+}
