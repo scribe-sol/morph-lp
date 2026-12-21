@@ -1,0 +1,25 @@
+{
+  "at": "2026-12-21T05:38:59.817Z",
+  "results": [
+    {
+      "name": "test wallet funded",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "DLMM pool created",
+      "ok": true,
+      "detail": "3Xq8Bm5CSTHXSwwSNHiGuE721Ax4uZbnF6bPpZdKDKwt"
+    },
+    {
+      "name": "outside liquidity added",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "run",
+      "ok": false,
+      "detail": "create lock: Simulation failed. \nMessage: Transaction simulation failed: Error processing Instruction 0: custom program error: 0xbc4. \nLogs: \n[\n  \"Program Lock111111111111111111111111111111111111111 invoke [1]\",\n  \"Program log: Instruction: CreateLock\",\n  \"Program log: AnchorError caused by account:"
+    }
+  ]
+}
