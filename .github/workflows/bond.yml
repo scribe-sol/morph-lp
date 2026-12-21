@@ -30,12 +30,17 @@ jobs:
         run: |
           cargo build-sbf --manifest-path programs/morph-bond/Cargo.toml
           cargo build-sbf --manifest-path programs/morph-lock/Cargo.toml 2>&1 | tee build-lock.txt
-          grep -iE "stack offset|exceeded" build-lock.txt | head -20 || true
+          grep -iE "stack offset|exceeded|frame space" build-lock.txt | head -20 || true
           ls -la target/deploy
           sha256sum target/deploy/morph_bond.so target/deploy/morph_lock.so
       - name: Evolving Lock tests on the compiled program (what deploys; compute metered)
         run: |
-          cp target/deploy/morph_lock.so programs/morph-bond/tests/fixtures/
+          # The deploy build is sBPF v3 (the format mainnet now requires for new deploys); the Rust test runtime
+          # (solana-program-test 2.x) only loads v0, so these tests run a v0 build of the same source. The v3 binary
+          # itself is run on a local validator by lock-e2e.yml.
+          echo "sBPF version of the deploy build (e_flags): $(od -An -tu4 -j48 -N4 target/deploy/morph_lock.so)"
+          cargo build-sbf --arch v0 --manifest-path programs/morph-lock/Cargo.toml --sbf-out-dir target/v0 2>&1 | tail -3
+          cp target/v0/morph_lock.so programs/morph-bond/tests/fixtures/
           set +e
           LOCK_SBF=1 cargo test -p morph-lock -- --nocapture --test-threads=2 > sbf.txt 2>&1; code=$?
           grep -E "^test |test result" sbf.txt | tail -60
