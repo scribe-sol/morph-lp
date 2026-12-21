@@ -20,6 +20,8 @@ jobs:
         run: bash fetch-deps.sh
       - name: Tests (real DLMM program, real pool snapshot)
         run: cargo test -p morph-bond -- --nocapture 2>&1 | grep -vE "DEBUG|INFO" | tail -40; test ${PIPESTATUS[0]} -eq 0
+      - name: Evolving Lock tests (real DLMM program, real pool snapshot)
+        run: cargo test -p morph-lock -- --nocapture 2>&1 | grep -vE "DEBUG|INFO" | tail -40; test ${PIPESTATUS[0]} -eq 0
       - name: Solana toolchain
         run: |
           sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
@@ -27,12 +29,17 @@ jobs:
       - name: Build the on-chain program
         run: |
           cargo build-sbf --manifest-path programs/morph-bond/Cargo.toml
+          cargo build-sbf --manifest-path programs/morph-lock/Cargo.toml
           ls -la target/deploy
-          sha256sum target/deploy/morph_bond.so
+          sha256sum target/deploy/morph_bond.so target/deploy/morph_lock.so
       - uses: actions/upload-artifact@v4
         with:
           name: morph_bond
           path: bond/target/deploy/morph_bond.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: morph_lock
+          path: bond/target/deploy/morph_lock.so
   xray:
     # Sec3 X-ray (open source): static security scan of the Bond program on every push.
     # A first pass only; it doesn't replace the outside audit.

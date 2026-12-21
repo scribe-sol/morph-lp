@@ -4,12 +4,22 @@ name: Liquidity Bond devnet deploy
 # (--final), so nothing outlives the run but the program and bond/devnet.json.
 on:
   workflow_dispatch:
+    inputs:
+      crate:
+        description: 'Which program: morph-bond (Liquidity Bond) or morph-lock (Evolving Lock)'
+        required: false
+        default: 'morph-bond'
 permissions:
   contents: write
 jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      CRATE: ${{ github.event.inputs.crate == 'morph-lock' && 'morph-lock' || 'morph-bond' }}
+      SO: ${{ github.event.inputs.crate == 'morph-lock' && 'morph_lock' || 'morph_bond' }}
+      REC: ${{ github.event.inputs.crate == 'morph-lock' && 'lock-devnet.json' || 'devnet.json' }}
+      NAME: ${{ github.event.inputs.crate == 'morph-lock' && 'Evolving Lock' || 'Liquidity Bond' }}
     defaults:
       run:
         working-directory: bond
@@ -33,13 +43,13 @@ jobs:
       - name: Build with the devnet program id
         run: |
           bash fetch-deps.sh
-          sed -i "s/declare_id!(\"[^\"]*\")/declare_id!(\"$PROGRAM\")/" programs/morph-bond/src/lib.rs
-          grep -n declare_id programs/morph-bond/src/lib.rs
-          cargo build-sbf --manifest-path programs/morph-bond/Cargo.toml
-          ls -la target/deploy/morph_bond.so
+          sed -i "s/declare_id!(\"[^\"]*\")/declare_id!(\"$PROGRAM\")/" programs/$CRATE/src/lib.rs
+          grep -n declare_id programs/$CRATE/src/lib.rs
+          cargo build-sbf --manifest-path programs/$CRATE/Cargo.toml
+          ls -la target/deploy/$SO.so
       - name: Fund the deploy key (faucet, or send devnet SOL to the address printed here)
         run: |
-          SIZE=$(stat -c %s target/deploy/morph_bond.so)
+          SIZE=$(stat -c %s target/deploy/$SO.so)
           # deploy needs rent for a program account twice the .so size, plus fees
           NEED=$(solana rent $((SIZE * 2)) --lamports | grep -o '[0-9][0-9_]*' | tr -d _ | tail -1)
           NEED=${NEED:-$((SIZE * 2 * 7000))}
@@ -57,16 +67,16 @@ jobs:
           echo "not funded in time"; exit 1
       - name: Deploy (immutable)
         run: |
-          solana program deploy target/deploy/morph_bond.so --program-id /tmp/program.json --keypair /tmp/deployer.json --final --max-sign-attempts 30
+          solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --keypair /tmp/deployer.json --final --max-sign-attempts 30
           solana program show $PROGRAM --keypair /tmp/deployer.json || true
       - name: Record it
         run: |
-          SHA=$(sha256sum target/deploy/morph_bond.so | cut -d' ' -f1)
-          printf '{\n  "cluster": "devnet",\n  "programId": "%s",\n  "deployedAt": "%s",\n  "commit": "%s",\n  "sha256": "%s",\n  "upgradeable": false,\n  "note": "Test network only. Not audited. Not on mainnet."\n}\n' "$PROGRAM" "$(date -u +%FT%TZ)" "$GITHUB_SHA" "$SHA" > devnet.json
-          cat devnet.json
-          git checkout programs/morph-bond/src/lib.rs
+          SHA=$(sha256sum target/deploy/$SO.so | cut -d' ' -f1)
+          printf '{\n  "cluster": "devnet",\n  "programId": "%s",\n  "deployedAt": "%s",\n  "commit": "%s",\n  "sha256": "%s",\n  "upgradeable": false,\n  "note": "Test network only. Not audited. Not on mainnet."\n}\n' "$PROGRAM" "$(date -u +%FT%TZ)" "$GITHUB_SHA" "$SHA" > $REC
+          cat $REC
+          git checkout programs/$CRATE/src/lib.rs
           git config user.name "morph-bond"
           git config user.email "morph-bond@users.noreply.github.com"
-          git add devnet.json
-          git commit -m "Liquidity Bond on devnet: $PROGRAM [skip ci]"
+          git add $REC
+          git commit -m "$NAME on devnet: $PROGRAM [skip ci]"
           git push

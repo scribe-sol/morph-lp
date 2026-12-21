@@ -7,6 +7,10 @@ name: Liquidity Bond MAINNET deploy
 on:
   workflow_dispatch:
     inputs:
+      crate:
+        description: 'Which program: morph-bond (Liquidity Bond) or morph-lock (Evolving Lock)'
+        required: false
+        default: 'morph-bond'
       confirm:
         description: 'MAINNET to deploy for real; DEVNET or LOCAL (a private validator on this runner, unlimited test SOL) to rehearse the exact same run'
         required: true
@@ -29,6 +33,10 @@ jobs:
       run:
         working-directory: bond
     env:
+      CRATE: ${{ github.event.inputs.crate == 'morph-lock' && 'morph-lock' || 'morph-bond' }}
+      SO: ${{ github.event.inputs.crate == 'morph-lock' && 'morph_lock' || 'morph_bond' }}
+      REC: ${{ github.event.inputs.crate == 'morph-lock' && 'lock-mainnet.json' || 'mainnet.json' }}
+      NAME: ${{ github.event.inputs.crate == 'morph-lock' && 'Evolving Lock' || 'Liquidity Bond' }}
       NET: ${{ github.event.inputs.confirm == 'MAINNET' && 'mainnet' || (github.event.inputs.confirm == 'LOCAL' && 'local' || 'devnet') }}
       RPC: ${{ github.event.inputs.confirm == 'MAINNET' && 'https://api.mainnet-beta.solana.com' || (github.event.inputs.confirm == 'LOCAL' && 'http://127.0.0.1:8899' || 'https://api.devnet.solana.com') }}
       # LOCAL lists a dead server first, so the refund step has to get past RPC errors like the ones on mainnet
@@ -48,7 +56,7 @@ jobs:
       - name: Tests must pass first
         run: |
           bash fetch-deps.sh
-          cargo test -p morph-bond -- --test-threads=1
+          cargo test -p $CRATE -- --test-threads=1
       - name: Private validator (LOCAL rehearsal only)
         if: ${{ github.event.inputs.confirm == 'LOCAL' }}
         run: |
@@ -64,10 +72,10 @@ jobs:
           echo "PROGRAM=$(solana-keygen pubkey /tmp/program.json)" >> $GITHUB_ENV
       - name: Build with the mainnet program id
         run: |
-          sed -i "s/declare_id!(\"[^\"]*\")/declare_id!(\"$PROGRAM\")/" programs/morph-bond/src/lib.rs
-          grep -n declare_id programs/morph-bond/src/lib.rs
-          cargo build-sbf --manifest-path programs/morph-bond/Cargo.toml
-          ls -la target/deploy/morph_bond.so
+          sed -i "s/declare_id!(\"[^\"]*\")/declare_id!(\"$PROGRAM\")/" programs/$CRATE/src/lib.rs
+          grep -n declare_id programs/$CRATE/src/lib.rs
+          cargo build-sbf --manifest-path programs/$CRATE/Cargo.toml
+          ls -la target/deploy/$SO.so
       - name: Preflight (before asking for any SOL)
         # The deploy reads the validator list and recent blockhashes from the RPC and sends straight to the
         # validators. Check that the RPC answers those now, so a broken RPC fails here, with nothing sent yet.
@@ -79,7 +87,7 @@ jobs:
           [ "${N:-0}" -gt 0 ] || { echo "::error::the RPC won't list validators, so the deploy can't reach them"; exit 1; }
       - name: Wait for funding (send SOL to the address printed here)
         run: |
-          SIZE=$(stat -c %s target/deploy/morph_bond.so)
+          SIZE=$(stat -c %s target/deploy/$SO.so)
           NEED=$(solana rent $((SIZE * 2)) --lamports | grep -o '[0-9][0-9_]*' | tr -d _ | tail -1)
           NEED=${NEED:-$((SIZE * 2 * 7000))}
           NEED=$((NEED + 50000000))
@@ -104,7 +112,7 @@ jobs:
           if [ "$FAIL" = yes ]; then
             # rehearsal of a stuck upload: kill it as soon as a half-written buffer exists, so the refund step has
             # exactly what mainnet left behind. Ends green on purpose; the run only fails if the refund fails.
-            solana program deploy target/deploy/morph_bond.so --program-id /tmp/program.json --keypair /tmp/deployer.json --final --with-compute-unit-price 200000 &
+            solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --keypair /tmp/deployer.json --final --with-compute-unit-price 200000 &
             PID=$!
             for i in $(seq 1 240); do
               if solana program show --buffers --keypair /tmp/deployer.json 2>/dev/null | grep -qE '^ *[1-9A-HJ-NP-Za-km-z]{32,44} '; then echo "half-written buffer exists, stopping the upload"; break; fi
@@ -115,7 +123,7 @@ jobs:
             echo "::notice title=Rehearsal::upload stopped halfway on purpose; the next step must get everything back"
             exit 0
           fi
-          solana program deploy target/deploy/morph_bond.so --program-id /tmp/program.json --keypair /tmp/deployer.json \
+          solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --keypair /tmp/deployer.json \
             --final --max-sign-attempts 50 --with-compute-unit-price 200000
           solana program show $PROGRAM --keypair /tmp/deployer.json || true
       - name: Send everything left back
@@ -150,12 +158,12 @@ jobs:
       - name: Record it
         if: ${{ github.event.inputs.confirm == 'MAINNET' }}
         run: |
-          SHA=$(sha256sum target/deploy/morph_bond.so | cut -d' ' -f1)
-          printf '{\n  "cluster": "mainnet-beta",\n  "programId": "%s",\n  "deployedAt": "%s",\n  "commit": "%s",\n  "sha256": "%s",\n  "upgradeable": false,\n  "review": "AI-reviewed (see bond/README.md). Not reviewed by a human audit firm."\n}\n' "$PROGRAM" "$(date -u +%FT%TZ)" "$GITHUB_SHA" "$SHA" > mainnet.json
-          cat mainnet.json
-          git checkout programs/morph-bond/src/lib.rs
+          SHA=$(sha256sum target/deploy/$SO.so | cut -d' ' -f1)
+          printf '{\n  "cluster": "mainnet-beta",\n  "programId": "%s",\n  "deployedAt": "%s",\n  "commit": "%s",\n  "sha256": "%s",\n  "upgradeable": false,\n  "review": "AI-reviewed (see bond/README.md). Not reviewed by a human audit firm."\n}\n' "$PROGRAM" "$(date -u +%FT%TZ)" "$GITHUB_SHA" "$SHA" > $REC
+          cat $REC
+          git checkout programs/$CRATE/src/lib.rs
           git config user.name "morph-bond"
           git config user.email "morph-bond@users.noreply.github.com"
-          git add mainnet.json
-          git commit -m "Liquidity Bond on mainnet: $PROGRAM [skip ci]"
+          git add $REC
+          git commit -m "$NAME on mainnet: $PROGRAM [skip ci]"
           git push
