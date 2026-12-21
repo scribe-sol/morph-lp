@@ -3,7 +3,7 @@
 
 use anchor_lang::{InstructionData, ToAccountMetas};
 use anchor_spl::token::spl_token;
-use morph_lock::dlmm;
+anchor_lang::declare_program!(dlmm); // the full DLMM interface (the program itself builds from a cut-down one)
 use solana_program_test::*;
 use solana_sdk::{
     account::Account,
@@ -201,16 +201,16 @@ fn bin_arrays() -> Vec<anchor_lang::prelude::AccountMeta> {
     ]
 }
 
-fn params(x: u64, y: u64, active: i32, lo: i32, hi: i32) -> dlmm::types::LiquidityParameterByStrategy {
-    dlmm::types::LiquidityParameterByStrategy {
+fn params(x: u64, y: u64, active: i32, lo: i32, hi: i32) -> morph_lock::dlmm::types::LiquidityParameterByStrategy {
+    morph_lock::dlmm::types::LiquidityParameterByStrategy {
         amount_x: x,
         amount_y: y,
         active_id: active,
         max_active_bin_slippage: 3,
-        strategy_parameters: dlmm::types::StrategyParameters {
+        strategy_parameters: morph_lock::dlmm::types::StrategyParameters {
             min_bin_id: lo,
             max_bin_id: hi,
-            strategy_type: dlmm::types::StrategyType::SpotImBalanced,
+            strategy_type: morph_lock::dlmm::types::StrategyType::SpotImBalanced,
             parameteres: [0u8; 64],
         },
     }
