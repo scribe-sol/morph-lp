@@ -39,7 +39,8 @@ use anchor_spl::token_interface::{
 
 declare_id!("Lock111111111111111111111111111111111111111");
 
-declare_program!(dlmm);
+declare_program!(dlmm_lock);
+pub use dlmm_lock as dlmm;
 
 pub const LOCK_SEED: &[u8] = b"lock";
 pub const VAULT_SEED: &[u8] = b"vault";
