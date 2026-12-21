@@ -1,10 +1,10 @@
 {
   "cluster": "localnet",
   "program": "Lock111111111111111111111111111111111111111",
-  "pool": "56QZE8es2SzLB6qSFdUjt7tT639mLwqAdNPV17TkdPES",
-  "lock": "uhKmHV8vUC1jAdMuvTgBKYSXDM37ZJc6C3R3ZFCGoZj",
-  "coin": "64JGFYPTdiqgwTV3damr15szH9W6nh6CX5AqHhBt8tjh",
-  "at": "2026-12-21T05:43:43.885Z",
+  "pool": "DjuTL4bSSXKD4xhTtbArJ2qDueTk1wTNDqsi8t7dvpkd",
+  "lock": "2fnjhJY244hwKttvekuYHZGeuGRWYFzMSrLr9QRDxpWX",
+  "coin": "8XRifZrAzR4FXderce3QeJqobP5dPQfr6RPgW9aTFdaq",
+  "at": "2026-12-21T05:54:44.709Z",
   "results": [
     {
       "name": "test wallet funded",
@@ -14,7 +14,7 @@
     {
       "name": "DLMM pool created",
       "ok": true,
-      "detail": "56QZE8es2SzLB6qSFdUjt7tT639mLwqAdNPV17TkdPES"
+      "detail": "DjuTL4bSSXKD4xhTtbArJ2qDueTk1wTNDqsi8t7dvpkd"
     },
     {
       "name": "outside liquidity added",
@@ -24,7 +24,7 @@
     {
       "name": "lock created",
       "ok": true,
-      "detail": "uhKmHV8vUC1jAdMuvTgBKYSXDM37ZJc6C3R3ZFCGoZj unlocks 2026-12-22T05:43:38.000Z"
+      "detail": "2fnjhJY244hwKttvekuYHZGeuGRWYFzMSrLr9QRDxpWX unlocks 2026-12-22T05:54:39.000Z"
     },
     {
       "name": "shape placed and sealed",
@@ -42,9 +42,9 @@
       "detail": "coin bins -690..-686 -> -685..-670; lowest coin bin -690 -> -685"
     },
     {
-      "name": "keeper moves the top of the SOL wall lower",
-      "ok": false,
-      "detail": "planner found nothing to move"
+      "name": "keeper moved the top of the SOL wall lower",
+      "ok": true,
+      "detail": "SOL bins -696..-692 -> -720..-698; highest SOL bin -692 -> -698"
     },
     {
       "name": "SOL can't move up",
