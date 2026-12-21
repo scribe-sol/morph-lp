@@ -127,9 +127,13 @@ jobs:
             echo "::notice title=Rehearsal::upload stopped halfway on purpose; the next step must get everything back"
             exit 0
           fi
-          solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --keypair /tmp/deployer.json \
-            --final --max-len $(stat -c %s target/deploy/$SO.so) --max-sign-attempts 50 --with-compute-unit-price 50000
-          solana program show $PROGRAM --keypair /tmp/deployer.json || true
+          # one retry through a second RPC (a failed account allocation spends nothing); -v prints why a send failed
+          for U in $RPCS; do
+            solana -v program deploy target/deploy/$SO.so --program-id /tmp/program.json --keypair /tmp/deployer.json --url $U \
+              --final --max-len $(stat -c %s target/deploy/$SO.so) --max-sign-attempts 50 --with-compute-unit-price 50000 && break
+            echo "::warning::deploy through $U failed"
+          done
+          solana program show $PROGRAM --keypair /tmp/deployer.json
       - name: Send everything left back
         # Must not give up: the deploy keys only live on this runner. Keeps trying, across two RPCs, until the
         # buffer is closed and the deployer reads back empty. An error from an RPC is never taken as "empty".
