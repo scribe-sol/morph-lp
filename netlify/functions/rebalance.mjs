@@ -1,5 +1,8 @@
 // POST /api/rebalance { pool, owner, legs:[{fromOffset,toOffset,xValueShare,yValueShare}], positions?:string[], slippagePct?, addCoin?, claimCreatorFees?,
-//   centerBinId?, holdBack?, noScale?, feeKeep? }
+//   creatorFeesPct?, centerBinId?, holdBack?, noScale?, feeKeep? }
+//   creatorFeesPct (1–100, default 100): with claimCreatorFees, all creator fees are claimed but only this % of them (of
+//   the 98% re-morphs use) goes into the shape; the rest stays in the wallet (answer: creatorFees = SOL put in,
+//   creatorFeesKept = the claimed SOL that isn't put in; 0 at 100%, as before).
 //   feeKeep (0–1) leaves that share of the claimed LP fees in the wallet instead of putting it back into the shape.
 //   centerBinId centres the shape on that bin; holdBack (0–0.5) leaves that share in the wallet;
 //   noScale skips the volatility widening (used for a satellite pool that follows the main pool).
@@ -19,6 +22,7 @@
 import { connection, handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
 import { buildRebalance, MIXES, MAX_SWAP_PCT } from "../lib/rebalance.mjs";
 import { creatorFeeBalance, creatorFeeClaimIxs } from "../lib/creatorfees.mjs";
+import { splitCreatorFees } from "../../keeper-src/dust.mjs";
 import { Transaction } from "@solana/web3.js";
 import { registerCoin, rememberBuild } from "../lib/registry.mjs";
 import { simulateAll } from "../lib/pdapos.mjs";
@@ -58,13 +62,13 @@ export default handle(async (req) => {
     const have = accs.value.reduce((s, a) => s + Number(a.account.data.parsed.info.tokenAmount.uiAmount || 0), 0);
     if (addCoin > have) throw new HttpError(400, `you hold ${have.toLocaleString()} of this coin, less than the ${addCoin.toLocaleString()} you want to add`);
   }
-  // optional: claim the creator's pump.fun fees first and put that SOL into the shape too
-  const preTxs = []; let creatorFees = 0;
+  // optional: claim the creator's pump.fun fees first and put that SOL (or creatorFeesPct of it) into the shape too
+  const preTxs = []; let creatorFees = 0, creatorFeesKept = 0;
   if (b.claimCreatorFees) {
     const claimable = await creatorFeeBalance(conn, owner).catch(() => 0);
     if (claimable >= 0.001) {
       const ixs = await creatorFeeClaimIxs(conn, owner);
-      if (ixs.length) { preTxs.push({ tx: new Transaction().add(...ixs), kind: "claim" }); creatorFees = claimable * 0.98; }
+      if (ixs.length) { preTxs.push({ tx: new Transaction().add(...ixs), kind: "claim" }); ({ into: creatorFees, kept: creatorFeesKept } = splitCreatorFees(claimable, b.creatorFeesPct, 0.98)); }
     }
   }
   // optional: SOL added straight from the wallet (keeps 0.05 SOL back for fees and rent)
@@ -91,7 +95,7 @@ export default handle(async (req) => {
   return {
     txs: r.txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),
     kinds: r.kinds, activeBinId: r.activeBinId, price: r.price, before: r.before, swap: r.swap, opened: r.opened,
-    volatility: r.volatility, heldBack: r.heldBack, compounded: r.compounded, keptFees: r.keptFees, added: r.added, creatorFees, leftover: r.leftover,
+    volatility: r.volatility, heldBack: r.heldBack, compounded: r.compounded, keptFees: r.keptFees, added: r.added, creatorFees, creatorFeesKept, leftover: r.leftover,
     ...(r.mix ? { mix: r.mix, heldLegs: r.heldLegs } : {}),
     ...(simulation ? { simulation } : {}),
   };
