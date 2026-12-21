@@ -150,7 +150,7 @@ async function main() {
 
   // 4) the keeper moves the top of the SOL wall lower (allowed)
   const drop = planRoll({ positions: ps, active, side: "y", chunk });
-  if (!drop) step("keeper moves the top of the SOL wall lower", false, "planner found nothing to move");
+  if (!drop) step("keeper moves the top of the SOL wall lower", false, `planner found nothing to move; active ${active}; ` + ps.map((p) => `${p.lo}..${p.hi}: SOL in ${p.bins.filter((x) => x.y > 0n).map((x) => x.binId).join(",")}`).join(" | "));
   else {
     await send(reshapeTx(drop), [keeper], "drop SOL");
     const after = bins((await dlmm.getPositionsByUserAndLbPair(lock)).userPositions);
