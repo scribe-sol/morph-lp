@@ -1,5 +1,10 @@
 {
-  "at": "2026-12-21T05:38:59.817Z",
+  "cluster": "localnet",
+  "program": "Lock111111111111111111111111111111111111111",
+  "pool": "56QZE8es2SzLB6qSFdUjt7tT639mLwqAdNPV17TkdPES",
+  "lock": "uhKmHV8vUC1jAdMuvTgBKYSXDM37ZJc6C3R3ZFCGoZj",
+  "coin": "64JGFYPTdiqgwTV3damr15szH9W6nh6CX5AqHhBt8tjh",
+  "at": "2026-12-21T05:43:43.885Z",
   "results": [
     {
       "name": "test wallet funded",
@@ -9,7 +14,7 @@
     {
       "name": "DLMM pool created",
       "ok": true,
-      "detail": "3Xq8Bm5CSTHXSwwSNHiGuE721Ax4uZbnF6bPpZdKDKwt"
+      "detail": "56QZE8es2SzLB6qSFdUjt7tT639mLwqAdNPV17TkdPES"
     },
     {
       "name": "outside liquidity added",
@@ -17,9 +22,69 @@
       "detail": ""
     },
     {
-      "name": "run",
+      "name": "lock created",
+      "ok": true,
+      "detail": "uhKmHV8vUC1jAdMuvTgBKYSXDM37ZJc6C3R3ZFCGoZj unlocks 2026-12-22T05:43:38.000Z"
+    },
+    {
+      "name": "shape placed and sealed",
+      "ok": true,
+      "detail": "place-sol, place-coin, seal; 2 positions; anchor bin -695"
+    },
+    {
+      "name": "a buy moved the price",
+      "ok": true,
+      "detail": "active bin -695 -> -691"
+    },
+    {
+      "name": "keeper lifted the lowest locked coin",
+      "ok": true,
+      "detail": "coin bins -690..-686 -> -685..-670; lowest coin bin -690 -> -685"
+    },
+    {
+      "name": "keeper moves the top of the SOL wall lower",
       "ok": false,
-      "detail": "create lock: Simulation failed. \nMessage: Transaction simulation failed: Error processing Instruction 0: custom program error: 0xbc4. \nLogs: \n[\n  \"Program Lock111111111111111111111111111111111111111 invoke [1]\",\n  \"Program log: Instruction: CreateLock\",\n  \"Program log: AnchorError caused by account:"
+      "detail": "planner found nothing to move"
+    },
+    {
+      "name": "SOL can't move up",
+      "ok": true,
+      "detail": "Error Message: Reshape would move SOL to a higher price."
+    },
+    {
+      "name": "coin can't move down",
+      "ok": true,
+      "detail": "Error Message: Reshape would move the coin to a lower price."
+    },
+    {
+      "name": "nothing goes into the active bin",
+      "ok": true,
+      "detail": "Error Message: One side per add: SOL strictly below the price, the coin strictly above it."
+    },
+    {
+      "name": "a stranger can't reshape",
+      "ok": true,
+      "detail": "Error Message: Only the keeper or the dev can do this."
+    },
+    {
+      "name": "dev can't withdraw before unlock",
+      "ok": true,
+      "detail": "Error Message: Still locked."
+    },
+    {
+      "name": "keeper can't withdraw",
+      "ok": true,
+      "detail": "Error Message: A has one constraint was violated."
+    },
+    {
+      "name": "keeper can't pull liquidity into its own wallet",
+      "ok": true,
+      "detail": "Error Message: A has one constraint was violated."
+    },
+    {
+      "name": "dev can't remove before unlock",
+      "ok": true,
+      "detail": "Error Message: Still locked."
     }
   ]
 }
