@@ -34,6 +34,7 @@ jobs:
       - name: Local validator with the deploy build and Meteora DLMM
         if: inputs.target != 'devnet'
         run: |
+          set -o pipefail
           sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
           export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
           (cd bond && bash fetch-deps.sh && cargo build-sbf --manifest-path programs/morph-lock/Cargo.toml 2>&1 | tail -3)
