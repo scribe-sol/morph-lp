@@ -87,3 +87,10 @@ test("create_lock refuses bad lengths", () => {
   assert.throws(() => L.createLockIx({ program: z, dev: z, lbPair: z, mintX: z, mintY: z, devX: z, devY: z, id: 1, lockDays: 3651, amountX: 1, amountY: 1 }));
   assert.throws(() => L.createLockIx({ program: z, dev: z, lbPair: z, mintX: z, mintY: z, devX: z, devY: z, id: 1, lockDays: 1.5, amountX: 1, amountY: 1 }));
 });
+
+test("price gate matches the program's check_price (300 bps band)", () => {
+  assert.equal(L.priceBandBins(100), 3); assert.equal(L.priceBandBins(250), 1); assert.equal(L.priceBandBins(1), 300);
+  const at = (activeId, indexReference, binStep = 100) => L.placeableNow({ activeId, binStep, vParameters: { indexReference } });
+  assert.equal(at(-671, -675), false); // the 4-bin move that refused the first mainnet placement
+  assert.equal(at(-671, -671), true); assert.equal(at(-672, -675), true); assert.equal(at(-678, -675), true);
+});
