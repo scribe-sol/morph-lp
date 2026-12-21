@@ -1,10 +1,10 @@
 {
   "cluster": "localnet",
   "program": "Lock111111111111111111111111111111111111111",
-  "pool": "DjuTL4bSSXKD4xhTtbArJ2qDueTk1wTNDqsi8t7dvpkd",
-  "lock": "2fnjhJY244hwKttvekuYHZGeuGRWYFzMSrLr9QRDxpWX",
-  "coin": "8XRifZrAzR4FXderce3QeJqobP5dPQfr6RPgW9aTFdaq",
-  "at": "2026-12-21T05:54:44.709Z",
+  "pool": "CDyUwqy1465hyDQzHaojyhLnZunwHPdGNYQWJtDmdBDJ",
+  "lock": "HiM5CJpxkoVLPP4UzCD9Pw8FMm9F2jEAvjBq1iQ7cm1a",
+  "coin": "B2jGummQfH8v88tWihaJGK2bAwMCtrU4supCDteoKgB4",
+  "at": "2026-12-21T06:20:32.885Z",
   "results": [
     {
       "name": "test wallet funded",
@@ -14,7 +14,7 @@
     {
       "name": "DLMM pool created",
       "ok": true,
-      "detail": "DjuTL4bSSXKD4xhTtbArJ2qDueTk1wTNDqsi8t7dvpkd"
+      "detail": "CDyUwqy1465hyDQzHaojyhLnZunwHPdGNYQWJtDmdBDJ"
     },
     {
       "name": "outside liquidity added",
@@ -24,7 +24,7 @@
     {
       "name": "lock created",
       "ok": true,
-      "detail": "2fnjhJY244hwKttvekuYHZGeuGRWYFzMSrLr9QRDxpWX unlocks 2026-12-22T05:54:39.000Z"
+      "detail": "HiM5CJpxkoVLPP4UzCD9Pw8FMm9F2jEAvjBq1iQ7cm1a unlocks 2026-12-22T06:20:27.000Z"
     },
     {
       "name": "shape placed and sealed",
