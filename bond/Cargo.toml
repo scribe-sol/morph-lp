@@ -1,5 +1,5 @@
 [workspace]
-members = ["programs/morph-bond"]
+members = ["programs/morph-bond", "programs/morph-lock"]
 resolver = "2"
 
 [profile.release]
