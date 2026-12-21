@@ -59,19 +59,18 @@ export function planRoll({ positions, active, side, chunk }) {
   }
   if (!held.length) return null;
   const lo = Math.min(...held.map((h) => h.binId)), hi = Math.max(...held.map((h) => h.binId));
-  const within = (p, a, b) => p.lo <= a && b <= p.hi;
   let from, to, target;
   if (side === "x") {
     from = [lo, Math.min(hi, lo + chunk - 1)];
     const up = positions.filter((p) => p.hi > hi).sort((a, b) => a.lo - b.lo)[0];
     if (up) to = [Math.max(hi + 1, up.lo), Math.min(up.hi, hi + chunk)], target = up;
-    else if (from[1] < hi) { target = positions.find((p) => within(p, from[1] + 1, from[1] + 1)); to = target && [from[1] + 1, Math.min(hi, target.hi)]; }
+    else if (from[1] < hi) { target = positions.filter((p) => p.hi > from[1]).sort((a, b) => a.lo - b.lo)[0]; to = target && [Math.max(from[1] + 1, target.lo), Math.min(hi, target.hi)]; }
     if (!to || to[0] <= from[1] || to[0] <= active) return null;
   } else {
     from = [Math.max(lo, hi - chunk + 1), hi];
     const down = positions.filter((p) => p.lo < lo).sort((a, b) => b.hi - a.hi)[0];
     if (down) to = [Math.max(down.lo, lo - chunk), Math.min(lo - 1, down.hi)], target = down;
-    else if (from[0] > lo) { target = positions.find((p) => within(p, from[0] - 1, from[0] - 1)); to = target && [Math.max(lo, target.lo), from[0] - 1]; }
+    else if (from[0] > lo) { target = positions.filter((p) => p.lo < from[0]).sort((a, b) => b.hi - a.hi)[0]; to = target && [Math.max(lo, target.lo), Math.min(from[0] - 1, target.hi)]; }
     if (!to || to[1] >= from[0] || to[1] >= active) return null;
   }
   if (to[0] > to[1]) return null;
