@@ -92,7 +92,9 @@ jobs:
           # the upload buffer's SOL is handed back to the deployer before that account is paid for, so this is the peak
           NEED=$(solana rent $((SIZE + 45)) --lamports | grep -o '[0-9][0-9_]*' | tr -d _ | tail -1)
           NEED=${NEED:-$(((SIZE + 173) * 6960))}
-          NEED=$((NEED + 30000000))  # program account, ~400 upload fees and priority fees; the rest comes back
+          # + the CLI's fee check (it budgets 1.4M compute units for each of ~420 upload transactions at the price
+          #   below: 420 x (5000 + 1.4M x 50000 / 1e6) lamports = ~0.032 SOL) and the program account; the rest comes back
+          NEED=$((NEED + 60000000))
           echo "so size $SIZE bytes"
           echo "::notice title=Send $NET SOL here::$DEPLOYER needs $(echo "scale=3; $NEED/1000000000" | bc) SOL (leftover goes back to $REFUND)"
           echo "${NET^^} DEPLOY ADDRESS: $DEPLOYER   NEEDS: $NEED lamports"
@@ -114,7 +116,7 @@ jobs:
           if [ "$FAIL" = yes ]; then
             # rehearsal of a stuck upload: kill it as soon as a half-written buffer exists, so the refund step has
             # exactly what mainnet left behind. Ends green on purpose; the run only fails if the refund fails.
-            solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --keypair /tmp/deployer.json --final --with-compute-unit-price 200000 &
+            solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --keypair /tmp/deployer.json --final --with-compute-unit-price 50000 &
             PID=$!
             for i in $(seq 1 240); do
               if solana program show --buffers --keypair /tmp/deployer.json 2>/dev/null | grep -qE '^ *[1-9A-HJ-NP-Za-km-z]{32,44} '; then echo "half-written buffer exists, stopping the upload"; break; fi
@@ -126,7 +128,7 @@ jobs:
             exit 0
           fi
           solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --keypair /tmp/deployer.json \
-            --final --max-len $(stat -c %s target/deploy/$SO.so) --max-sign-attempts 50 --with-compute-unit-price 200000
+            --final --max-len $(stat -c %s target/deploy/$SO.so) --max-sign-attempts 50 --with-compute-unit-price 50000
           solana program show $PROGRAM --keypair /tmp/deployer.json || true
       - name: Send everything left back
         # Must not give up: the deploy keys only live on this runner. Keeps trying, across two RPCs, until the
