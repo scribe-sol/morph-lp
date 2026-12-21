@@ -15,4 +15,5 @@ cp "$tmp/sdk/commons/tests/artifacts/lb_clmm_prod.so" programs/morph-bond/tests/
 cp "$tmp/sdk/commons/tests/fixtures/EtAdVRLFH22rjWh3mcUasKFF27WtHhsaCvK27tPFFWig/"* programs/morph-bond/tests/fixtures/pool/
 rm -rf "$tmp"
 echo "fetched DLMM idl, program and pool snapshot @ $REV"
+python3 idl-lock.py  # the Evolving Lock builds from a cut-down idl (only what it calls)
 mkdir -p programs/morph-lock/tests && ln -sfn ../../morph-bond/tests/fixtures programs/morph-lock/tests/fixtures  # the Evolving Lock tests use the same DLMM build and pool
