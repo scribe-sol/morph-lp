@@ -12,7 +12,7 @@
 // Keys here are throwaway devnet keys made for this run. Run by .github/workflows/lock-e2e.yml.
 import { readFileSync, writeFileSync } from "node:fs";
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, ComputeBudgetProgram, LAMPORTS_PER_SOL } from "@solana/web3.js";
-import { createMint, getOrCreateAssociatedTokenAccount, mintTo, createSyncNativeInstruction, NATIVE_MINT, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { createMint, getOrCreateAssociatedTokenAccount, mintTo, setAuthority, AuthorityType, createSyncNativeInstruction, NATIVE_MINT, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import BN from "bn.js";
 import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
 import * as B from "../netlify/lib/bond.mjs";
@@ -20,9 +20,11 @@ import * as L from "../netlify/lib/lock.mjs";
 import { planRoll, binsFor } from "../keeper-src/elock.mjs";
 
 const DLMM = dlmmPkg.default ?? dlmmPkg;
-const conn = new Connection(process.env.DEVNET_RPC || "https://api.devnet.solana.com", "confirmed");
-const PROGRAM = new PublicKey(JSON.parse(readFileSync("bond/lock-devnet.json", "utf8")).programId);
-const OUT = "bond/lock-devnet-e2e.json";
+// E2E_RPC / LOCK_PROGRAM_ID / E2E_OUT: run the same test on a local validator (lock-e2e.yml, target localnet) that runs
+// the exact deploy build, with Meteora's DLMM program cloned from mainnet. Its test SOL comes from the local airdrop.
+const conn = new Connection(process.env.E2E_RPC || process.env.DEVNET_RPC || "https://api.devnet.solana.com", "confirmed");
+const PROGRAM = new PublicKey(process.env.LOCK_PROGRAM_ID || JSON.parse(readFileSync("bond/lock-devnet.json", "utf8")).programId);
+const OUT = process.env.E2E_OUT || "bond/lock-devnet-e2e.json";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const step = (name, ok, detail = "") => { results.push({ name, ok, detail }); console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  " + detail : ""}`); if (!ok) process.exitCode = 1; };
@@ -83,17 +85,18 @@ async function main() {
   const mint = await createMint(conn, dev, dev.publicKey, null, 6);
   const devX = (await getOrCreateAssociatedTokenAccount(conn, dev, mint, dev.publicKey)).address;
   await mintTo(conn, dev, mint, devX, dev, 1_000_000_000n * 1_000_000n);
+  await setAuthority(conn, dev, mint, dev, AuthorityType.MintTokens, null); // the lock refuses coins that can still be minted
   const devY = getAssociatedTokenAddressSync(NATIVE_MINT, dev.publicKey);
   await getOrCreateAssociatedTokenAccount(conn, dev, NATIVE_MINT, dev.publicKey);
   await send(new Transaction().add(SystemProgram.transfer({ fromPubkey: dev.publicKey, toPubkey: devY, lamports: 0.6 * LAMPORTS_PER_SOL }), createSyncNativeInstruction(devY)), [dev], "wrap SOL");
   const presets = (await DLMM.getAllPresetParameters(conn)).presetParameter2.filter((p) => p.account.binStep === 100 && p.account.concreteFunctionType === 0 && p.account.collectFeeMode === 0);
-  if (!presets.length) throw new Error("no bin-step-100 preset on devnet");
+  if (!presets.length) throw new Error("no bin-step-100 preset");
   const preset = presets[0].publicKey;
   const activeId = DLMM.getBinIdFromPrice(DLMM.getPricePerLamport(6, 9, 0.000001), 100, true);
   await send(await DLMM.createLbPair2(conn, dev.publicKey, mint, NATIVE_MINT, preset, new BN(activeId), { cluster: "devnet" }), [dev], "create pool");
   const [poolKey] = dlmmPkg.deriveLbPairWithPresetParamWithIndexKey(preset, mint, NATIVE_MINT, B.DLMM_ID);
   let dlmm = await DLMM.create(conn, poolKey, { cluster: "devnet" });
-  step("devnet DLMM pool created", true, poolKey.toBase58());
+  step("DLMM pool created", true, poolKey.toBase58());
   const outside = Keypair.generate();
   await send(await dlmm.initializePositionAndAddLiquidityByStrategy({
     positionPubKey: outside.publicKey, user: dev.publicKey,
@@ -173,7 +176,7 @@ async function main() {
   await mustFail(new Transaction().add(cu(1_400_000), steal), [keeper], "keeper can't pull liquidity into its own wallet", /has one|ConstraintHasOne|2001/i);
   await mustFail(new Transaction().add(L.removeLiquidityIx({ b, pair: dlmm.lbPair, dev: dev.publicKey, position: lowSol.p, lo: lowSol.lo, hi: lowSol.hi })), [dev], "dev can't remove before unlock", /Still locked|6001/);
 
-  const out = { cluster: "devnet", program: PROGRAM.toBase58(), pool: poolKey.toBase58(), lock: lock.toBase58(), coin: mint.toBase58(), at: new Date().toISOString(), results };
+  const out = { cluster: process.env.E2E_RPC ? "localnet" : "devnet", program: PROGRAM.toBase58(), pool: poolKey.toBase58(), lock: lock.toBase58(), coin: mint.toBase58(), at: new Date().toISOString(), results };
   writeFileSync(OUT, JSON.stringify(out, null, 2) + "\n");
   console.log(JSON.stringify(out, null, 2));
 }
