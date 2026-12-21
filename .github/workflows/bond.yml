@@ -32,6 +32,12 @@ jobs:
           cargo build-sbf --manifest-path programs/morph-lock/Cargo.toml
           ls -la target/deploy
           sha256sum target/deploy/morph_bond.so target/deploy/morph_lock.so
+      - name: Evolving Lock tests on the compiled program (what deploys; compute metered)
+        run: |
+          cp target/deploy/morph_lock.so programs/morph-bond/tests/fixtures/
+          LOCK_SBF=1 cargo test -p morph-lock -- --nocapture --test-threads=2 2>&1 | tee sbf.txt | grep -E "^test |test result|panicked" | tail -60; test ${PIPESTATUS[0]} -eq 0
+          echo "Most compute units used by one Evolving Lock instruction:"
+          grep -oE "Program Lock[0-9A-Za-z]+ consumed [0-9]+ of" sbf.txt | awk '{print $4}' | sort -n | tail -3
       - uses: actions/upload-artifact@v4
         with:
           name: morph_bond
