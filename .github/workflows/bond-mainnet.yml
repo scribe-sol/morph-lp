@@ -149,7 +149,9 @@ jobs:
           # (only missing chunks are written) and is never paid for twice; a send refused by preflight spends nothing.
           for i in 1 2 3; do
             for U in $RPCS; do
-              SHOW=$(solana program show $PROGRAM --url $U 2>&1) || true
+              # --keypair: without it the CLI stops at "no default signer" before reading the program
+              SHOW=$(solana program show $PROGRAM --keypair /tmp/deployer.json --url $U 2>&1) || true
+              printf '%s\n' "$SHOW" | grep -vE 'DEBUG|TRACE' | grep -E 'Authority|Error|error' | head -2 || true
               case "$SHOW" in
                 *"Authority: none"*) printf '%s\n' "$SHOW"; exit 0 ;;
                 *"Authority: $DEPLOYER"*)   # deployed, but the --final step didn't land
