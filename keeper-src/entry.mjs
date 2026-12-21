@@ -38,6 +38,7 @@ import { cfAddOpts, describeCfAdd, cfAddRound, cfResolve, cfAddReport } from "./
 import { solBelowOpts, initLedger, absorb, offerPlan, commitOpen, commitFailed, walletCoin as sbWalletCoin, park, reconcile, sendLegs, solOnlyLegs, wallOf, chaseOf, spentWall, say as sbSay, solBelowReport, describeSolBelow, proveWallet, strictWallet } from "./solbelow.mjs";
 import { wallShadowOpts, describeWallShadow, recordSample, shadowPool, shadowDue, runShadow, shadowReport } from "./wallshadow.mjs";
 import { venuesOpts, describeVenues, venueRound, venuesPending, venuesHeld } from "./venuekeep.mjs";
+import { elockOpts, describeElock, elockRound } from "./elock.mjs";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const cfg = JSON.parse(readFileSync(join(DIR, "settings.json"), "utf8"));
@@ -198,6 +199,8 @@ async function main() {
   const snOpt = sniperKeeperOpts(cfg), dpOpt = dlmmProKeeperOpts(cfg);
   // Raydium CLMM / Orca (beta, keeper-src/venuekeep.mjs, settings "venues"): without it nothing of theirs runs, reads, sends or logs
   const venOpt = venuesOpts(cfg);
+  // Evolving Lock (keeper-src/elock.mjs, settings "lock"): without it nothing of it runs, reads, sends or logs
+  const elOpt = elockOpts(cfg);
   // Deposit mix (settings "mix": "sol" | "token" | "both"; missing on older keepers = behave exactly as before). Set aside
   // while the SOL-only wall is on: with a mix the site mirrors withdrawn coin above price, which that mode never does.
   const MIX = ["sol", "token", "both"].includes(cfg.mix) && !sbOpt.on ? cfg.mix : null;
@@ -272,6 +275,7 @@ async function main() {
   if (snOpt.on || snOpt.refused) say(describeSniperKeeper(snOpt));
   if (dpOpt.on || dpOpt.refused) say(describeDlmmPro(dpOpt));
   if (venOpt.on || venOpt.refused) say(describeVenues(venOpt));
+  if (elOpt.on || elOpt.refused) say(describeElock(elOpt));
   say(MIX ? `Deposit mix: ${MIX === "sol" ? "SOL only" : MIX === "token" ? "tokens only" : "SOL + tokens"}. The keeper never swaps; whatever the wallet holds goes back into the pool (a side with no legs gets mirrored legs). Market-maker coin top-ups ${cfg.marketMaker?.enabled === true ? "on" : "off (turn on with marketMaker.enabled: true)"}. Truth Card scored against holding ${holdBasisFor(MIX) === "mix" ? "the mix you put in" : holdBasisFor(MIX) === "sol" ? "SOL" : "the token"}.`
     : sbOpt.on && cfg.mix ? `Deposit mix "${cfg.mix}": set aside while the SOL-only wall is on (it would put withdrawn coin back above price).` : "Deposit mix: not set in settings (older keeper), so it runs as before.");
   const swapKeys = ["coinTarget", "allowSell", "maxSwapPct"].filter((k) => cfg[k] != null);
@@ -785,6 +789,14 @@ async function main() {
         legs: state.swarm ? legsOf(state.swarm) : state.baseLegs, binStep: async () => (await fetchPool(cfg.pool)).binStepBps,
         trigger, rm: rmOpt, horizonH: Math.max(1, Number(cfg.remorphGain?.horizonHours) || 6) });
     } finally { FEES_PAID = fees0; }
+  }
+  // Evolving Lock: chain code (Meteora SDK, the keeper's RPC) loaded on first use
+  let elChain = null;
+  async function elockStep() {
+    if (!elChain) elChain = (await import("./elockchain.mjs")).elockChain({ rpc: cfg.rpc, o: elOpt, me });
+    await elockRound({ o: elOpt, me, chain: elChain, signer: key, say,
+      send: async (tx, signer) => { tx.partialSign(signer); return sendSigned(tx.serialize().toString("base64")); },
+      get: () => state, put: (patch) => { state = { ...state, ...patch }; saveState(state); } });
   }
   // Creator fees into the wall (keeper-src/cfadd.mjs): its chain code (the Meteora and pump.fun SDKs, the keeper's own
   // RPC) is loaded on first use, so with it off none of it is ever loaded
@@ -1721,6 +1733,7 @@ async function main() {
     if (cfOpt.on && cfCtx && SENT === sent0) { try { await cfAddRound(cfCtx, cfIo()); } catch (e) { try { say(`Creator fees into the wall: step error (skipped this round): ${e?.message || e}`); } catch {} } }
     if (snOpt.on || dpOpt.on) { try { await atlasRound(SENT > sent0); } catch (e) { try { say(`Atlas step error (skipped this round): ${e?.message || e}`); } catch {} } }
     if (venOpt.on && SENT === sent0) { try { await venuesStep(); } catch (e) { try { say(`Raydium / Orca step error (skipped this round): ${e?.message || e}`); } catch {} } }
+    if (elOpt.on) { try { await elockStep(); } catch (e) { try { say(`Evolving Lock step error (skipped this round): ${e?.message || e}`); } catch {} } }
     const waitMs = (state.sleepShape ? Math.max(every, Number(qOpt.sleepCheckEverySeconds) || 180) : every) * 1000;
     // between rounds nothing is in flight: say so (with when the wait ends), so a host (Morph Guardian) that needs to
     // restart this keeper does it here and never in the middle of a re-morph

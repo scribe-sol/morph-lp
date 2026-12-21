@@ -136,9 +136,10 @@ export async function elockRound({ o, me, chain, signer, send, say, get, put, no
   const r = await chain.read();
   const samples = [...st.samples.filter((s) => now - s.t <= 90 * MIN), { t: now, active: r.active }].slice(-120);
   put({ elock: { ...st, samples } });
-  if (r.unlocked) return void say(`Evolving Lock: unlocked; nothing to reshape (the dev can remove and withdraw).`);
+  const once = (k, msg) => { if (st[k]) return; put({ elock: { ...get().elock, [k]: true } }); say(msg); };
+  if (r.unlocked) return void once("saidUnlocked", `Evolving Lock: unlocked; nothing to reshape (the dev can remove and withdraw).`);
   if (!r.sealed) return; // the dev is still placing it
-  if (r.lockKeeper !== me && r.lockDev !== me) return void say(`Evolving Lock: this wallet isn't the lock's keeper (${r.lockKeeper || "none"}); not reshaping.`);
+  if (r.lockKeeper !== me && r.lockDev !== me) return void once("saidNotKeeper", `Evolving Lock: this wallet isn't the lock's keeper (${r.lockKeeper || "none"}); not reshaping.`);
   const plan = elockDecide({ o, samples, now, positions: r.positions, active: r.active, binStep: r.binStep, last: st.last });
   if (!plan) return;
   const { ratchetOk } = await import("../netlify/lib/lock.mjs");
