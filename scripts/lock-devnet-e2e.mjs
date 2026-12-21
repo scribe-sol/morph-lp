@@ -86,9 +86,6 @@ async function main() {
   const devX = (await getOrCreateAssociatedTokenAccount(conn, dev, mint, dev.publicKey)).address;
   await mintTo(conn, dev, mint, devX, dev, 1_000_000_000n * 1_000_000n);
   await setAuthority(conn, dev, mint, dev, AuthorityType.MintTokens, null); // the lock refuses coins that can still be minted
-  const devY = getAssociatedTokenAddressSync(NATIVE_MINT, dev.publicKey);
-  await getOrCreateAssociatedTokenAccount(conn, dev, NATIVE_MINT, dev.publicKey);
-  await send(new Transaction().add(SystemProgram.transfer({ fromPubkey: dev.publicKey, toPubkey: devY, lamports: 0.6 * LAMPORTS_PER_SOL }), createSyncNativeInstruction(devY)), [dev], "wrap SOL");
   const presets = (await DLMM.getAllPresetParameters(conn)).presetParameter2.filter((p) => p.account.binStep === 100 && p.account.concreteFunctionType === 0 && p.account.collectFeeMode === 0);
   if (!presets.length) throw new Error("no bin-step-100 preset");
   const preset = presets[0].publicKey;
@@ -104,6 +101,10 @@ async function main() {
     strategy: { minBinId: activeId - 30, maxBinId: activeId + 30, strategyType: 0 }, slippage: 5,
   }), [dev, outside], "outside liquidity");
   step("outside liquidity added", true);
+  // wrap the lock's SOL now: the SDK closes the dev's wrapped-SOL account after adding the outside liquidity
+  const devY = getAssociatedTokenAddressSync(NATIVE_MINT, dev.publicKey);
+  await getOrCreateAssociatedTokenAccount(conn, dev, NATIVE_MINT, dev.publicKey);
+  await send(new Transaction().add(SystemProgram.transfer({ fromPubkey: dev.publicKey, toPubkey: devY, lamports: 0.35 * LAMPORTS_PER_SOL }), createSyncNativeInstruction(devY)), [dev], "wrap SOL");
 
   // 2) the lock: 1 day, a separate keeper; place the shape and seal (the site's own builder)
   const lockX = 300_000n * 1_000_000n, lockY = BigInt(0.3 * LAMPORTS_PER_SOL);
@@ -181,4 +182,4 @@ async function main() {
   console.log(JSON.stringify(out, null, 2));
 }
 
-main().catch((e) => { console.error(e?.stack || e); step("run", false, String(e?.message ?? e).slice(0, 300)); writeFileSync(OUT, JSON.stringify({ at: new Date().toISOString(), results }, null, 2) + "\n"); process.exit(1); });
+main().catch((e) => { console.error(e?.stack || e); step("run", false, String(e?.message ?? e).slice(0, 1500)); writeFileSync(OUT, JSON.stringify({ at: new Date().toISOString(), results }, null, 2) + "\n"); process.exit(1); });
