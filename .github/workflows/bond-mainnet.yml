@@ -88,9 +88,11 @@ jobs:
       - name: Wait for funding (send SOL to the address printed here)
         run: |
           SIZE=$(stat -c %s target/deploy/$SO.so)
-          NEED=$(solana rent $((SIZE * 2)) --lamports | grep -o '[0-9][0-9_]*' | tr -d _ | tail -1)
-          NEED=${NEED:-$((SIZE * 2 * 7000))}
-          NEED=$((NEED + 50000000))
+          # the program's data account is exactly the program's size (--max-len $SIZE below, plus a 45-byte header);
+          # the upload buffer's SOL is handed back to the deployer before that account is paid for, so this is the peak
+          NEED=$(solana rent $((SIZE + 45)) --lamports | grep -o '[0-9][0-9_]*' | tr -d _ | tail -1)
+          NEED=${NEED:-$(((SIZE + 173) * 6960))}
+          NEED=$((NEED + 30000000))  # program account, ~400 upload fees and priority fees; the rest comes back
           echo "so size $SIZE bytes"
           echo "::notice title=Send $NET SOL here::$DEPLOYER needs $(echo "scale=3; $NEED/1000000000" | bc) SOL (leftover goes back to $REFUND)"
           echo "${NET^^} DEPLOY ADDRESS: $DEPLOYER   NEEDS: $NEED lamports"
@@ -124,7 +126,7 @@ jobs:
             exit 0
           fi
           solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --keypair /tmp/deployer.json \
-            --final --max-sign-attempts 50 --with-compute-unit-price 200000
+            --final --max-len $(stat -c %s target/deploy/$SO.so) --max-sign-attempts 50 --with-compute-unit-price 200000
           solana program show $PROGRAM --keypair /tmp/deployer.json || true
       - name: Send everything left back
         # Must not give up: the deploy keys only live on this runner. Keeps trying, across two RPCs, until the
