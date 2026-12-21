@@ -78,8 +78,10 @@ async fn setup() -> Env {
     let mut test = ProgramTest::default();
     test.prefer_bpf(true);
     test.add_program("lb_clmm_prod", dlmm::ID, None);
-    test.prefer_bpf(false);
-    test.add_program("morph_lock", morph_lock::ID, processor!(entry));
+    // LOCK_SBF=1: run the real compiled program (tests/fixtures/morph_lock.so, metered) instead of native
+    let sbf = std::env::var("LOCK_SBF").is_ok();
+    test.prefer_bpf(sbf);
+    test.add_program("morph_lock", morph_lock::ID, if sbf { None } else { processor!(entry) });
 
     let mint_auth = Keypair::from_bytes(&[7u8; 64]).ok().unwrap_or_else(Keypair::new);
     let mut mint = fixture("token_x_mint.bin");
