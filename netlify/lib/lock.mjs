@@ -157,3 +157,10 @@ export function ratchetOk({ removes = [], adds = [] }) {
 
 /** The lock's instructions in the call shapes bond.mjs's buildShape / buildUnwind / buildClaim use. */
 export const LOCK_API = { openPositionIx, addLiquidityIx, sealIx, removeLiquidityIx, claimFeesIx, closePositionIx };
+
+// The program's price gate (check_price, PRICE_BAND_BPS 300): the shape is only placed while the pool's price is within
+// 3% of where its current run of trades began. Checked before building, so the wallet is never asked to sign a placement
+// that would fail (a failing transaction is what makes Phantom show its "could be malicious" warning).
+export const priceBandBins = (binStep) => Math.max(1, Math.floor(300 / Math.max(1, binStep)));
+export const placeableNow = (pair) => Math.abs(pair.activeId - pair.vParameters.indexReference) <= priceBandBins(pair.binStep);
+export const PRICE_MOVED_MSG = "The price moved more than 3% since this pool's current run of trades began, so the shape can't be placed right now (this stops a lock being placed mid-pump). It clears on the first trade in this pool after a short quiet spell (a few minutes).";
