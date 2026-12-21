@@ -1,29 +1,69 @@
-name: Evolving Lock devnet end-to-end
-# Runs scripts/lock-devnet-e2e.mjs on Solana DEVNET (test network, no real money) against the deployed Evolving Lock (bond/lock-devnet.json).
-# It makes throwaway devnet keys inside this run, waits for 2 devnet SOL at the address it prints,
-# and records the results in bond/lock-devnet-e2e.json.
+name: Evolving Lock end-to-end
+# Runs scripts/lock-devnet-e2e.mjs with the same client the site and keeper use.
+#  localnet (default): a local Solana validator running the exact deploy build of the Evolving Lock (sBPF v3) and
+#    Meteora's real DLMM program cloned from mainnet. Free local test SOL; nothing touches a real network.
+#  devnet: against the deployed devnet program (bond/lock-devnet.json); waits for 2 devnet SOL at the address it prints.
+# Results are recorded in bond/lock-<target>-e2e.json.
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [localnet, devnet]
+        default: localnet
 permissions:
   contents: write
 jobs:
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      OUT: bond/lock-${{ inputs.target || 'localnet' }}-e2e.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
       - run: npm install --no-audit --no-fund
-      - name: Evolving Lock end-to-end on devnet
-        run: node scripts/lock-devnet-e2e.mjs
+      - uses: dtolnay/rust-toolchain@stable
+        if: inputs.target != 'devnet'
+      - uses: Swatinem/rust-cache@v2
+        if: inputs.target != 'devnet'
+        with:
+          workspaces: bond
+      - name: Local validator with the deploy build and Meteora DLMM
+        if: inputs.target != 'devnet'
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
+          (cd bond && bash fetch-deps.sh && cargo build-sbf --manifest-path programs/morph-lock/Cargo.toml 2>&1 | tail -3)
+          echo "sBPF version of the deploy build (e_flags): $(od -An -tu4 -j48 -N4 bond/target/deploy/morph_lock.so)"
+          PRESET=$(node --input-type=module -e '
+            import pkg from "@meteora-ag/dlmm"; import { Connection } from "@solana/web3.js";
+            const D = pkg.default ?? pkg;
+            const r = await D.getAllPresetParameters(new Connection("https://api.mainnet-beta.solana.com"));
+            const p = r.presetParameter2.find((p) => p.account.binStep === 100 && p.account.concreteFunctionType === 0 && p.account.collectFeeMode === 0);
+            console.log(p.publicKey.toBase58());')
+          echo "DLMM preset cloned from mainnet: $PRESET"
+          PROGRAM_ID=$(grep -oE 'declare_id!\("[1-9A-HJ-NP-Za-km-z]+"\)' bond/programs/morph-lock/src/lib.rs | grep -oE '[1-9A-HJ-NP-Za-km-z]{32,}')
+          echo "LOCK_PROGRAM_ID=$PROGRAM_ID" >> $GITHUB_ENV
+          nohup solana-test-validator --reset --quiet --ledger /tmp/ledger --url https://api.mainnet-beta.solana.com \
+            --clone-upgradeable-program LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo --clone "$PRESET" \
+            --upgradeable-program "$PROGRAM_ID" bond/target/deploy/morph_lock.so none > validator.log 2>&1 &
+          for i in $(seq 1 60); do solana -u localhost cluster-version >/dev/null 2>&1 && break; sleep 2; done
+          solana -u localhost cluster-version
+          echo "E2E_RPC=http://127.0.0.1:8899" >> $GITHUB_ENV
+      - name: Evolving Lock end-to-end
+        run: E2E_OUT=$OUT node scripts/lock-devnet-e2e.mjs
+      - name: Validator log on failure
+        if: failure() && inputs.target != 'devnet'
+        run: tail -40 validator.log || true
       - name: Record the results
         if: always()
         run: |
-          [ -f bond/lock-devnet-e2e.json ] || exit 0
+          [ -f $OUT ] || exit 0
           git config user.name "morph-bond"
           git config user.email "morph-bond@users.noreply.github.com"
-          git add bond/lock-devnet-e2e.json
-          git commit -m "Evolving Lock devnet end-to-end results [skip ci]" || exit 0
+          git add $OUT
+          git commit -m "Evolving Lock ${{ inputs.target || 'localnet' }} end-to-end results [skip ci]" || exit 0
           git pull --rebase -q && git push
