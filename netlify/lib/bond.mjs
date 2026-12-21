@@ -158,6 +158,8 @@ export function withdrawIx({ b, dev, devX, devY, tokenXProgram = TOKEN_ID, token
 }
 
 // ---------------------------------------------------------------- building whole steps
+// The Evolving Lock (lock.mjs) places, unwinds and claims the same way with its own instructions.
+const BOND_API = { openPositionIx, addLiquidityIx, sealIx, removeLiquidityIx, claimFeesIx, closePositionIx };
 const cu = (units) => [ComputeBudgetProgram.setComputeUnitLimit({ units }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 200_000 })];
 const big = (v) => BigInt(v?.toString?.() ?? v ?? 0);
 // ours go first, so if `ixs` brings its own compute limit or price (SDK instructions do), ours is the one kept
@@ -176,7 +178,7 @@ const BIN_ARRAY_CU = 250_000, MAX_CU = 1_400_000;
  * (a leg with nothing to place) are ignored. Without them (keeper, tests) fresh keys are made here and have
  * already signed.
  */
-export async function buildShape({ conn, dlmm, b, dev, amountX, amountY, depthPct = 25, seal = true, positionKeys = null }) {
+export async function buildShape({ conn, dlmm, b, dev, amountX, amountY, depthPct = 25, seal = true, positionKeys = null, api = BOND_API }) {
   dev = new PublicKey(dev);
   const given = positionKeys == null ? null : asPositionKeys(positionKeys, dev);
   await dlmm.refetchStates();
@@ -205,13 +207,13 @@ export async function buildShape({ conn, dlmm, b, dev, amountX, amountY, depthPc
     const kp = given ? null : Keypair.generate();
     const position = given ? given[k] : kp.publicKey;
     txs.push(newTx([
-      openPositionIx({ b, dev, position, lowerBinId: l.lo, width: l.hi - l.lo + 1 }),
-      addLiquidityIx({ b, pair, dev, position, lo: l.lo, hi: l.hi, amountX: l.amountX, amountY: l.amountY, activeId: active, bitmapExt, tokenXProgram, tokenYProgram }),
+      api.openPositionIx({ b, dev, position, lowerBinId: l.lo, width: l.hi - l.lo + 1 }),
+      api.addLiquidityIx({ b, pair, dev, position, lo: l.lo, hi: l.hi, amountX: l.amountX, amountY: l.amountY, activeId: active, bitmapExt, tokenXProgram, tokenYProgram }),
     ], 900_000));
     kinds.push(l.side === "y" ? "place-sol" : "place-coin"); signers.push(kp);
     placed.push({ side: l.side, position: position.toBase58(), fromBinId: l.lo, toBinId: l.hi });
   }
-  if (seal) { txs.push(newTx([sealIx({ b, dev })], 50_000)); kinds.push("seal"); signers.push(null); }
+  if (seal) { txs.push(newTx([api.sealIx({ b, dev })], 50_000)); kinds.push("seal"); signers.push(null); }
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
   txs.forEach((t) => { t.feePayer = dev; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight; });
   // the bin-array transaction can be test-run now (it needs nothing earlier in the batch): its limit is what it used +15%.
@@ -236,7 +238,7 @@ export function asPositionKeys(keys, dev) {
 }
 
 /** After unlock: every bond position back into the vault (fees to the dev), then closed. */
-export async function buildUnwind({ conn, dlmm, b, dev, devX, devY }) {
+export async function buildUnwind({ conn, dlmm, b, dev, devX, devY, api = BOND_API }) {
   dev = new PublicKey(dev);
   await dlmm.refetchStates();
   const pair = dlmm.lbPair;
@@ -247,10 +249,10 @@ export async function buildUnwind({ conn, dlmm, b, dev, devX, devY }) {
   for (const p of userPositions) {
     const d = p.positionData, lo = d.lowerBinId, hi = d.upperBinId;
     const ixs = [];
-    if (big(d.totalXAmount) > 0n || big(d.totalYAmount) > 0n) ixs.push(removeLiquidityIx({ b, pair, dev, position: p.publicKey, lo, hi, bitmapExt, tokenXProgram, tokenYProgram }));
-    ixs.push(claimFeesIx({ b, pair, position: p.publicKey, lo, hi, devX, devY, tokenXProgram, tokenYProgram }));
+    if (big(d.totalXAmount) > 0n || big(d.totalYAmount) > 0n) ixs.push(api.removeLiquidityIx({ b, pair, dev, position: p.publicKey, lo, hi, bitmapExt, tokenXProgram, tokenYProgram }));
+    ixs.push(api.claimFeesIx({ b, pair, position: p.publicKey, lo, hi, devX, devY, tokenXProgram, tokenYProgram }));
     txs.push(newTx(ixs, 700_000)); kinds.push("remove");
-    txs.push(newTx([closePositionIx({ b, dev, position: p.publicKey })], 100_000)); kinds.push("close");
+    txs.push(newTx([api.closePositionIx({ b, dev, position: p.publicKey })], 100_000)); kinds.push("close");
   }
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
   txs.forEach((t) => { t.feePayer = dev; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight; });
@@ -258,13 +260,13 @@ export async function buildUnwind({ conn, dlmm, b, dev, devX, devY }) {
 }
 
 /** Claim fees on every bond position; anyone can send these (payer pays the fee), fees go to the dev. */
-export async function buildClaim({ conn, dlmm, b, payer, devX, devY }) {
+export async function buildClaim({ conn, dlmm, b, payer, devX, devY, api = BOND_API }) {
   payer = new PublicKey(payer);
   await dlmm.refetchStates();
   const pair = dlmm.lbPair;
   const tokenXProgram = dlmm.tokenX.owner ?? TOKEN_ID, tokenYProgram = dlmm.tokenY.owner ?? TOKEN_ID;
   const { userPositions } = await dlmm.getPositionsByUserAndLbPair(b.address);
-  const txs = userPositions.map((p) => newTx([claimFeesIx({ b, pair, position: p.publicKey, lo: p.positionData.lowerBinId, hi: p.positionData.upperBinId, devX, devY, tokenXProgram, tokenYProgram })], 400_000));
+  const txs = userPositions.map((p) => newTx([api.claimFeesIx({ b, pair, position: p.publicKey, lo: p.positionData.lowerBinId, hi: p.positionData.upperBinId, devX, devY, tokenXProgram, tokenYProgram })], 400_000));
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
   txs.forEach((t) => { t.feePayer = payer; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight; });
   return { txs, kinds: txs.map(() => "claim") };
