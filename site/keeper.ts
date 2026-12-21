@@ -349,7 +349,7 @@ function renderKS() {
       help: "The keeper runs the website's shape search itself, on your pool's own candles from Meteora. It keeps whichever shape scored best on the part of the history it didn't learn from (the evolved shape or a plain Meteora shape), re-morphs at that shape's own point, and searches again before a re-morph that price forces, at most every 12 hours. The Swarm, its quiet and sleep shapes and the Backstop are off in this mode." });
     if (lp) h += `<div class="ksg">${num({ id: "ks-back", label: "Share of your LP fees put back into your shape", def: 50, min: 0, max: 95, step: 5, unit: "%", help: "The rest goes to your wallet. 5% always goes to the Morph treasury." })}
       ${num({ id: "ks-budget", label: "Wallet budget: extra SOL the keeper may ever add from your wallet", def: 0, min: 0, max: 1000, step: 0.1, unit: "SOL", help: "Re-morphs only put back what they took out of your position, plus fees. At 0 the keeper never adds new SOL from your wallet. Above 0 it may move spare wallet SOL into your shape, up to this total, ever." })}</div>`;
-    else h += `${chk({ id: "ks-cfees", label: "Put creator fees into the pool", def: true })}<div class="ksg">${num({ id: "ks-topup", label: "…once this much is waiting", def: 0.05, min: 0.01, max: 5, step: 0.01, unit: "SOL" })}</div>`;
+    else h += `${chk({ id: "ks-cfees", label: "Put creator fees into the pool", def: true })}<div class="ksg">${num({ id: "ks-topup", label: "…once this much is waiting", def: 0.05, min: 0.01, max: 5, step: 0.01, unit: "SOL" })}${num({ id: "ks-cfpct", label: "…this % of them", def: 100, min: 1, max: 100, step: 1, unit: "%", help: "The rest stays in your wallet." })}</div>`;
     h += `<h4>Armor</h4>`;
     h += chk({ id: "ks-rescue", label: "Range Rescue", def: true, help: "If price leaves the shape after the daily re-morph limit is used up, rebuild anyway (up to 6 times a day)." });
     h += chk({ id: "ks-comp", label: "Auto-compound LP fees", def: true, help: "Claims LP fees and puts them back into the shape once they're worth it." });
@@ -648,7 +648,7 @@ async function download() {
       auto: { enabled: true, locked: [...locked], profile: auto?.profile || null, at: auto?.at || null },
     } : {
       site: "https://morphliquidity.fun", pool: setup.pool, coin: setup.mint, devWallet: setup.devWallet,
-      ...kBase(), creatorFeesToPool: kc("ks-cfees", true), topUpAtSol: kv("ks-topup", 0.05), ...kExtras(), ...kArmor(),
+      ...kBase(), creatorFeesToPool: kc("ks-cfees", true), creatorFeesPct: kv("ks-cfpct", 100), topUpAtSol: kv("ks-topup", 0.05), ...kExtras(), ...kArmor(),
       ...kMixSettings(), policy,
       ...kSpecies(),
       auto: { enabled: true, locked: [...locked], profile: auto?.profile || null, at: auto?.at || null },
