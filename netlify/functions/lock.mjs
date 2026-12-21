@@ -61,6 +61,7 @@ export default handle(async (req) => {
     const lockDays = lockDaysOf(q.lockDays), keeper = keeperOf(q.keeper);
     const positionKeys = positionKeysOf(q.positionKeys, dev);
     const dlmm = await pool(conn, cluster, poolKey);
+    if (!L.placeableNow(dlmm.lbPair)) throw new HttpError(400, `${L.PRICE_MOVED_MSG} Nothing was created; try again in a few minutes.`);
     const mintX = dlmm.tokenX.publicKey, mintY = dlmm.tokenY.publicKey, px = dlmm.tokenX.owner, py = dlmm.tokenY.owner;
     const solIsX = mintX.equals(NATIVE_MINT), solIsY = mintY.equals(NATIVE_MINT);
     if (!solIsX && !solIsY) throw new HttpError(400, "Evolving Locks are for coin/SOL pools");
@@ -122,6 +123,7 @@ export default handle(async (req) => {
     const dev = mustBeDev(q.dev);
     const positionKeys = positionKeysOf(q.positionKeys, dev);
     if (b.sealed) throw new HttpError(400, "this lock is sealed (or its 1-hour placement window has closed): only the keeper's reshapes change it now");
+    if (!L.placeableNow(dlmm.lbPair)) throw new HttpError(400, `${L.PRICE_MOVED_MSG} Nothing was sent; press Place and seal again after the next trade, within the hour.`);
     const [vx, vy] = await Promise.all([conn.getTokenAccountBalance(b.vaultX), conn.getTokenAccountBalance(b.vaultY)]);
     const r = await B.buildShape({ conn, dlmm, b, dev, amountX: BigInt(vx.value.amount), amountY: BigInt(vy.value.amount), depthPct: q.depthPct, positionKeys, api: L.LOCK_API });
     return { cluster, txs: r.txs.map(b64), kinds: r.kinds, placed: r.placed };
