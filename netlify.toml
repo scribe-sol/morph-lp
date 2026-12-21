@@ -64,6 +64,11 @@
   status = 200
 
 [[redirects]]
+  from = "/lock"
+  to = "/lock.html"
+  status = 200
+
+[[redirects]]
   from = "/metrics"
   to = "/metrics.html"
   status = 200
