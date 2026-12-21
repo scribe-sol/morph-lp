@@ -51,8 +51,10 @@ jobs:
           workspaces: bond
       - name: Solana toolchain
         run: |
-          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          # pinned: the CLI version every rehearsal ran (4.5+ no longer ships cargo build-sbf)
+          sh -c "$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> $GITHUB_PATH
+          $HOME/.local/share/solana/install/active_release/bin/solana --version
       - name: Tests must pass first
         run: |
           bash fetch-deps.sh
@@ -66,6 +68,9 @@ jobs:
       - name: Throwaway mainnet keys
         run: |
           solana config set --url $RPC
+          # the upload buffer's address is fixed up front: a retry resumes it, and the refund closes it by address
+          solana-keygen new --no-bip39-passphrase --silent -o /tmp/buffer.json
+          echo "BUFFER=$(solana-keygen pubkey /tmp/buffer.json)" >> $GITHUB_ENV
           solana-keygen new --no-bip39-passphrase --silent -o /tmp/deployer.json
           solana-keygen new --no-bip39-passphrase --silent -o /tmp/program.json
           echo "DEPLOYER=$(solana-keygen pubkey /tmp/deployer.json)" >> $GITHUB_ENV
@@ -80,10 +85,20 @@ jobs:
         # The deploy reads the validator list and recent blockhashes from the RPC and sends straight to the
         # validators. Check that the RPC answers those now, so a broken RPC fails here, with nothing sent yet.
         run: |
-          solana cluster-version --url $RPC
-          solana block-height --url $RPC
+          # also: how often a fresh blockhash is unknown to the RPC's next request (a lagging node behind a load
+          # balancer refuses a send with "blockhash not found", the likely cause of the earlier refused deploy)
+          for U in $RPCS; do
+            solana cluster-version --url $U || true
+            N=$(solana gossip --url $U --output json 2>/dev/null | grep -c '"identityPubkey"' || true); echo "$U validators visible: $N"
+            miss=0
+            for i in $(seq 1 20); do
+              BH=$(curl -s $U -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getLatestBlockhash","params":[{"commitment":"confirmed"}]}' | jq -r '.result.value.blockhash // empty')
+              OK=$(curl -s $U -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"isBlockhashValid","params":["'"$BH"'",{"commitment":"confirmed"}]}' | jq -r '.result.value // empty')
+              [ "$OK" = true ] || miss=$((miss+1))
+            done
+            echo "$U: $miss/20 fresh blockhashes unknown to the next request"
+          done
           N=$(solana gossip --url $RPC --output json 2>/dev/null | grep -c '"identityPubkey"' || true)
-          echo "validators visible: $N"
           [ "${N:-0}" -gt 0 ] || { echo "::error::the RPC won't list validators, so the deploy can't reach them"; exit 1; }
       - name: Wait for funding (send SOL to the address printed here)
         run: |
@@ -109,6 +124,7 @@ jobs:
           done
           echo "not funded in time"; exit 1
       - name: Deploy (immutable)
+        id: deploy
         # Sent straight to the validators (not through the public RPC, which rate-limits a 400-transaction upload).
         # If it can't finish in 25 minutes it stops, and the next step sends everything back.
         timeout-minutes: 25
@@ -116,7 +132,7 @@ jobs:
           if [ "$FAIL" = yes ]; then
             # rehearsal of a stuck upload: kill it as soon as a half-written buffer exists, so the refund step has
             # exactly what mainnet left behind. Ends green on purpose; the run only fails if the refund fails.
-            solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --keypair /tmp/deployer.json --final --with-compute-unit-price 50000 &
+            solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --buffer /tmp/buffer.json --keypair /tmp/deployer.json --final --with-compute-unit-price 50000 &
             PID=$!
             for i in $(seq 1 240); do
               if solana program show --buffers --keypair /tmp/deployer.json 2>/dev/null | grep -qE '^ *[1-9A-HJ-NP-Za-km-z]{32,44} '; then echo "half-written buffer exists, stopping the upload"; break; fi
@@ -127,13 +143,25 @@ jobs:
             echo "::notice title=Rehearsal::upload stopped halfway on purpose; the next step must get everything back"
             exit 0
           fi
-          # one retry through a second RPC (a failed account allocation spends nothing); -v prints why a send failed
-          for U in $RPCS; do
-            solana -v program deploy target/deploy/$SO.so --program-id /tmp/program.json --keypair /tmp/deployer.json --url $U \
-              --final --max-len $(stat -c %s target/deploy/$SO.so) --max-sign-attempts 50 --with-compute-unit-price 50000 && break
-            echo "::warning::deploy through $U failed"
+          export RUST_LOG=solana_rpc_client=debug   # a refused send prints the RPC's code, reason and program logs
+          SIZE=$(stat -c %s target/deploy/$SO.so)
+          # Done only when the program reads back immutable. --buffer is fixed, so a retry resumes the same buffer
+          # (only missing chunks are written) and is never paid for twice; a send refused by preflight spends nothing.
+          for i in 1 2 3; do
+            for U in $RPCS; do
+              SHOW=$(solana program show $PROGRAM --url $U 2>&1) || true
+              case "$SHOW" in
+                *"Authority: none"*) printf '%s\n' "$SHOW"; exit 0 ;;
+                *"Authority: $DEPLOYER"*)   # deployed, but the --final step didn't land
+                  solana program set-upgrade-authority $PROGRAM --final --upgrade-authority /tmp/deployer.json --keypair /tmp/deployer.json --url $U ;;
+                *)
+                  solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --buffer /tmp/buffer.json \
+                    --keypair /tmp/deployer.json --url $U --final --max-len $SIZE --max-sign-attempts 50 --with-compute-unit-price 50000 ;;
+              esac || echo "::warning::attempt $i via $U failed (reason above)"
+              sleep 10
+            done
           done
-          solana program show $PROGRAM --keypair /tmp/deployer.json
+          echo "::error::$PROGRAM is not deployed and immutable after 6 attempts"; exit 1
       - name: Send everything left back
         # Must not give up: the deploy keys only live on this runner. Keeps trying, across two RPCs, until the
         # buffer is closed and the deployer reads back empty. An error from an RPC is never taken as "empty".
@@ -143,14 +171,11 @@ jobs:
           [ -f /tmp/deployer.json ] || exit 0
           for i in $(seq 1 80); do
             for U in $RPCS; do
-              solana program close --buffers --keypair /tmp/deployer.json --recipient $REFUND --bypass-warning --url $U >/dev/null 2>&1 || true
-              # buffers still owned by the deployer: only trusted when the RPC actually answered
-              BUF=""
-              if OUT=$(solana program show --buffers --keypair /tmp/deployer.json --url $U 2>/dev/null) && [ -n "$OUT" ]; then
-                BUF=$(printf '%s\n' "$OUT" | grep -cE '^ *[1-9A-HJ-NP-Za-km-z]{32,44} ' || true)
-              fi
+              solana program close $BUFFER --keypair /tmp/deployer.json --recipient $REFUND --bypass-warning --url $U >/dev/null 2>&1 || true
+              # the buffer's balance, only trusted when the RPC answered: 0 = closed, never made, or used by the deploy
+              BUF=$(solana balance $BUFFER --lamports --url $U 2>/dev/null | awk '{print $1}')
               BAL=$(solana balance $DEPLOYER --lamports --url $U 2>/dev/null | awk '{print $1}')
-              echo "try $i via $U: buffers=${BUF:-?} balance=${BAL:-?}"
+              echo "try $i via $U: buffer=${BUF:-?} balance=${BAL:-?}"
               # the buffer's SOL comes back first; the deployer is emptied only once no buffer is left (closing one costs a fee)
               if [ "$BUF" = "0" ] && [ -n "$BAL" ] && [ "$BAL" -gt 0 ] 2>/dev/null; then
                 solana transfer --keypair /tmp/deployer.json --allow-unfunded-recipient --fee-payer /tmp/deployer.json --url $U $REFUND ALL || true
@@ -164,7 +189,8 @@ jobs:
           done
           echo "::error::could not confirm the refund; the deployer was $DEPLOYER"; exit 1
       - name: Record it
-        if: ${{ github.event.inputs.confirm == 'MAINNET' }}
+        # recorded whenever the deploy step confirmed an immutable program, even if the refund step timed out
+        if: ${{ always() && steps.deploy.outcome == 'success' && github.event.inputs.confirm == 'MAINNET' }}
         run: |
           SHA=$(sha256sum target/deploy/$SO.so | cut -d' ' -f1)
           printf '{\n  "cluster": "mainnet-beta",\n  "programId": "%s",\n  "deployedAt": "%s",\n  "commit": "%s",\n  "sha256": "%s",\n  "upgradeable": false,\n  "review": "AI-reviewed (see bond/README.md). Not reviewed by a human audit firm."\n}\n' "$PROGRAM" "$(date -u +%FT%TZ)" "$GITHUB_SHA" "$SHA" > $REC
@@ -174,4 +200,4 @@ jobs:
           git config user.email "morph-bond@users.noreply.github.com"
           git add $REC
           git commit -m "$NAME on mainnet: $PROGRAM [skip ci]"
-          git push
+          git pull --rebase origin "$GITHUB_REF_NAME" && git push
