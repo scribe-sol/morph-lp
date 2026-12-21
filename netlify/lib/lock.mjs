@@ -9,7 +9,7 @@ import { DLMM_ID, MEMO_ID, TOKEN_ID, eventAuthority, binArraysFor, encodeLiquidi
 export { shapeRanges, SHAPE_GAP };
 export const LOCK_PROGRAMS = {
   devnet: process.env.MORPH_LOCK_PROGRAM_DEVNET || "",
-  "mainnet-beta": process.env.MORPH_LOCK_PROGRAM || "", // filled in after the immutable deploy
+  "mainnet-beta": process.env.MORPH_LOCK_PROGRAM || "G7KseUgHNWS49LvsJfhQbKsS3tLaNLUbQwsqCSUiUBkH", // immutable, bond/lock-mainnet.json
 };
 export const PERMANENT = 0, MAX_LOCK_DAYS = 3650, PLACE_WINDOW_SECS = 3600;
 export const LOCK_ACCOUNT_DISC = createHash("sha256").update("account:Lock").digest().subarray(0, 8);
@@ -32,7 +32,7 @@ export { vaultPda };
 
 export function decodeLock(data) {
   const d = Buffer.from(data);
-  if (d.length < 274 || !d.subarray(0, 8).equals(LOCK_ACCOUNT_DISC)) return null;
+  if (d.length < 278 || !d.subarray(0, 8).equals(LOCK_ACCOUNT_DISC)) return null;
   const pk = (o) => new PublicKey(d.subarray(o, o + 32));
   const unlock = d.readBigInt64LE(248), createdAt = Number(d.readBigInt64LE(240));
   return {
