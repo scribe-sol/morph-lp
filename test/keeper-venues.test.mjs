@@ -62,7 +62,8 @@ test("off: entry.mjs reaches it only behind the setting, and loads its chain cod
   assert.ok(src.includes("if (venOpt.on && SENT === sent0) { try { await venuesStep(); }"), "one step, only in a round where nothing else was sent");
   assert.ok(src.includes("&& !(venOpt.on && venuesPending(state, venOpt))) {"), "the idle-SOL sweep leaves a stopped move's funds alone, and is unchanged when off");
   // the Sniper, DLMM Pro and market-maker top-ups leave a stopped move's funds alone; off, they read the wallet as before
-  assert.ok(src.includes("chain: !venOpt.on ? atlas.sniper : {") && src.includes("wallet: !venOpt.on ? atlas.wallet : async"));
+  // (also wrapped when the owner kept creator fees: creatorFeesPct, test/creatorfees-pct.test.mjs)
+  assert.ok(src.includes("const wrap = venOpt.on || Number(state.cfKept) > 0;") && src.includes("chain: !wrap ? atlas.sniper : {") && src.includes("wallet: !wrap ? atlas.wallet : async"));
   assert.ok(src.includes("(venOpt.on ? venuesHeld(state, venOpt, cfg.coin || COIN).coin : 0)"));
   // every other use of the venue code sits behind those gates
   assert.equal(src.match(/venuesStep\(/g).length, 2, "defined once, called once");
