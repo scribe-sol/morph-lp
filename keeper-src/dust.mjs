@@ -124,8 +124,45 @@ export function dustRedeposit(d, bal, { floorSol = 0.13, rentSol = 0, addingSol 
   return { sol, coin };
 }
 
-/** Wallet SOL above the reserve that is really idle (not dust waiting to go back), for the idle-SOL sweep. */
-export const sweepableSol = (balSol, reserve, d) => Math.floor((Number(balSol) - Number(reserve) - dustOf({ dust: d }).sol) * 1e4) / 1e4;
+/** Wallet SOL above the reserve that is really idle (not dust waiting to go back, not creator fees kept: keptSol), for the idle-SOL sweep. */
+export const sweepableSol = (balSol, reserve, d, kept = 0) => Math.floor((Number(balSol) - Number(reserve) - dustOf({ dust: d }).sol - num(kept)) * 1e4) / 1e4;
+
+/**
+ * Creator fees the owner chose to keep in the wallet (settings creatorFeesPct, counted in state.cfKept): theirs, never
+ * idle SOL for the sweep. Never more than the wallet holds above the reserve and the dust (the owner may have moved it).
+ */
+export function keptSol(balSol, reserve, st) {
+  const room = Number(balSol) - (Number(reserve) || 0) - dustOf(st).sol;
+  return Number.isFinite(room) ? r9(Math.max(0, Math.min(num(st?.cfKept), room))) : num(st?.cfKept);
+}
+
+/**
+ * settings / API creatorFeesPct: the % of claimed creator fees that go into the pool (the rest stays in the wallet).
+ * Missing or not a number: 100 (all of it, as before); otherwise clamped to 1–100 (0% is creatorFeesToPool: false).
+ * Shared with /api/rebalance (netlify/functions/rebalance.mjs).
+ */
+export function creatorFeesPct(v) {
+  const x = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN;
+  return Number.isFinite(x) ? Math.min(100, Math.max(1, x)) : 100;
+}
+
+/**
+ * Creator fees claimed (SOL) → { into: what goes into the pool, kept: what stays in the wallet by choice }. margin: the
+ * share of the claim put to use at all (re-morphs keep 2% back). At 100%: exactly as before (into = claimed × margin,
+ * kept 0). Under 100%: kept is everything claimed that doesn't go in (the margin included).
+ */
+export function splitCreatorFees(claimed, pct, margin = 1) {
+  const p = creatorFeesPct(pct), avail = num(claimed) * margin;
+  if (p >= 100) return { into: avail, kept: 0 };
+  const into = avail * p / 100;
+  return { into, kept: Math.max(0, num(claimed) - into) };
+}
+
+/** LaunchLab creator fees that landed in the wallet (got, SOL, already floored to 1e-6) → { into, kept }. At 100%: into = got exactly. */
+export function launchLabSplit(got, pct) {
+  const into = creatorFeesPct(pct) < 100 ? Math.floor(splitCreatorFees(got, pct).into * 1e6) / 1e6 : got;
+  return { into, kept: Math.max(0, got - into) };
+}
 
 /** Wallet coin that is the owner's own (not dust, not a stopped re-morph's coin waiting to go back). */
 export const ownCoin = (walletCoin, st) => Math.max(0, (Number(walletCoin) || 0) - dustOf(st).coin - num(st?.restore?.coin));

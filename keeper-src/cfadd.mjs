@@ -16,7 +16,8 @@
 //   The simulation must show the wallet's coin unchanged and its SOL down by no more than the network fee: the SOL
 //   that goes in is the claimed creator fees, never the wallet's own SOL.
 //
-// Size: everything waiting, less 2% (the same margin re-morphs use), only if it is at most policy.creatorFeeAddMaxSol
+// Size: everything waiting, less 2% (the same margin re-morphs use), times settings creatorFeesPct (default 100%: the
+// claim takes all of it, the rest stays in the wallet as the owner's), only if it is at most policy.creatorFeeAddMaxSol
 // (default 1 SOL); more than that waits for the next re-morph as before. Adds are spaced policy.creatorFeeAddEveryMinutes
 // (default 30) apart, at most policy.creatorFeeAddMaxPerDay (default 12) a day. A failed add backs off 1, 2, 4 … minutes
 // (at most an hour). A sent add that isn't confirmed yet is kept "pending" and booked once, when the chain says it landed
@@ -38,6 +39,7 @@ import { initLedger, isClean, SOL_MINT } from "./solbelow.mjs";
 import { truthAdd } from "./armor.mjs";
 import { initLS } from "./laststand.mjs";
 import { wireFromMessage, signBytes } from "./sniperrun.mjs";
+import { creatorFeesPct } from "./dust.mjs";
 
 export const WSOL = SOL_MINT;
 export const ADD_BY_STRATEGY2 = "03dd95da6f8d76d5";
@@ -73,14 +75,14 @@ export function cfAddOpts(cfg, sbOn) {
   if (typeof cfg.pool !== "string" || !B58.test(cfg.pool)) return no("no pool in settings");
   const minSol = clamp(p.creatorFeeAddAtSol, 0.05, 0.01, 5);
   const maxSol = Math.max(minSol, clamp(p.creatorFeeAddMaxSol, 1, 0.01, 10));
-  return { on: true, minSol, maxSol, everyMin: clamp(p.creatorFeeAddEveryMinutes, 30, 5, 1440), maxPerDay: Math.round(clamp(p.creatorFeeAddMaxPerDay, 12, 1, 48)) };
+  return { on: true, minSol, maxSol, pct: creatorFeesPct(cfg.creatorFeesPct), everyMin: clamp(p.creatorFeeAddEveryMinutes, 30, 5, 1440), maxPerDay: Math.round(clamp(p.creatorFeeAddMaxPerDay, 12, 1, 48)) };
 }
 
 /** The start-up line. */
 export function describeCfAdd(o) {
   if (o?.refused) return `Creator fees into the wall (policy.creatorFeeMode "add"): off, ${o.refused}. Creator fees go in with re-morphs, as before.`;
   if (!o?.on) return null;
-  return `Creator fees into the wall (policy.creatorFeeMode "add"): on. Once ${o.minSol} SOL of creator fees is waiting, one transaction claims it and adds that SOL to the SOL-only wall below price, without a re-morph (nothing withdrawn, no coin added, nothing sold). At most ${o.maxSol} SOL an add (more waits for the next re-morph), ${o.everyMin} min apart, ${o.maxPerDay} a day.`;
+  return `Creator fees into the wall (policy.creatorFeeMode "add"): on. Once ${o.minSol} SOL of creator fees is waiting, one transaction claims it and adds ${o.pct < 100 ? `${o.pct}% of that SOL (the rest stays in your wallet)` : "that SOL"} to the SOL-only wall below price, without a re-morph (nothing withdrawn, no coin added, nothing sold). At most ${o.maxSol} SOL an add (more waits for the next re-morph), ${o.everyMin} min apart, ${o.maxPerDay} a day.`;
 }
 
 /** state.cfAdd → a clean record (anything damaged reads as a fresh one; never throws). */
@@ -97,13 +99,16 @@ export function initCf(raw) {
  * wallet's SOL now. floorSol: the keeper's gas floor (never dipped into). positions: this wallet's positions in the pool
  * [{ address, lowerBinId, upperBinId }]. activeBinId: the pool's active bin. wallTop: the bin the last wall open was
  * built at (state.sbWall.bin): no added SOL sits above it, so the ledger's snap price stays true. ledger: state.solBelow.
- * Returns { add: true, sol, lamports, position, minBin, maxBin } or { add: false, why, over? }.
+ * o.pct (creatorFeesPct): the share of it that goes in; the threshold is on everything waiting.
+ * Returns { add: true, sol, lamports, kept, position, minBin, maxBin } or { add: false, why, over? } (kept: under 100%,
+ * everything claimed that isn't added, the 2% margin included; 0 at 100%, as before).
  */
 export function planCfAdd(o, { claimable = 0, walletSol = 0, floorSol = 0.13, positions = [], activeBinId, wallTop, ledger } = {}) {
   const no = (why, extra = {}) => ({ add: false, why, ...extra });
   if (!o?.on) return no("off");
-  const avail = Math.floor(pos(Number(claimable)) * MARGIN * 1e6) / 1e6;
-  if (avail < o.minSol) return no(`${sol4(avail)} SOL of creator fees ready, under the ${o.minSol} SOL threshold`);
+  const ready = Math.floor(pos(Number(claimable)) * MARGIN * 1e6) / 1e6;
+  if (ready < o.minSol) return no(`${sol4(ready)} SOL of creator fees ready, under the ${o.minSol} SOL threshold`);
+  const pct = o.pct ?? 100, avail = pct >= 100 ? ready : Math.floor(ready * pct / 100 * 1e6) / 1e6;
   if (avail > o.maxSol) return no(`${sol4(avail)} SOL of creator fees ready, more than the ${o.maxSol} SOL an add may put in: it goes in with the next re-morph`, { over: true });
   if (!(Number(walletSol) >= floorSol)) return no(`the wallet holds ${sol4(walletSol)} SOL, under the ${floorSol.toFixed(2)} SOL gas floor`);
   const L = initLedger(ledger);
@@ -116,7 +121,7 @@ export function planCfAdd(o, { claimable = 0, walletSol = 0, floorSol = 0.13, po
   const top = (p) => Math.min(p.upperBinId, maxBin);
   const pick = cands.reduce((a, b) => (top(b) > top(a) || (top(b) === top(a) && top(b) - b.lowerBinId > top(a) - a.lowerBinId) ? b : a));
   const lamports = Math.floor(avail * 1e9);
-  return { add: true, sol: lamports / 1e9, lamports, position: pick.address, minBin: pick.lowerBinId, maxBin: top(pick) };
+  return { add: true, sol: lamports / 1e9, lamports, kept: pct < 100 ? r9(Math.max(0, pos(Number(claimable)) - lamports / 1e9)) : 0, position: pick.address, minBin: pick.lowerBinId, maxBin: top(pick) };
 }
 
 /** add_liquidity_by_strategy2 data → { amountX, amountY (bigint), activeId, slippage, minBin, maxBin, strategy }, or null. */
@@ -247,8 +252,9 @@ export function checkCfAddSim(sim, { pre, maxFeeLamports }) {
  * Book one landed add, exactly once (pure): state → the patch to save. sol: SOL added. price: SOL per coin when it was
  * sent. snapSol / snapPrice: the wall ledger's snap when it was sent (the snap grows by sol only if it is still that
  * snap: a re-morph since then re-read the pool, the add included). truthOn: the Truth Card is kept (Armor on).
+ * kept: creator fees the add claimed but left in the wallet (creatorFeesPct): counted in state.cfKept, never swept in.
  */
-export function bookCf(state, { sol, price = 0, snapSol, snapPrice, truthOn = true, now = Date.now() }) {
+export function bookCf(state, { sol, kept = 0, price = 0, snapSol, snapPrice, truthOn = true, now = Date.now() }) {
   const s = pos(Number(sol));
   const cf = initCf(state.cfAdd);
   const patch = { cfAdd: { ...cf, totalSol: r9(cf.totalSol + s), count: cf.count + 1, lastAt: now, times: [...cf.times.filter((t) => now - t < DAY), now], pending: null, fails: 0, holdUntil: 0 } };
@@ -260,6 +266,7 @@ export function bookCf(state, { sol, price = 0, snapSol, snapPrice, truthOn = tr
   }
   const ls = initLS(state.ls);
   patch.ls = { ...ls, bank: ls.bank + s };
+  if (pos(Number(kept)) > 0) patch.cfKept = r9(pos(Number(state.cfKept)) + pos(Number(kept)));
   return patch;
 }
 
@@ -299,7 +306,7 @@ export async function cfResolve({ chain, get, put, say, now = Date.now(), truthO
   const st = await chain.status(p.sig);
   if (st?.state === "confirmed") {
     const a = await actualSol(chain, p);
-    put(bookCf(get(), { sol: a.sol, price: p.price, snapSol: p.snapSol, snapPrice: p.snapPrice, truthOn, now }));
+    put(bookCf(get(), { sol: a.sol, kept: p.kept, price: p.price, snapSol: p.snapSol, snapPrice: p.snapPrice, truthOn, now }));
     say(`Creator fees into the wall: the add sent earlier landed after all, ${sol4(a.sol)} SOL in the wall below price${a.planned ? " (booked as planned: the transaction couldn't be read back)" : ""}.  https://solscan.io/tx/${p.sig}`);
     return { pending: false, booked: true };
   }
@@ -360,10 +367,10 @@ export async function cfAddRound(ctx, io) {
   const wire = wireFromMessage(chk.bytes, new Map([[me, sigBytes]]));
   // booked as pending before it goes out: however the send ends, it is booked exactly once (here, or by cfResolve)
   const L = initLedger(st.solBelow);
-  const pending = { sig, sol: plan.sol, price: pos(Number(ctx.price)), lvbh: Number(built.lastValidBlockHeight) || null, at: now, snapSol: L.snap ? L.snap.sol : null, snapPrice: L.snap?.price || 0, bins: [plan.minBin, plan.maxBin], reserveY: rd.pool.reserveY };
+  const pending = { sig, sol: plan.sol, kept: plan.kept, price: pos(Number(ctx.price)), lvbh: Number(built.lastValidBlockHeight) || null, at: now, snapSol: L.snap ? L.snap.sol : null, snapPrice: L.snap?.price || 0, bins: [plan.minBin, plan.maxBin], reserveY: rd.pool.reserveY };
   put({ cfAdd: { ...cf, pending } });
   // the one line per add (also the reason the proof tape shows for this transaction)
-  say(`Creator fees into the wall: claiming ${sol4(plan.sol)} SOL of creator fees and adding it to the SOL-only wall below price (bins ${plan.minBin} to ${plan.maxBin}). No re-morph, no coin added.`);
+  say(`Creator fees into the wall: claiming ${sol4(plan.sol)} SOL of creator fees and adding it to the SOL-only wall below price (bins ${plan.minBin} to ${plan.maxBin})${plan.kept > 0 ? `; ${sol4(plan.kept)} SOL more is claimed and stays in your wallet` : ""}. No re-morph, no coin added.`);
   try {
     await send(wire);
   } catch (e) {
@@ -377,7 +384,7 @@ export async function cfAddRound(ctx, io) {
     return { sent: 1, pending: true };
   }
   const a = await actualSol(chain, pending);
-  put(bookCf(get(), { sol: a.sol, price: pending.price, snapSol: pending.snapSol, snapPrice: pending.snapPrice, truthOn, now }));
+  put(bookCf(get(), { sol: a.sol, kept: plan.kept, price: pending.price, snapSol: pending.snapSol, snapPrice: pending.snapPrice, truthOn, now }));
   say(`  added ${sol4(a.sol)} SOL${a.planned ? " (booked as planned: the transaction couldn't be read back)" : ""}  https://solscan.io/tx/${sig}`);
   return { sent: 1, sol: a.sol, sig };
 }

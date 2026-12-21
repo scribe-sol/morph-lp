@@ -10,7 +10,7 @@ import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
 import { initialGenome, legsOf, creditFees, evolve, report, restGeneration, markout, resetHold, vsHoldOf } from "./swarm.mjs";
 import { lsDefaults, initLS, tickLS, judgeLS, sizeLS, recordBurn, lsReport, burnableCoin } from "./laststand.mjs";
-import { dustOf, leftoverSide, clampLeftover, leftoverCap, buildLeftover, addDust, subDust, reconcileDust, dustRedeposit, gasFloor, sweepableSol, ownCoin, inWallet, remorphFunds, firstDepositLine } from "./dust.mjs";
+import { dustOf, leftoverSide, clampLeftover, leftoverCap, buildLeftover, addDust, subDust, reconcileDust, dustRedeposit, gasFloor, sweepableSol, keptSol, creatorFeesPct, launchLabSplit, ownCoin, inWallet, remorphFunds, firstDepositLine } from "./dust.mjs";
 import { initMemory, openShape, closeShape, tickShape, pickWidth, nudge, memoryReport, widthLean, scaleLegs, lesson } from "./memory.mjs";
 import { minWidthOpt, floorWidth } from "./width.mjs";
 import { pumpOpts, pumpHold, stepShift, stepCentre, upMarket, pumpReport, describePump } from "./chase.mjs";
@@ -192,6 +192,10 @@ async function main() {
   // Creator fees into the wall (keeper-src/cfadd.mjs, settings policy.creatorFeeMode "add"): off = creator fees go in with
   // re-morphs, as before
   const cfOpt = cfAddOpts(cfg, sbOpt.on);
+  // settings creatorFeesPct (1–100, default 100): the share of claimed creator fees that goes into the pool; the rest
+  // stays in the wallet as the owner's (state.cfKept: never swept, moved to the Backstop or put back as pool money)
+  const cfPct = creatorFeesPct(cfg.creatorFeesPct);
+  let cfOldSiteSaid = false;
   // Wall settings on paper (keeper-src/wallshadow.mjs, settings policy.wallShadow): off = nothing recorded, run or reported
   const wsOpt = wallShadowOpts(cfg, sbOpt);
   // Atlas (beta, off by default): the Sniper's limit orders (keeper-src/sniperrun.mjs, settings sniper.enabled) and DLMM
@@ -270,6 +274,7 @@ async function main() {
   say(describePump(pgOpt));
   if (sbOpt.on) say(describeSolBelow(sbOpt));
   else if (sbOpt.refused) say(`SOL-only wall (policy.solBelow): not used, ${sbOpt.refused}. Running as if it were off.`);
+  if (cfg.creatorFeesToPool !== false && cfPct < 100) say(`Creator fees: ${cfPct}% of what's claimed goes into the pool, the other ${100 - cfPct}% stays in your wallet (creatorFeesPct).`);
   if (cfOpt.on || cfOpt.refused) say(describeCfAdd(cfOpt));
   if (wsOpt.on || wsOpt.refused) say(describeWallShadow(wsOpt));
   if (snOpt.on || snOpt.refused) say(describeSniperKeeper(snOpt));
@@ -771,9 +776,14 @@ async function main() {
         signTx: (raw) => hostedMod.signTx({ key: tkKey, subOrgId: cfg.hosted.subOrgId, keeper: me, tx: raw }) }) : undefined;
       const io = { ...io0, me, signer: key, ...(signMsg ? { signMsg } : {}), send: sendSigned, maxPrioritySol: guardOpts().maxPrioritySol };
       // Raydium / Orca on: a stopped re-morph's funds wait in the wallet; the Sniper and DLMM Pro don't count them as theirs
-      const less = (w, mint) => { const h = venuesHeld(state, venOpt, mint); return { ...w, sol: Math.max(0, w.sol - h.sol), coin: Math.max(0, w.coin - h.coin) }; };
-      if (snOpt.on) return sniperRound({ ...io, o: snOpt, pool: cfg.pool, coin: cfg.coin || COIN, chain: !venOpt.on ? atlas.sniper : { ...atlas.sniper, wallet: async (dlmm) => less(await atlas.sniper.wallet(dlmm), dlmm.tokenX.mint.address.toBase58()) } });
-      return dlmmProRound({ ...io, o: dpOpt, coin: cfg.coin || COIN, lib: atlas.pro, conn: atlas.conn, wallet: !venOpt.on ? atlas.wallet : async (mint, program) => less(await atlas.wallet(mint, program), mint.toBase58()), legs: state.swarm ? legsOf(state.swarm) : state.baseLegs });
+      // (nor the creator fees the owner kept by creatorFeesPct)
+      const less = (w, mint) => {
+        const h = venOpt.on ? venuesHeld(state, venOpt, mint) : { sol: 0, coin: 0 }, k = keptSol(w.sol - h.sol, 0, state);
+        return { ...w, sol: Math.max(0, w.sol - h.sol - k), coin: Math.max(0, w.coin - h.coin) };
+      };
+      const wrap = venOpt.on || Number(state.cfKept) > 0;
+      if (snOpt.on) return sniperRound({ ...io, o: snOpt, pool: cfg.pool, coin: cfg.coin || COIN, chain: !wrap ? atlas.sniper : { ...atlas.sniper, wallet: async (dlmm) => less(await atlas.sniper.wallet(dlmm), dlmm.tokenX.mint.address.toBase58()) } });
+      return dlmmProRound({ ...io, o: dpOpt, coin: cfg.coin || COIN, lib: atlas.pro, conn: atlas.conn, wallet: !wrap ? atlas.wallet : async (mint, program) => less(await atlas.wallet(mint, program), mint.toBase58()), legs: state.swarm ? legsOf(state.swarm) : state.baseLegs });
     });
   }
   // Raydium / Orca: one step at the end of a round in which nothing else sent a transaction. Its chain code (the venue
@@ -1278,7 +1288,10 @@ async function main() {
         if (!restoring && !ecNow?.sitOut && cfg.walletSolReserve != null && !snOpt.on && !dpOpt.on && Date.now() - (state.lastSweep || 0) > 60 * 60_000 && !(venOpt.on && venuesPending(state, venOpt))) {
           const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
           // re-morph dust isn't idle wallet SOL: it goes back as a restore, never as new money against the budget
-          const extra = bal ? sweepableSol(bal.sol, Number(cfg.walletSolReserve), state.dust) : 0;
+          // nor the creator fees the owner kept (creatorFeesPct): shrunk to what the wallet still holds above the reserve
+          const kept = bal ? keptSol(bal.sol, Number(cfg.walletSolReserve), state) : 0;
+          if (bal && kept !== (Number(state.cfKept) || 0)) { state = { ...state, cfKept: kept }; saveState(state); }
+          const extra = bal ? sweepableSol(bal.sol, Number(cfg.walletSolReserve), state.dust, kept) : 0;
           // Wallet budget: the most SOL the keeper may ever add from the wallet on top of what's already in
           // the position. Re-morphs only put back what they took out, plus fees; this sweep is the one way new
           // wallet SOL goes in, so it's capped here. null = no cap (older settings files).
@@ -1356,7 +1369,7 @@ async function main() {
         // re-morphs; once the batch is built its exact cost (signatures, priority fees, new bin arrays) is checked again.
         const rmReason = restoring ? "restore" : migrate || sbSwitch ? "migrate" : geo.out ? "out-of-range" : drifted ? "drift" : "optional";
         const rmEst = Number(state.remorphCostSol) > 0 ? state.remorphCostSol : 0.003;
-        const rmBenefit = feesNow + (topUp && !llFees ? waiting * 0.98 : 0);
+        const rmBenefit = feesNow + (topUp && !llFees ? (cfPct < 100 ? waiting * 0.98 * cfPct / 100 : waiting * 0.98) : 0);
         const rmArgs = { reason: rmReason, outOfRange: geo.out, minutesOut: ot.minutesOut, feesSinceLastSol: rmBenefit, estCostSol: rmEst, now: Date.now() };
         // Range Rescue: past the daily limit (the keeper's maxReMorphsPerDay, or the cost control's maxPerDay, which counts
         // Backstop, ladder, restore and failed attempts too), still allowed a few re-morphs a day (armor.rescuePerDay), only
@@ -1463,8 +1476,9 @@ async function main() {
             mainLegs = sendLegs(mainLegs, sbOpt, sbPlan);
             if (sbPlan.offer) say(sbSay.offer(sbPlan, pos.price)); else if (sbPlan.wait) say(sbSay.wait(sbPlan, pos.price));
           }
-          // LaunchLab creator fees: claim them to the wallet first (signed here), then add that SOL to the pool below
-          let llClaimed = 0;
+          // LaunchLab creator fees: claim them to the wallet first (signed here), then add that SOL (creatorFeesPct of it) to
+          // the pool below. llClaimed: the part going into the pool; llKept: the part that stays in the wallet as the owner's
+          let llClaimed = 0, llKept = 0;
           if (llFees && waiting > 0) {
             try {
               const c = await api("/api/claim-creator-fees", { owner: me, mint: cfg.coin || COIN });
@@ -1478,9 +1492,12 @@ async function main() {
                 say(`  creator fees claimed  https://solscan.io/tx/${sig}`);
               }
               const b1 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
-              llClaimed = Math.max(0, Math.floor((b1.sol - b0.sol) * 1e6) / 1e6);
+              const got = Math.max(0, Math.floor((b1.sol - b0.sol) * 1e6) / 1e6);
+              ({ into: llClaimed, kept: llKept } = launchLabSplit(got, cfPct));
+              if (llKept > 0) { state = { ...state, cfKept: (Number(state.cfKept) || 0) + llKept }; say(`  ${llKept.toFixed(4)} SOL of it stays in your wallet (creatorFeesPct ${cfPct}%).`); }
               // already in the wallet, so counted now: it must not depend on the re-morph batch landing
               if (llClaimed > 0) { addSol += llClaimed; state = { ...state, sol: state.sol + llClaimed }; saveState(state); }
+              else if (llKept > 0) saveState(state);
             } catch (e) { say(`  LaunchLab creator-fee claim stopped: ${e.message}`); }
           }
           const slip = state.launchPhase?.on ? Math.max(Number(cfg.slippagePct) || 1, laOpt.slippagePct) : Number(cfg.slippagePct) || 1;
@@ -1503,9 +1520,14 @@ async function main() {
           const funds0 = remorphFunds({ addSol, addCoin, llClaimed, sweep, restoring, dustIn });
           // SOL-only wall: bought coin going back on offer is pool money (it came out of the pool), never "put in" or a top-up
           const funds = sbCoin > 0 ? { ...funds0, sendCoin: funds0.sendCoin + sbCoin } : funds0;
-          const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: slip, claimCreatorFees: useFees && !llFees, addCoin: funds.sendCoin || undefined, addSol: funds.sendSol || undefined,
+          const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: slip, claimCreatorFees: useFees && !llFees, creatorFeesPct: useFees && !llFees && cfPct < 100 ? cfPct : undefined, addCoin: funds.sendCoin || undefined, addSol: funds.sendSol || undefined,
             noScale: (eOpt.on && engineLive) || undefined, holdBack: migrate ? state.swarm.weights.backstop : ladderUp ? ladderUp.hold : undefined, feeKeep: split ? 1 - split.pool : undefined, ...mixArgs() });
           const isMM = funds.isMM;
+          // creator fees this batch claims but leaves in the wallet (creatorFeesPct): the owner's, never pool money. The
+          // server's number, capped by what its own put-in implies (kept = claimed − 98% × pct of it); 0 at 100%
+          const cfKeptMain = cfPct >= 100 || typeof r.creatorFeesKept !== "number" ? 0
+            : Math.min(Math.max(0, r.creatorFeesKept), Math.max(0, Number(r.creatorFees) || 0) * (100 / (0.98 * cfPct) - 1) * 1.000001 + 1e-9);
+          if (cfPct < 100 && typeof r.creatorFeesKept !== "number" && r.creatorFees > 0 && !cfOldSiteSaid && (cfOldSiteSaid = true)) say(`  the site didn't answer creatorFeesPct (an older version?): all ${r.creatorFees.toFixed(4)} SOL of creator fees go into the pool this time.`);
           // Check every transaction of the batch before sending any: a refusal halfway through would leave the
           // withdrawn funds in the wallet and the shape not reopened.
           const batch = r.txs.map((t) => Transaction.from(Buffer.from(t, "base64")));
@@ -1550,7 +1572,7 @@ async function main() {
           // landed (saved before the next one goes): a batch that was refused, or whose first step failed, moved nothing
           // (the fees weren't claimed), so counting them then would make the keeper put back SOL that isn't there.
           const countIn = () => {
-            state = { ...state, sol: state.sol + (r.creatorFees || 0) + addSol - llClaimed, coin: (state.coin || 0) + addCoin,
+            state = { ...state, sol: state.sol + (r.creatorFees || 0) + addSol - llClaimed, coin: (state.coin || 0) + addCoin, ...(cfKeptMain > 0 ? { cfKept: (Number(state.cfKept) || 0) + cfKeptMain } : {}),
               coinAdds: isMM ? [...(state.coinAdds || []), [Date.now(), addCoin]] : state.coinAdds,
               coinAddedTotal: (state.coinAddedTotal || 0) + (isMM ? addCoin : 0) }; saveState(state);
           };
@@ -1592,7 +1614,7 @@ async function main() {
               if (raw.sol > 0 || raw.coin > 0) {
                 const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
                 const extraRent = Math.max(0, mainLegs.length - pos.positions.length) * 0.0575;
-                const lo = clampLeftover(raw, leftoverCap(s, { sol: funds.sendSol, coin: funds.sendCoin }, before, after, bc.totalSol + extraRent, r.creatorFees));
+                const lo = clampLeftover(raw, leftoverCap(s, { sol: funds.sendSol, coin: funds.sendCoin }, before, after && { ...after, sol: after.sol - cfKeptMain - llKept }, bc.totalSol + extraRent, r.creatorFees));
                 if (lo.clamped) say(`  the server's leftover (${raw.sol.toFixed(6)} SOL + ${Math.round(raw.coin).toLocaleString()} coin) is more than this batch could have left: counting ${lo.sol.toFixed(6)} SOL + ${Math.round(lo.coin).toLocaleString()} coin.`);
                 state = { ...state, dust: addDust(state.dust, lo) }; saveState(state);
               }
@@ -1639,7 +1661,7 @@ async function main() {
               say(`  re-morph cost about ${(cost + bc.rentSol).toFixed(4)} SOL (LP fees claimed ${claimed.toFixed(4)} SOL). Last 24h: ${rr.last24h} re-morph${rr.last24h === 1 ? "" : "s"}, ${rr.costSol24h.toFixed(4)} SOL in costs, ${rr.feesSol24h.toFixed(4)} SOL of LP fees claimed.`);
             }
             const pct = r.volatility ? Math.round((r.volatility.factor - 1) * 100) : 0;
-            say(`Re-morphed. New shape around bin ${r.activeBinId}${pct ? ` (${pct > 0 ? pct + "% wider" : -pct + "% tighter"} for current volatility)` : ""}, ${split ? pctS(split.pool) + " of" : ""} LP fees put back in${r.creatorFees > 0 ? `, plus ${r.creatorFees.toFixed(4)} SOL of creator fees` : ""}.`);
+            say(`Re-morphed. New shape around bin ${r.activeBinId}${pct ? ` (${pct > 0 ? pct + "% wider" : -pct + "% tighter"} for current volatility)` : ""}, ${split ? pctS(split.pool) + " of" : ""} LP fees put back in${r.creatorFees > 0 ? `, plus ${r.creatorFees.toFixed(4)} SOL of creator fees${cfKeptMain > 0 ? ` (${cfKeptMain.toFixed(4)} SOL more stays in your wallet)` : ""}` : ""}.`);
             if (split && r.before) {
               const fx = Number(r.before.feeX) || 0, fy = Number(r.before.feeY) || 0, px = Number(r.price) || pos.price, v = fy + fx * px;
               const sx = await splitNow(); // the holder rate, when it applies; else the same split
@@ -1671,14 +1693,14 @@ async function main() {
             if (migrate) {
               legs = legs.filter((l) => l.agent !== "backstop");
               const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
-              const sol = before && after ? Math.max(0, Math.min(after.sol - before.sol, after.sol - 0.1)) : 0;
+              const sol = before && after ? Math.max(0, Math.min(after.sol - before.sol - cfKeptMain - llKept, after.sol - 0.1)) : 0;
               const coin = before && after ? Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) : 0;
               try { await bpDeploy(r.activeBinId, sol, coin); }
               catch (e) { legs = legsOf(state.swarm); state = { ...state, restore: { sol, coin }, bpFails: (state.bpFails || 0) + (e.routerAway ? 0 : 1) }; saveState(state); say(`Couldn't open the Backstop pool positions (${e.message}). Putting it back in the main pool next round.${state.bpFails >= 3 ? " Giving up on the Backstop pool after 3 tries." : ""}`); }
             }
             if (ladderUp && !migrate) {
               const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
-              const sol = before && after ? Math.max(0, Math.min(after.sol - before.sol, after.sol - 0.1)) : 0;
+              const sol = before && after ? Math.max(0, Math.min(after.sol - before.sol - cfKeptMain - llKept, after.sol - 0.1)) : 0;
               const coin = before && after ? Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) : 0;
               try {
                 await bpDeploy(r.activeBinId, sol, coin, "ladder");
@@ -1698,7 +1720,11 @@ async function main() {
             // remember exactly what came out into the wallet, so the next round puts it back
             const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
             if (before && after) {
-              const rs = Math.max(0, after.sol - before.sol) + (restoring ? addSol : 0);
+              // (creator fees kept in the wallet by creatorFeesPct aren't pool money: the claim is the batch's first
+              // transaction; one whose send failed may still have landed, so the wallet's gain shows it)
+              const claimFirst = r.kinds[0] === "claim";
+              if (claimFirst && landed === 0 && cfKeptMain > 0) { const got = Math.min(cfKeptMain, Math.max(0, after.sol - before.sol - llKept)); if (got > 0) { state = { ...state, cfKept: (Number(state.cfKept) || 0) + got }; saveState(state); } }
+              const rs = Math.max(0, after.sol - before.sol - llKept - (claimFirst ? cfKeptMain : 0)) + (restoring ? addSol : 0);
               // (SOL-only wall: the coin is the ledger's or parked, below; it never goes back as a restore)
               const rcn = sbOpt.on ? 0 : Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) + (restoring ? addCoin : 0);
               if (rs > 0.01 || rcn >= 10_000) { state = { ...state, restore: { sol: rs, coin: rcn } }; saveState(state); }
