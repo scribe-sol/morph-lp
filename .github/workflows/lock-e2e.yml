@@ -38,12 +38,11 @@ jobs:
           export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
           (cd bond && bash fetch-deps.sh && cargo build-sbf --manifest-path programs/morph-lock/Cargo.toml 2>&1 | tail -3)
           echo "sBPF version of the deploy build (e_flags): $(od -An -tu4 -j48 -N4 bond/target/deploy/morph_lock.so)"
-          PRESET=$(node --input-type=module -e '
-            import pkg from "@meteora-ag/dlmm"; import { Connection } from "@solana/web3.js";
-            const D = pkg.default ?? pkg;
-            const r = await D.getAllPresetParameters(new Connection("https://api.mainnet-beta.solana.com"));
-            const p = r.presetParameter2.find((p) => p.account.binStep === 100 && p.account.concreteFunctionType === 0 && p.account.collectFeeMode === 0);
-            console.log(p.publicKey.toBase58());')
+          PRESET=$(node -e '
+            const pkg = require("./netlify/lib/dlmm-sdk.cjs"), D = pkg.default ?? pkg, { Connection } = require("@solana/web3.js");
+            D.getAllPresetParameters(new Connection("https://api.mainnet-beta.solana.com")).then((r) => {
+              const p = r.presetParameter2.find((p) => p.account.binStep === 100 && p.account.concreteFunctionType === 0 && p.account.collectFeeMode === 0);
+              console.log(p.publicKey.toBase58()); });')
           echo "DLMM preset cloned from mainnet: $PRESET"
           PROGRAM_ID=$(grep -oE 'declare_id!\("[1-9A-HJ-NP-Za-km-z]+"\)' bond/programs/morph-lock/src/lib.rs | grep -oE '[1-9A-HJ-NP-Za-km-z]{32,}')
           echo "LOCK_PROGRAM_ID=$PROGRAM_ID" >> $GITHUB_ENV
