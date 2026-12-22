@@ -5,6 +5,9 @@ import { readFileSync, writeFileSync, existsSync, appendFileSync } from "node:fs
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
+import { readKey } from "./keyfile.mjs";
+import { takeLock } from "./lock.mjs";
+import { affordOpens, skipTinySide, fewerLegs, fitPutBack, putBackLeft, putBackFailed, putBackWaits, shortHolds } from "./afford.mjs";
 import { checkTx, txCostSol, priorityLamports, guardPools } from "./txguard.mjs";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -29,7 +32,7 @@ import { genomeFromSwarm, quietFromGenome } from "../netlify/lib/genome.mjs";
 import { inheritOpts, econTraits, loadSeedRetry, bornLine, fetchLibrary, pickInherited } from "./inherit.mjs";
 import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truth50, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport, truthBasis, holdBasisFor } from "./armor.mjs";
 import { policyOpts, policyStep, policyRemorphed, policyReport, describePolicy } from "./policy.mjs";
-import { remorphOpts, initRemorph, seedLifetime, remorphGate, gateWithRescue, remorphWiden, recordRemorph, recordFailed, recordBlocked, tickOut, batchCost, shapeGeometry, anchorFrom, remorphReport, describeRemorph } from "./remorph.mjs";
+import { remorphOpts, initRemorph, seedLifetime, remorphGate, gateWithRescue, remorphWiden, recordRemorph, recordFailed, recordBlocked, tickOut, batchCost, shapeGeometry, anchorFrom, wallAbove, remorphReport, describeRemorph } from "./remorph.mjs";
 import { legsForHeld } from "../netlify/lib/mix.mjs";
 import { sniperKeeperOpts, describeSniperKeeper, sniperRound, withBackoff } from "./sniperrun.mjs";
 import { sniperReport } from "./sniper.mjs";
@@ -48,6 +51,7 @@ const STATE = join(DIR, "state.json");
 const IDLE = join(DIR, "idle.json"); // written while the keeper waits between rounds (see the end of the main loop)
 const loadState = () => { try { return JSON.parse(readFileSync(STATE, "utf8")); } catch { return {}; } };
 const saveState = (st) => { try { writeFileSync(STATE, JSON.stringify(st, null, 2)); } catch {} };
+const BUILD = "__MORPH_KEEPER_BUILD__"; // site/build.ts puts the program's own hash here
 const COIN = "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe";
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const stamp = () => new Date().toLocaleString();
@@ -66,12 +70,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function loadKey() {
   // Hosted keeper (run by Morph Guardian): the wallet lives in Turnkey, and Turnkey signs only what its policy allows.
   if (cfg.hosted) return { publicKey: new PublicKey(cfg.hosted.keeper), hosted: true };
-  const p = join(DIR, "dev-key.txt");
-  if (!existsSync(p)) throw new Error("dev-key.txt is missing. Paste your dev wallet's private key into dev-key.txt (see README).");
-  const raw = readFileSync(p, "utf8").trim();
-  if (!raw || raw.startsWith("PASTE")) throw new Error("dev-key.txt is empty. Paste your dev wallet's private key into it (see README).");
-  const bytes = raw.startsWith("[") ? Uint8Array.from(JSON.parse(raw)) : bs58.decode(raw);
-  return Keypair.fromSecretKey(bytes);
+  const p = join(DIR, "dev-key.txt"), who = cfg.feeSplit || cfg.policy?.mode === "lp" ? "your wallet" : "your dev wallet";
+  if (!existsSync(p)) throw new Error(`dev-key.txt is missing. Paste ${who}'s private key into dev-key.txt (see README).`);
+  return readKey(readFileSync(p), { who, want: cfg.devWallet });
 }
 
 async function api(path, body) {
@@ -129,7 +130,11 @@ async function sendSigned(b64) {
 }
 
 async function main() {
+  say(`Morph Keeper build ${/^[0-9a-f]{10}$/.test(BUILD) ? BUILD : "from source"}, Node ${process.versions.node}.`);
   const key = loadKey();
+  // one keeper per folder (a hosted keeper: Morph Guardian already starts and stops exactly one)
+  const lock = key.hosted ? { lost: () => false } : await takeLock(join(DIR, "keeper.lock"), { say });
+  if (!lock) throw new Error("another copy of Morph Keeper is already running in this folder. Use that window, or close it first.");
   const me = key.publicKey.toBase58();
   // Sign a transaction with this keeper's wallet and return it base64-encoded, ready for /api/send.
   let hostedMod = null, guardianKey = null;
@@ -223,6 +228,19 @@ async function main() {
   const INIT_BIN_ARRAY = "235613b94ed44bd3", DLMM_ID = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
   const costOf = (txs) => batchCost(txs.map((tx) => ({ sigs: tx.signatures?.length || 1, priorityLamports: priorityLamports(tx.instructions),
     binArrays: tx.instructions.filter((ix) => ix.programId.toBase58() === DLMM_ID && Buffer.from(ix.data).subarray(0, 8).toString("hex") === INIT_BIN_ARRAY).length })));
+  // new bin arrays a batch opens, each counted once (two opens can both carry the instruction for the same one)
+  const newArrays = (txs) => new Set(txs.flatMap((tx) => tx.instructions.filter((ix) => ix.programId.toBase58() === DLMM_ID && Buffer.from(ix.data).subarray(0, 8).toString("hex") === INIT_BIN_ARRAY).map((ix) => ix.keys[1]?.pubkey.toBase58()))).size;
+  // Not enough SOL for the opens (keeper-src/afford.mjs): said once, again only after 6 h or when the amount changes
+  // (state.solShort: a re-morph; state.restoreHold: funds waiting in the wallet to go back)
+  const payer = key.hosted ? `the keeper wallet ${me}` : "your wallet";
+  const sayShort = (text, add, k = "solShort") => {
+    const told = state[k];
+    if (told?.saidAt && Math.abs(Date.now() - told.saidAt) < 6 * 3_600_000 && Math.abs(add - told.saidAdd) < 0.02) return;
+    alert("sol", `${text} Add about ${add.toFixed(2)} SOL to ${payer}.`); state = { ...state, [k]: { ...state[k], saidAt: Date.now(), saidAdd: add } }; saveState(state);
+  };
+  // Putting funds back failed: the next try waits longer each time (state.putBack)
+  const backOff = () => { state = { ...state, putBack: putBackFailed(state.putBack) }; saveState(state); };
+  const backOffIn = () => `in ${Math.max(1, Math.ceil(((state.putBack?.until || 0) - Date.now()) / 60_000))} min`;
   // Armor alerts: a line in the log, an entry in the public feed on /live, and a Telegram message if one is set up
   const alert = (kind, text) => {
     say(text);
@@ -576,7 +594,12 @@ async function main() {
   // keeper's first deposit (only the log line differs).
   async function redeploy(pos, first = false) {
     if (!state.legs?.length || !(state.sol > 0 || state.coin > 0)) { say("No Morph positions and nothing remembered to put back. Waiting."); return; }
+    if (putBackWaits(state.putBack)) return; // the last try failed (and said when it tries again)
     const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
+    // the last try sent an open and the wallet has less since, but the pool still reads empty: the reading is behind, look
+    // again next round rather than put the same money in twice (3 min at most)
+    const last = state.restore?.plan ? state.restore : null;
+    if (last && last.wallet.sol - bal.sol > 0.05 && Math.abs(Date.now() - last.at) < 180_000) { say("The pool still reads empty after the last try, but the wallet has paid for an open. Looking again next round."); return; }
     // SOL-only wall: putting the liquidity back is the SOL there is, plus the bought coin when it can go back on offer
     // (reoffer on, price at or above its average cost). The pool is empty, so all of the ledger's coin is in the wallet
     // (sbL0: the ledger with an empty, clean pool); the wallet's other coin (the dev bag, parked coin) never goes in.
@@ -602,34 +625,57 @@ async function main() {
       put = sendLegs(put, sbOpt, sbRe);
       if (sbRe.offer) say(sbSay.offer(sbRe, Number(pos?.price) || 0)); else if (sbRe.wait) say(sbSay.wait(sbRe, Number(pos?.price) || 0));
     }
+    // the positions' rent comes out of the same wallet: fewer positions, or less SOL, when it can't pay for all of them
+    const noSol = (add) => sayShort(`Can't put the liquidity back yet (it is safe in ${key.hosted ? "the keeper wallet" : "your wallet"}): the wallet can't cover the deposits for the new positions (refunded when they close).`, add);
+    let fit = fitPutBack(put, { sol, coin, wallet: bal.sol });
+    // it doesn't all fit: a side worth under 1% gets no position of its own either
+    if (fit.legs !== put && !sbOpt.on) fit = fitPutBack(skipTinySide(put, coin * (Number(pos?.price) || 0), sol), { sol, coin, wallet: bal.sol });
+    if (fit.add > 0) { noSol(fit.add); if (sbOpt.on) await sbIdle(pos, bal, sbL0); return; }
+    put = fit.legs;
+    let solIn = fit.sol;
     const xs = put.reduce((a, l) => a + (l.toOffset >= 0 ? l.xValueShare : 0), 0), ys = put.reduce((a, l) => a + (l.fromOffset <= 0 ? l.yValueShare : 0), 0);
-    const legsAmt = put.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset,
+    const amounts = () => put.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset,
       amountX: xs > 0 && l.toOffset >= 0 ? (coin * 0.995 * l.xValueShare) / xs : 0,
-      amountY: ys > 0 && l.fromOffset <= 0 ? (sol * 0.995 * l.yValueShare) / ys : 0 }));
+      amountY: ys > 0 && l.fromOffset <= 0 ? (solIn * 0.995 * l.yValueShare) / ys : 0 }));
+    let legsAmt = amounts();
     // SOL-only wall: the pool is empty, so coin that came out of it is in the wallet (not bought coin: parked). Until these
     // opens have all landed the snap is what they would put in, stale (never measured against, nothing offered): if only
     // some land, the bought coin they put in stays the ledger's (in the pool), never parked as well
     if (sbOpt.on) sbSet(commitFailed(sbL0, { anyWithdrawn: true, allWithdrawn: true, openedLanded: [], openedMaybe: { amountX: legsAmt.reduce((t, l) => t + l.amountX, 0), amountY: legsAmt.reduce((t, l) => t + l.amountY, 0) } }));
-    say(`${first ? "Opening the pool positions" : "Putting the liquidity back"}: ${sol.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toFixed(2)} coin` : ""} in ${legsAmt.length} pieces...`);
-    let txs;
+    say(`${first ? "Opening the pool positions" : "Putting the liquidity back"}: ${solIn.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toFixed(2)} coin` : ""} in ${legsAmt.length} pieces...`);
+    let txs, plan = [];
     try {
-      const b = await api("/api/build", { pool: cfg.pool, user: me, slippagePct: 2, legs: legsAmt });
+      const build = async () => {
+        const b = await api("/api/build", { pool: cfg.pool, user: me, slippagePct: 2, legs: legsAmt });
+        txs = b.txs.map((t) => Transaction.from(Buffer.from(t, "base64")));
+        plan = txs.map((_, i) => legsAmt[b.legIndex?.[i] ?? i]).map((l, i) => ({ sol: l.amountY, coin: sbOpt.on ? 0 : l.amountX, at: b.positions?.[i] }));
+        return affordOpens({ wallet: bal.sol, opens: txs.length, binArrays: newArrays(txs), solOut: legsAmt.reduce((t, l) => t + l.amountY, 0), feesSol: costOf(txs).networkSol });
+      };
+      let af = await build();
+      // new bin arrays (known only now) don't fit: a little less SOL goes in, built once more
+      if (!af.ok && solIn - af.short / 0.99 > 0.001) { solIn -= af.short / 0.99; legsAmt = amounts(); af = await build(); }
+      if (!af.ok) throw Object.assign(new Error("not enough SOL"), { add: af.add });
       // every transaction is checked before any is sent, so a refusal never leaves the shape half put back
-      txs = b.txs.map((t) => Transaction.from(Buffer.from(t, "base64")));
       for (const tx of txs) { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
-      for (const tx of txs) {
-        const sig = await sendSigned(await signTx(tx));
+      // saved before the first one goes: if this stops anywhere (a failed or unanswered send, a crash), the next round knows
+      // what went in (landed, or found in the pool) and puts back only the rest (afford.mjs putBackLeft)
+      const left = (n) => { state = { ...state, restore: { sol: plan.slice(n).reduce((t, l) => t + l.sol, 0), coin: plan.slice(n).reduce((t, l) => t + l.coin, 0), plan, landed: n, put: { sol: solIn, coin: sbOpt.on ? 0 : coin }, wallet: { sol: bal.sol, token: Number(bal.token) || 0 }, at: Date.now() } }; saveState(state); };
+      left(0);
+      for (const [i, tx] of txs.entries()) {
+        const sig = await sendSigned(await signTx(tx)); left(i + 1);
         say(`  open done  https://solscan.io/tx/${sig}`);
       }
     } catch (e) {
       // SOL-only wall: the wallet is read again, so bought coin whose open never landed (or was never built or sent) is
       // still proven to be there
       if (sbOpt.on) { const a2 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null); sbSet(proveWallet(state.solBelow, { delta: sbTok(a2) - sbTok(bal), prevWal: sbL0.wal, other: 0, full: false })); }
-      throw e;
+      if (e.add) { noSol(e.add); return; } // nothing was sent; it looks again next round
+      backOff();
+      throw new Error(`${e.message} (putting the liquidity back tries again ${backOffIn()})`);
     }
     // bin-array rent never comes back: the Truth Card counts it with the network fees; the open's margin is wallet dust
     FEES_PAID += costOf(txs).rentSol;
-    keepDust(buildLeftover(sol, coin, legsAmt));
+    keepDust(buildLeftover(solIn, coin, legsAmt));
     if (sbOpt.on) {
       state = { ...state, sbWall: { bin: pos?.activeBinId, price: Number(pos?.price) || 0 } };
       sbSet(commitOpen(state.solBelow, legsAmt, { withdrawn: false, offered: !!sbRe.offer, waited: !!sbRe.wait, price: Number(pos?.price) || 0 }));
@@ -638,7 +684,7 @@ async function main() {
     // This put back everything the stopped re-morph pulled (state.sol / state.coin already count it), so the
     // leftover note from that re-morph is settled. Keeping it would add the same amount again next round,
     // and that second time it comes out of the wallet's own SOL.
-    if (state.restore) { state = { ...state, restore: null }; saveState(state); }
+    if (state.restore || state.putBack || state.solShort || state.restoreHold) { state = { ...state, restore: null, putBack: null, solShort: null, restoreHold: null }; saveState(state); }
     say("Liquidity is back in the pool.");
   }
 
@@ -815,6 +861,8 @@ async function main() {
     get: () => state, put: (patch) => { state = { ...state, ...patch }; saveState(state); }, say, now: Date.now(), me, signer: key, send: sendSigned,
     guard: (tx) => checkTx(tx, guardOpts()), maxPrioritySol: guardOpts().maxPrioritySol, floorSol: gasFloor(cfg), truthOn: aOpt.enabled });
   for (;;) {
+    if (lock.lost()) { say("Another copy of Morph Keeper was started in this folder, so this one stops."); process.exitCode = 1; return; }
+    let puttingBack = false; // this round is putting back what a stopped re-morph left in the wallet
     const sent0 = SENT; // Atlas: did anything else send a transaction this round?
     let cfCtx = null; // creator fees into the wall: what this round saw (set only with the mode on)
     try {
@@ -827,6 +875,8 @@ async function main() {
       if (!s && key.hosted && !(state.legs?.length && (state.sol > 0 || state.coin > 0))) await hostedFirstDeploy(pos);
       else if (!s) await redeploy(pos);
       else {
+        // a put-back that stopped partway: what it still has to put back, before anything below counts it
+        if (state.restore?.plan) { const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`); state = { ...state, restore: putBackLeft(state.restore, bal, pos.positions.map((p) => p.address)) }; saveState(state); }
         // The base shape is fixed and never re-read from the pool: the server widens or tightens it for volatility
         // on every re-morph, so re-reading an already-widened layout would make it grow each time.
         if (!legs) {
@@ -1004,7 +1054,7 @@ async function main() {
             const plan = rl ? rl.plan : ladderPlan(mainV, bpV, t, ldOpt, state.ladder?.lastAt);
             state = { ...state, ladderNow: { t, plan }, ladder: initLadder(state.ladder) };
             if (plan.dir === "up") { if (!routerAway(bpPos.activeBinId, pos.activeBinId)) ladderUp = { ...plan, rung: t.rung }; }
-            else if (plan.dir === "down" && !recentred && done.filter((x) => Date.now() - x < 86_400_000).length < cap && !routerAway(bpPos.activeBinId, pos.activeBinId) && (() => {
+            else if (plan.dir === "down" && !recentred && !state.restore && done.filter((x) => Date.now() - x < 86_400_000).length < cap && !routerAway(bpPos.activeBinId, pos.activeBinId) && (() => {
               const g = bpGateFor(bpPos, pos, "ladder");
               if (!g.ok && Date.now() - (state.ladderGateSaidAt || 0) > 30 * 60_000) { say(`Fee Ladder move skipped: ${g.why}`); state = { ...state, ladderGateSaidAt: Date.now() }; }
               return g.ok;
@@ -1162,8 +1212,11 @@ async function main() {
         const sbG = sbOpt.on ? chaseOf(sbOpt, { lo: s.lowerBinId, hi: s.upperBinId, active: pos.activeBinId, price: pos.price, ref: state.sbWall, anchorBin: geo0.anchored ? state.remorph?.anchor?.bin : null, ledger: state.solBelow }) : null;
         const sbSpent = sbOpt.on ? spentWall(state.solBelow, absorb(state.solBelow, s, { price: pos.price, feeKeep: split ? 1 - split.pool : 0 }).L, { wallSol: s.amountY, poolCoin: s.amountX, price: pos.price, reoffer: sbOpt.reoffer }) : null;
         const geo = sbG?.near ? { ...geo0, out: false } : geo0;
+        // price above a shape that is all SOL: it waits below price by design, and follows once price has stayed out outMinutes
+        const wallUp = geo.out ? wallAbove(s, geo, pos.price) : false;
         if (sbG?.near && !sbNearSaid) say(sbSay.near(sbG, sbOpt));
         sbNearSaid = !!sbG?.near;
+        const wallLine = (out) => `Working normally: price is ${geo.outside} bin${geo.outside === 1 ? "" : "s"} above your SOL, which waits just below price to buy dips. If price stays up there, the keeper moves it up to follow in about ${Math.max(1, Math.ceil(rmOpt.outMinutes - out))} min.`;
         const trig = Math.min(1, trigger * (pol.triggerMult || 1));
         const feesNow = Math.max(0, s.feeY + s.feeX * (Number(pos.price) || 0));
         const ot = tickOut(state.remorph, geo.out, Date.now());
@@ -1178,7 +1231,8 @@ async function main() {
           const now = Date.now();
           const tr = tickRange(state.range, inRange, now);
           state = { ...state, range: tr.r };
-          if (tr.event === "out") alert("range", `Out of range: price is ${geo.outside} bin${geo.outside === 1 ? "" : "s"} past the edge of the positions (${Math.abs(geo.drift)} from where the shape was centred). ${sbSpent?.hold ? "The SOL-only wall is spent: holding it, no re-morph while its coin can't be offered." : sbG?.near ? "The SOL-only wall sits below price by design: it follows only when a re-morph pays for itself or price is far above it." : aOpt.rescue ? "Range Rescue is rebuilding around the new price." : "Waiting for the next re-morph."}`);
+          if (tr.event === "out" && wallUp && !sbSpent?.hold) { alert("range", wallLine(ot.minutesOut)); state = { ...state, wallSaidAt: now }; }
+          else if (tr.event === "out") alert("range", `Out of range: price is ${geo.outside} bin${geo.outside === 1 ? "" : "s"} past the edge of the positions (${Math.abs(geo.drift)} from where the shape was centred). ${sbSpent?.hold ? "The SOL-only wall is spent: holding it, no re-morph while its coin can't be offered." : sbG?.near ? "The SOL-only wall sits below price by design: it follows only when a re-morph pays for itself or price is far above it." : aOpt.rescue ? "Range Rescue is rebuilding around the new price." : "Waiting for the next re-morph."}`);
           else if (tr.event?.back) alert("range", `Back in range after ${tr.event.minutes} min.`);
           outOfRange = !inRange && !sbG?.near;
           const bs = bpNow?.summary;
@@ -1271,21 +1325,34 @@ async function main() {
         }
         // Funds left in the wallet by a re-morph that stopped halfway: put them back in the shape.
         let addSol = 0, restoring = false;
+        if (state.restore && !(state.restore.sol > 0 || state.restore.coin > 0)) { state = { ...state, restore: null }; saveState(state); }
         if (state.restore && (state.restore.sol > 0 || state.restore.coin > 0)) {
           const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
-          addSol = Math.max(0, Math.min(state.restore.sol || 0, bal.sol - 0.08 - 0.05));
-          // SOL-only wall: coin never goes back as a restore (bought coin waits for the re-offer check, other coin is parked)
-          const rc = sbOpt.on ? 0 : Math.max(0, Math.min(state.restore.coin || 0, Number(bal.token) || 0));
-          if (addSol < 0.01) addSol = 0;
-          if (rc >= 10_000) addCoin = Math.floor(Math.max(addCoin, rc));
-          restoring = addSol > 0 || rc >= 10_000;
-          if (!restoring) { if (sbOpt.on && state.restore.coin > 0) sbSet(park(state.solBelow, state.restore.coin)); state = { ...state, restore: null }; saveState(state); }
+          // the wallet reads no coin at all while some waits to go back: likely a failed read, so nothing goes back this round;
+          // five rounds of it in a row and it's really gone
+          const noCoin = !sbOpt.on && state.restore.coin > 0 && !(Number(bal.token) > 0), zeros = noCoin ? (state.restore.zeros || 0) + (bal.tokenUnread ? 0 : 1) : 0; // (a read the site says failed doesn't count)
+          if (zeros >= 5) {
+            say(`The wallet has read 0 coin ${zeros} rounds in a row: the ${Math.round(state.restore.coin).toLocaleString()} coin waiting to go back into the pool is gone (sent, sold or burned), so it no longer counts.`);
+            state = { ...state, restore: state.restore.sol > 0 ? { ...state.restore, coin: 0, zeros: 0 } : null }; saveState(state);
+          } else if (zeros || state.restore.zeros) { state = { ...state, restore: { ...state.restore, zeros } }; saveState(state); }
+          // the last try failed, or there's too little SOL for it: those funds wait in the wallet and this round is an ordinary one
+          if (state.restore && !(noCoin && zeros < 5) && !putBackWaits(state.putBack) && !shortHolds(state.restoreHold, bal)) {
+            addSol = Math.max(0, Math.min(state.restore.sol || 0, bal.sol - 0.08 - 0.05));
+            // SOL-only wall: coin never goes back as a restore (bought coin waits for the re-offer check, other coin is parked)
+            const rc = sbOpt.on ? 0 : Math.max(0, Math.min(state.restore.coin || 0, Number(bal.token) || 0));
+            if (addSol < 0.01) addSol = 0;
+            if (rc >= 10_000) addCoin = Math.floor(Math.max(addCoin, rc));
+            restoring = addSol > 0 || rc >= 10_000;
+            if (!restoring) { if (sbOpt.on && state.restore.coin > 0) sbSet(park(state.solBelow, state.restore.coin)); const rs = state.restore; state = { ...state, restore: null }; saveState(state);
+              // too little spare SOL to put it back now: still the pool's money, so it waits as wallet dust (never the owner's kept creator fees)
+              if (rs.sol >= 0.01) keepDust({ sol: Math.min(rs.sol, Math.max(0, bal.sol - (Number(state.cfKept) || 0))), coin: sbOpt.on ? 0 : Math.min(rs.coin || 0, Number(bal.token) || 0) }); }
+          }
         }
         // Idle SOL sweep: SOL sitting in the wallet above the gas reserve goes back into the shape
         // (not while pool economics says to sit out: no new SOL into a pool that isn't paying)
         let sweep = false;
         // (Atlas on: idle SOL stays in the wallet, where the Sniper's budget or a DLMM Pro open takes it from)
-        if (!restoring && !ecNow?.sitOut && cfg.walletSolReserve != null && !snOpt.on && !dpOpt.on && Date.now() - (state.lastSweep || 0) > 60 * 60_000 && !(venOpt.on && venuesPending(state, venOpt))) {
+        if (!restoring && !ecNow?.sitOut && cfg.walletSolReserve != null && !snOpt.on && !dpOpt.on && Date.now() - (state.lastSweep || 0) > 60 * 60_000 && !state.restore && !(venOpt.on && venuesPending(state, venOpt))) {
           const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
           // re-morph dust isn't idle wallet SOL: it goes back as a restore, never as new money against the budget
           // nor the creator fees the owner kept (creatorFeesPct): shrunk to what the wallet still holds above the reserve
@@ -1302,7 +1369,7 @@ async function main() {
         }
         // Backstop pool: create it once, then move the Backstop's share there on the next re-morph
         let migrate = false;
-        if (bpOn() && swarmOn && state.swarm && !state.bpMigrated && !restoring && (state.bpFails || 0) < 3 && !sbOpt.on) {
+        if (bpOn() && swarmOn && state.swarm && !state.bpMigrated && !state.restore && (state.bpFails || 0) < 3 && !sbOpt.on) {
           if (!bpPoolAddr()) { try { await bpCreate(pos.price); } catch (e) { say(`Couldn't create the Backstop pool: ${e.message}. Will try again next round.`); } }
           if (bpPoolAddr()) migrate = !cfg.hosted?.routerPools || !routerAway((await api(`/api/positions?pool=${bpPoolAddr()}&owner=${me}`).catch(() => null))?.activeBinId, pos.activeBinId);
         }
@@ -1327,7 +1394,7 @@ async function main() {
           const wantSleep = qOpt.sleep !== false && !!state.quiet?.sleep;
           if (!restoring && (wantSleep !== !!state.sleepShape || (!wantSleep && !!state.quiet?.on !== !!state.quietShape))) quietDue = true;
         }
-        if (ladderUp && (restoring || migrate || state.sleepShape)) ladderUp = null;
+        if (ladderUp && (state.restore || migrate || state.sleepShape)) ladderUp = null;
         // site engine: check in with the dashboard every 5 minutes (the Swarm does this from its own block)
         if (eOpt.on && Date.now() - lastReport > 5 * 60_000) await publish();
         // SOL-only wall spent (see sbSpent): no withdraw or re-morph, unless this round puts back the pool's own SOL (a
@@ -1340,7 +1407,7 @@ async function main() {
         // out and is parked, the SOL reopens as the wall), as a one-off: within the daily limits and the failure back-off,
         // not held for payback. Not while the old shape is spent (held above), and not for a few coin of dust.
         const sbSwitch = !!sbOpt.on && !state.sbWall && !sbHold && (s.amountX + s.feeX) * (Number(pos.price) || 0) >= 0.01;
-        if (cfOpt.on) cfCtx = { waiting, price: pos.price, sbOn: !!sbOpt.on, hold: !!sbHold, restoring, switching: sbSwitch, busy: false };
+        if (cfOpt.on) cfCtx = { waiting, price: pos.price, sbOn: !!sbOpt.on, hold: !!sbHold, restoring: !!state.restore, switching: sbSwitch, busy: false };
         const due = drifted || topUp || addCoin > 0 || restoring || sweep || swarmDue || migrate || quietDue || compound || outOfRange || !!ladderUp || !!sbG?.near || sbSwitch;
         // Optional re-morphs (a new Swarm split, quiet/sleep shape, compounding, the fee ladder, adding creator fees,
         // idle SOL or market-maker coin) wait until `optionalRemorphHours` (default 6) after the last re-morph: every
@@ -1380,19 +1447,35 @@ async function main() {
         rmArgs.reason = rg.args.reason; // the batch's second look (exact cost) asks with the same reason
         // a built batch that failed the exact-cost check holds the next attempt for 15 min (unless price is fully out of range)
         if (rmGate.ok && rmGate.kind === "pays" && state.remorph.holdUntil > Date.now()) rmGate = { ok: false, kind: "hold", why: `${state.remorph.blocked || "the last built re-morph cost more than the fees since cover"} (looks again in ${Math.ceil((state.remorph.holdUntil - Date.now()) / 60_000)} min).` };
+        // too little SOL for the opens last time (nothing was sent): looks again once the wallet has more, or after 30 min
+        let shortHold = false;
+        if (due && state.solShort?.max != null) {
+          const b = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+          if (shortHolds(state.solShort, b)) shortHold = state.solShort.max === 0;
+          else state = { ...state, solShort: b && b.sol > state.solShort.wallet + 0.005 ? null : { saidAt: state.solShort.saidAt, saidAdd: state.solShort.saidAdd } };
+        }
         if (sbHold) { if (Date.now() - (state.sbHoldSaidAt || 0) > 30 * 60_000) { say(sbSay.spent(sbHold, pos.price)); state = { ...state, sbHoldSaidAt: Date.now() }; saveState(state); } }
         else if (pumpWait && !restoring && !migrate) say(`Pump guard: ${pg.why}. Price is ${geo.drift} bins above centre${geo.outside > 0 ? `, ${geo.outside} past the top of the shape` : ""}.${due && (topUp || swarmDue || compound || addCoin > 0 || sweep || quietDue || ladderUp) ? " Optional re-morphs wait too." : ""}`);
         else if (!due) say(`${state.sleepShape ? "Asleep, in shape" : "In shape"}. Price is ${Math.abs(geo.drift)} bins from centre (re-morph at ${Math.ceil(trig * geo.half)}). Creator fees waiting: ${waiting.toFixed(4)} SOL.`);
         else if (tooSoon && feesPaused) say(`In shape. Optional re-morphs are paused until LP fees earned (${lpEarned.toFixed(4)} SOL) pass the network fees paid (${netPaid.toFixed(4)} SOL).`);
         else if (tooSoon) say(`In shape. An optional re-morph (${[swarmDue && "new Swarm split", quietDue && "quiet/sleep shape", compound && "compounding", ladderUp && "fee ladder", topUp && "creator fees", sweep && "idle SOL", addCoin > 0 && "coin top-up", sbG?.near && "following price up to the SOL-only wall"].filter(Boolean).join(", ")}) waits until ${gapH}h after the last one (${(sinceLast / 3_600_000).toFixed(1)}h so far). Price is ${Math.abs(geo.drift)} bins from centre (re-morph at ${Math.ceil(trig * geo.half)}).`);
         else if (today >= cap && !rescue) say(`Re-morph due, but already did ${today} in 24h (limit ${cap}). Skipping.`);
+        else if (!rmGate.ok && wallUp && (rmGate.kind === "soon" || rmGate.kind === "payback")) {
+          const line = wallLine(ot.minutesOut);
+          state = { ...state, remorph: recordBlocked(state.remorph, line, Date.now()) };
+          if (Date.now() - (state.wallSaidAt || 0) > 5 * 60_000 - 1000) { say(line); state = { ...state, wallSaidAt: Date.now() }; }
+          saveState(state);
+        }
         else if (!rmGate.ok) { state = { ...state, remorph: recordBlocked(state.remorph, rmGate.why, Date.now()) }; saveState(state); say(`Re-morph skipped: ${rmGate.why}`); }
+        else if (shortHold) { /* said when it was found; nothing is sent until the wallet has more SOL */ }
         // creator fees into the wall: a re-morph never runs while an add sent earlier may still land (its claim would find
         // ~0 fees and its deposit could take the wallet's own SOL; the fees would be counted twice). At most 3 min.
         else if (cfOpt.on && state.cfAdd?.pending && Date.now() - state.cfAdd.pending.at < 180_000) say("Re-morph waits: the creator-fee add sent earlier hasn't landed or expired yet.");
         else remorphRun: {
+          puttingBack = restoring;
           if (cfCtx) cfCtx.busy = true; // (creator fees into the wall: never in a round that re-morphs)
           if (compound && !drifted && !swarmDue && !restoring && !topUp && !addCoin && !sweep && !migrate && !quietDue) say(`Auto-compound: ${unclaimed.toFixed(4)} SOL of LP fees waiting. Claiming them and putting them back into the shape...`);
+          else if (outOfRange && wallUp) say(`Price stayed above your SOL. Moving it up to follow, around bin ${pos.activeBinId}...`);
           else if (outOfRange) say(`Range Rescue: price left the shape. Rebuilding around bin ${pos.activeBinId}...`);
           else if (sbG?.near && !drifted) say(sbSay.chase(sbG));
           else if (sbSwitch && !drifted) say("SOL-only wall: switching over. The coin in the pool comes out and stays in the wallet (parked, never offered); its SOL reopens below price as the wall...");
@@ -1519,9 +1602,35 @@ async function main() {
           // what this re-morph takes from the wallet, and the part of it that is new money (never the dust)
           const funds0 = remorphFunds({ addSol, addCoin, llClaimed, sweep, restoring, dustIn });
           // SOL-only wall: bought coin going back on offer is pool money (it came out of the pool), never "put in" or a top-up
-          const funds = sbCoin > 0 ? { ...funds0, sendCoin: funds0.sendCoin + sbCoin } : funds0;
-          const r = await api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: slip, claimCreatorFees: useFees && !llFees, creatorFeesPct: useFees && !llFees && cfPct < 100 ? cfPct : undefined, addCoin: funds.sendCoin || undefined, addSol: funds.sendSol || undefined,
+          let funds = sbCoin > 0 ? { ...funds0, sendCoin: funds0.sendCoin + sbCoin } : funds0;
+          // the last build needed more SOL than the wallet has (state.solShort): the same range in fewer positions, and none
+          // for a side worth under 1% (0.0575 SOL of rent for a few cents; it waits in the wallet as dust)
+          if (state.solShort?.max > 0) {
+            const xV = (s.amountX + s.feeX + funds.sendCoin) * (Number(pos.price) || 0), yV = s.amountY + s.feeY + funds.sendSol + (useFees && !llFees ? waiting : 0);
+            if (!sbOpt.on) mainLegs = skipTinySide(mainLegs, xV, yV);
+            mainLegs = fewerLegs(mainLegs, state.solShort.max, { x: xV > 0, y: yV > 0, factor: eOpt.on && engineLive ? 1 : Number(state.lastVolFactor) || 1 });
+          }
+          const ask = () => api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: slip, claimCreatorFees: useFees && !llFees, creatorFeesPct: useFees && !llFees && cfPct < 100 ? cfPct : undefined, addCoin: funds.sendCoin || undefined, addSol: funds.sendSol || undefined,
             noScale: (eOpt.on && engineLive) || undefined, holdBack: migrate ? state.swarm.weights.backstop : ladderUp ? ladderUp.hold : undefined, feeKeep: split ? 1 - split.pool : undefined, ...mixArgs() });
+          let r = await ask();
+          // Can the wallet pay for the opens (keeper-src/afford.mjs)? Everything the withdraws and the claim bring back is counted.
+          const wallet = before ? Number(before.sol) + llClaimed + llKept : Number((await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null))?.sol ?? NaN);
+          const affords = (kept = 0) => {
+            const txs = r.txs.map((t) => Transaction.from(Buffer.from(t, "base64"))), side = r.leftover?.xIsSol ? "X" : "Y", out = r.before || s;
+            return affordOpens({ wallet, solIn: (Number(out[`amount${side}`]) || 0) + (Number(out[`fee${side}`]) || 0) + (Number(r.creatorFees) || 0) + kept, closes: pos.positions.length,
+              opens: r.kinds.filter((k) => k === "open").length, binArrays: newArrays(txs), solOut: (r.opened || []).reduce((t, o) => t + (Number(o[`amount${side}`]) || 0), 0), feesSol: costOf(txs).networkSol });
+          };
+          // Funds going back that don't leave enough for the positions' deposits: a little less SOL goes in and it is built
+          // again. What was cut stays in the wallet, counted as dust (booked right before the batch is sent).
+          let trimmed = 0;
+          for (let i = 0; restoring && i < 3; i++) {
+            const af = affords(), cut = af.short / 0.99 + 0.0001;
+            if (af.ok || !(cut <= addSol - llClaimed + dustIn.sol)) break;
+            const d = Math.min(cut, dustIn.sol);
+            dustIn = { ...dustIn, sol: dustIn.sol - d }; addSol -= cut - d; trimmed += cut - d; funds = { ...funds, sendSol: Math.max(0, funds.sendSol - cut) };
+            say(`  ${cut.toFixed(4)} SOL less goes in for now, to cover the deposits for the new positions (refunded when they close).`);
+            r = await ask();
+          }
           const isMM = funds.isMM;
           // creator fees this batch claims but leaves in the wallet (creatorFeesPct): the owner's, never pool money. The
           // server's number, capped by what its own put-in implies (kept = claimed − 98% × pct of it); 0 at 100%
@@ -1566,6 +1675,27 @@ async function main() {
 
             }
           }
+          // Not enough SOL for the opens: nothing is sent and the liquidity stays where it is
+          const af = affords(cfKeptMain);
+          if (!af.ok) {
+            puttingBack = false;
+            if (llClaimed > 0) state = { ...state, restore: { ...(state.restore || {}), sol: (Number(state.restore?.sol) || 0) + llClaimed, coin: Number(state.restore?.coin) || 0 } };
+            if (!Number.isFinite(wallet)) { saveState(state); say("Re-morph waits: couldn't read the wallet's SOL, so nothing was sent. Trying again next round."); break remorphRun; }
+            const opens = r.kinds.filter((k) => k === "open").length, was = state.solShort || {}, max = Math.max(0, Math.min(af.fits, (was.max > 0 ? was.max : opens) - 1)), add = af.add;
+            if (max > 0) {
+              if (!was.max) say(`The wallet is about ${add.toFixed(2)} SOL short of the deposits for ${opens} new positions (refunded when they close). Nothing was sent; trying fewer positions next round.`);
+              state = { ...state, solShort: { ...was, max, add, wallet, at: Date.now() } };
+            } else if (restoring) {
+              // only the funds going back wait: ordinary re-morphs go on without them
+              state = { ...state, solShort: null, restoreHold: { ...(state.restoreHold || {}), wallet, at: Date.now() } };
+              sayShort(`Funds from a stopped re-morph are safe in ${key.hosted ? "the keeper wallet" : "your wallet"} but can't go back into the pool yet: the wallet can't cover the deposits for the new positions (refunded when they close).`, add, "restoreHold");
+            } else {
+              state = { ...state, solShort: { ...was, max, add, wallet, at: Date.now() } };
+              sayShort("Re-morph is waiting, your liquidity stays in the pool: the wallet can't cover the deposits for the new positions (refunded when they close).", add);
+            }
+            saveState(state);
+            break remorphRun;
+          }
           if (rescue) say(`Range Rescue: price is outside the shape and the daily limit is used up. Rebuilding anyway (${aOpt.rescuePerDay - (state.range?.rescueTimes || []).filter((t) => Date.now() - t < 86_400_000).length} rescue${aOpt.rescuePerDay === 1 ? "" : "s"} left today).`);
           if (bc.binArrays) say(`  This re-morph opens ${bc.binArrays} new bin array${bc.binArrays === 1 ? "" : "s"}: about ${bc.rentSol} SOL of rent that never comes back.`);
           // What should be in the pool counts the creator fees and what's being added once the first transaction has
@@ -1580,6 +1710,8 @@ async function main() {
           // (or the keeper is stopped mid-batch) the dust may already be in the pool, and counting it on would make the next
           // re-morph put the same amount in again from the owner's own SOL. Given back below only if no open was tried.
           if (dustIn.sol > 0 || dustIn.coin > 0) { state = { ...state, dust: subDust(state.dust, dustIn) }; saveState(state); }
+          // SOL cut from the funds going back (above): from the restore to the dust, before anything is sent
+          if (trimmed > 0) { state = { ...state, restore: { ...state.restore, sol: Math.max(0, (Number(state.restore?.sol) || 0) - trimmed) } }; keepDust({ sol: trimmed, coin: 0 }); }
           let openTried = false, landed = 0;
           // SOL-only wall: once the batch has started, the ledger takes in what the wall bought or sold since its last open
           const sbAbsorb = () => {
@@ -1711,7 +1843,9 @@ async function main() {
                 say(`  Fee Ladder: couldn't open the 2% pool positions (${e.message}). Putting it back in the main pool next round.`);
               }
             }
-            if (restoring) { const lad = state.restore?.why === "ladder"; if (sbOpt.on && state.restore?.coin > 0) sbSet(park(state.solBelow, state.restore.coin)); state = { ...state, restore: null }; saveState(state); say(lad ? "Fee Ladder move done." : "Wallet funds are back in the pool."); }
+            if (state.solShort) { state = { ...state, solShort: null }; saveState(state); }
+            puttingBack = false;
+            if (restoring) { const lad = state.restore?.why === "ladder"; if (sbOpt.on && state.restore?.coin > 0) sbSet(park(state.solBelow, state.restore.coin)); state = { ...state, restore: null, putBack: null, restoreHold: null }; saveState(state); say(lad ? "Fee Ladder move done." : "Wallet funds are back in the pool."); }
             if (state.swarmPending) { state = { ...state, swarmPending: false }; saveState(state); }
             if (swarmOn || eOpt.on) await publish();
           } else {
@@ -1724,10 +1858,12 @@ async function main() {
               // transaction; one whose send failed may still have landed, so the wallet's gain shows it)
               const claimFirst = r.kinds[0] === "claim";
               if (claimFirst && landed === 0 && cfKeptMain > 0) { const got = Math.min(cfKeptMain, Math.max(0, after.sol - before.sol - llKept)); if (got > 0) { state = { ...state, cfKept: (Number(state.cfKept) || 0) + got }; saveState(state); } }
-              const rs = Math.max(0, after.sol - before.sol - llKept - (claimFirst ? cfKeptMain : 0)) + (restoring ? addSol : 0);
+              // (funds already waiting there, not part of this re-morph, are added to what came out; their back-off isn't the new money's)
+              const waits = restoring ? null : state.restore, waitSol = Number(waits?.sol) || 0, waitCoin = Number(waits?.coin) || 0;
+              const rs = Math.max(0, after.sol - before.sol - llKept - (claimFirst ? cfKeptMain : 0)) + (restoring ? addSol : waitSol);
               // (SOL-only wall: the coin is the ledger's or parked, below; it never goes back as a restore)
-              const rcn = sbOpt.on ? 0 : Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) + (restoring ? addCoin : 0);
-              if (rs > 0.01 || rcn >= 10_000) { state = { ...state, restore: { sol: rs, coin: rcn } }; saveState(state); }
+              const rcn = sbOpt.on ? 0 : Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) + (restoring ? addCoin : waitCoin);
+              if (rs > 0.01 || rcn >= 10_000) { state = { ...state, restore: { sol: rs, coin: rcn }, ...(!restoring && sentAny ? { putBack: null } : {}), ...(waits ? { sol: state.sol + waitSol, coin: (state.coin || 0) + waitCoin } : {}) }; saveState(state); }
             }
             // SOL-only wall: where the coin is now depends on which withdraws and opens landed (keeper-src/solbelow.mjs commitFailed)
             if (sbOpt.on) {
@@ -1748,13 +1884,14 @@ async function main() {
             // Putting withdrawn funds back is never held by the backoff.
             if (sentAny) state = { ...state, remorph: { ...recordRemorph(state.remorph, { costSol: Math.max(0, FEES_PAID - fees0), feesSol: 0, reason: rmArgs.reason, widen: rmWiden, failed: true }, rmOpt), anchor: null } };
             state = { ...state, remorph: recordFailed(state.remorph, Date.now()) }; saveState(state);
+            puttingBack = false; if (restoring) backOff();
             const backoff = Math.round((state.remorph.failHoldUntil - Date.now()) / 60_000);
             alert("error", sentAny ? `A re-morph stopped at a failed step. Anything withdrawn is back in the wallet; the keeper puts it back next round. Other re-morphs wait ${backoff} min.`
               : `A re-morph failed before anything was sent (no daily slot used). Trying again in ${backoff} min.`);
           }
         }
       }
-    } catch (e) { say(`Problem: ${e.message}. Trying again next round.`); }
+    } catch (e) { if (puttingBack) backOff(); say(`Problem: ${e.message}. Trying again ${puttingBack ? backOffIn() : "next round"}.`); }
     // Creator fees into the wall: one step at the end of a round in which nothing else sent a transaction (never a re-morph)
     if (cfOpt.on && cfCtx && SENT === sent0) { try { await cfAddRound(cfCtx, cfIo()); } catch (e) { try { say(`Creator fees into the wall: step error (skipped this round): ${e?.message || e}`); } catch {} } }
     if (snOpt.on || dpOpt.on) { try { await atlasRound(SENT > sent0); } catch (e) { try { say(`Atlas step error (skipped this round): ${e?.message || e}`); } catch {} } }

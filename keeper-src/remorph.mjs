@@ -233,6 +233,13 @@ export function shapeGeometry(summary, active, anchor) {
   return { drift, half, inRange, outside, out, anchored: true, gap };
 }
 
+/** Price is above a shape that holds only SOL (coin worth under 1%): a SOL-only wall waiting below price, not a problem.
+ * geo: shapeGeometry's reading. summary: coin = X, SOL = Y, as everywhere in the keeper. */
+export function wallAbove(summary, geo, price) {
+  const s = summary || {}, sol = Number(s.amountY) || 0, coin = (Number(s.amountX) || 0) * (Number(price) || 0);
+  return !!geo?.out && geo.drift > 0 && sol > 0 && coin < 0.01 * (sol + coin);
+}
+
 /** The anchor to remember after a re-morph: the bin it was centred on, the span of the positions it opened, and the
  * build-time edge gap (how many bins the anchor bin sat past the nearest edge; 0 when the positions cover it). */
 export function anchorFrom(activeBinId, opened) {
