@@ -262,8 +262,9 @@ test("keeper: the server's leftover always goes through clampLeftover, and dust 
   assert.equal((src.match(/leftoverSide\(r2?\.leftover\)/g) || []).length, 2);
   assert.equal((src.match(/clampLeftover\(/g) || []).length, 2);
   const take = src.indexOf("dust: subDust(state.dust, dustIn)"), send = src.indexOf("let ok = true; const fees0 = FEES_PAID, sent0 = SENT;");
-  const back = src.indexOf("if (!openTried && (dustIn.sol > 0 || dustIn.coin > 0)) { state = { ...state, dust: addDust(state.dust, dustIn) }");
-  assert.ok(take > 0 && send > take && back > send, `${take} < ${send} < ${back}`);
+  // (saved in the same write as the batch's note, and given back only when no open was tried)
+  assert.ok(take > 0 && send > take && src.slice(take, send).includes("if (!saveState(state)) { state = booking;"), `${take} < ${send}`);
+  assert.ok(src.includes("if (!triedOpen(m) && (m.dustIn?.sol > 0 || m.dustIn?.coin > 0)) state = { ...state, dust: addDust(state.dust, m.dustIn) };"));
   assert.equal((src.match(/subDust\(/g) || []).length, 1, "dust that went in is taken off once");
   // a new Truth Card doesn't inherit fees or rent paid before it started
   assert.match(src, /truth: initTruth\([^\n]*\}\) \}; FEES_PAID = 0;/);

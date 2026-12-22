@@ -179,7 +179,7 @@ test("holder split: half of Morph's cut, the difference to the owner, the shape'
 test("the keeper reads the holder balance only for a split that pays Morph, and uses it for that re-morph's split", () => {
   const src = readFileSync("keeper-src/entry.mjs", "utf8");
   assert.match(src, /async function splitNow\(\) \{\n\s+if \(!split\?\.treasuryWallet\) return split;/);
-  assert.match(src, /const sx = await splitNow\(\);/);
+  assert.match(src, /const sx = split && r\.before \? await splitNow\(\) : null;/);
   // the accrual uses the holder-aware split, the payouts still go only to the configured treasury / referrer
   assert.match(src, /owedSol: \(sp\.owedSol \|\| 0\) \+ fy \* sx\.treasury/);
   assert.match(src, /if \(split\?\.treasuryWallet\) await payOne\(price, split\.treasuryWallet, "", "treasury"\);/);

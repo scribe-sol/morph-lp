@@ -355,7 +355,7 @@ test("keeper-src/entry.mjs reaches it only behind the setting, and loads its SDK
   const src = readFileSync(new URL("../keeper-src/entry.mjs", import.meta.url), "utf8");
   assert.ok(src.includes("const cfOpt = cfAddOpts(cfg, sbOpt.on);"));
   assert.ok(src.includes("if (cfOpt.on || cfOpt.refused) say(describeCfAdd(cfOpt));"));
-  assert.ok(src.includes("if (cfOpt.on && cfCtx && SENT === sent0) { try { await cfAddRound(cfCtx, cfIo()); }"), "only in a round where nothing else was sent");
+  assert.ok(src.includes("if (cfOpt.on && cfCtx && SENT === sent0 && !state.mid) { try { await cfAddRound(cfCtx, cfIo()); }"), "only in a round where nothing else was sent");
   assert.ok(src.includes("if (cfOpt.on) cfCtx = {"));
   assert.ok(src.includes("if (cfOpt.on && state.cfAdd?.pending)"));
   // no re-morph while an add may still land (at most 3 min), placed right before the re-morph itself

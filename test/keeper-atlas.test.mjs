@@ -50,7 +50,7 @@ test("off: a round touches nothing (no chain, wallet, state, log or send)", asyn
 test("off: keeper-src/entry.mjs reaches Atlas only behind the settings, and loads its SDK code only on demand", () => {
   const src = readFileSync(new URL("../keeper-src/entry.mjs", import.meta.url), "utf8");
   // the one call into a round, the report fields, the idle-SOL sweep and the start-up lines
-  assert.ok(src.includes("if (snOpt.on || dpOpt.on) { try { await atlasRound(SENT > sent0); }"));
+  assert.ok(src.includes("if ((snOpt.on || dpOpt.on) && !state.mid) { try { await atlasRound(SENT > sent0); }"));
   assert.equal(src.match(/atlasRound\(/g).length, 2, "defined once, called once");
   assert.ok(src.includes("sniper: snOpt.on ? sniperReport(") && src.includes("dlmmPro: dpOpt.on ? dlmmProReport("));
   assert.ok(src.includes("cfg.walletSolReserve != null && !snOpt.on && !dpOpt.on && Date.now()"));

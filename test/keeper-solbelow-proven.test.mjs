@@ -135,7 +135,7 @@ test("keeper wiring: the wallet is re-read after every main batch and after a st
   const ok = src.indexOf("if (sbOpt.on) sbSet(proveWallet(state.solBelow, { delta: sbTok(sbAfter) - sbTok(before), prevWal: sbRead.wal, other: sbOther, full: true }));");
   const okOpen = src.lastIndexOf("sbSet(commitOpen(state.solBelow, r.opened", ok);
   assert.ok(ok > 0 && okOpen > 0 && ok - okOpen < 600);
-  const bad = src.indexOf("if (sbOpt.on) sbSet(proveWallet(state.solBelow, { delta: sbTok(after) - sbTok(before), prevWal: sbRead.wal, other: sbOther, full: false }));");
+  const bad = src.indexOf("sbSet(proveWallet(state.solBelow, { delta: sbTok(after) - m.before.token, prevWal: m.sb.wal, other: m.sb.other, full: false }));");
   assert.ok(bad > src.indexOf("sbSet(commitFailed(state.solBelow, { anyWithdrawn: w.some("));
   // the offer still goes through offerPlan with the wallet less parked coin (unchanged expressions)
   assert.match(src, /sbPlan = offerPlan\(proj, \{ price: pos\.price, reoffer: sbOpt\.reoffer, walletCoin: before \? Math\.max\(0, ownCoin\(Number\(before\.token\) \|\| 0, state\) - proj\.parked\) : 0 \}\);/);

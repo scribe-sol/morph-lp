@@ -180,7 +180,7 @@ test("entry: the Backstop pool's re-centre waits too and moves part way; a resha
   assert.match(src, /const bpPg = pumpHold\(state\.pumpGuardBp,/);
   assert.match(src, /const bpWant = !bpSbHeld && \(state\.bpReshape \|\| \(off > Math\.max\(4, Math\.round\(bw \* 0\.3\)\) && !bpPg\.hold\)\) && done\.filter/);
   assert.match(src, /centerBinId: bpCentre, noScale: true/);
-  assert.match(src, /state = \{ \.\.\.state, bpCenter: bpCentre, bpReshape: false \};/);
+  assert.match(src, /state = \{ \.\.\.state, bpCenter: bpCentre, bpReshape: false, mid: null \};/);
   assert.match(src, /pumpGuard: pumpReport\(state\.pumpGuard, pgOpt\) \|\| undefined/);
 });
 

@@ -269,7 +269,7 @@ test("keeper wiring: every solBelow step is gated by sbOpt.on, the legs go throu
   const plan = src.indexOf("mainLegs = sendLegs("), build = src.indexOf('const ask = () => api("/api/rebalance"');
   assert.ok(plan > 0 && build > plan);
   // the ledger moves on only once the batch's first transaction has landed, and is saved (sbSet → saveState)
-  assert.match(src, /if \(i === 0\) \{ countIn\(\); if \(sbOpt\.on\) sbAbsorb\(\); \}/);
+  assert.match(src, /if \(i === 0\) \{ countIn\(counts\); if \(sbOpt\.on\) sbAbsorb\(state\.mid\.sb\); \} holdSaves = false; saveState\(state\);/);
   assert.match(src, /const sbSet = \(L\) => \{ state = \{ \.\.\.state, solBelow: \{ \.\.\.L, at: Date\.now\(\) \} \}; saveState\(state\); \};/);
   // every line that uses the mode's functions sits behind sbOpt.on (or gets sbOpt, which is a no-op when off)
   const uses = src.split("\n").filter((l) => /\b(absorb|offerPlan|commitOpen|commitFailed|park|reconcile|solOnlyLegs|sbWalletCoin|sbSet|sbSay|sbAbsorb|sbCheck|initLedger)\(/.test(l) && !/^\s*import /.test(l));
@@ -486,7 +486,7 @@ test("keeper wiring for A and B: gated by sbOpt.on, mode off runs the very same 
   assert.match(src, /const bpSbHeld = sbOpt\.on && !!state\.bpSolOnly && /);
   assert.match(src, /const bpWant = !bpSbHeld && \(state\.bpReshape \|\| /);
   // a stopped batch with nothing reported landed still takes in its reading (the withdraw may have landed)
-  assert.match(src, /if \(sbOpt\.on\) \{\s*if \(landed === 0\) sbAbsorb\(\);\s*const w = r\.kinds/);
+  assert.match(src, /else if \(sbOpt\.on && !m\.held && m\.sb\) \{\s*(\/\/[^\n]*\s*)*if \(sbOpt\.on && first\) sbAbsorb\(m\.sb\);\s*const w = m\.kinds/);
   // turned off after being on: the ledger's coin, snap and parked count are dropped (never offered on an old count)
   assert.match(src, /\} else if \(state\.solBelow \|\| state\.sbWall \|\| state\.bpSolOnly\) \{/);
   // redeploy: bought coin via offerPlan (empty, clean pool), Truth Card + report while it waits

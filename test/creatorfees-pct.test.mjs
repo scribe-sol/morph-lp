@@ -105,8 +105,8 @@ test("wired: API, keeper paths, settings page", () => {
   assert.match(k, /const wrap = venOpt\.on \|\| Number\(state\.cfKept\) > 0;/);
   // never moved to the Backstop / Fee Ladder pool, never a restore, never dust, never swept
   assert.equal(k.match(/after\.sol - before\.sol - cfKeptMain - llKept, after\.sol - 0\.1/g)?.length, 2);
-  assert.match(k, /after\.sol - before\.sol - llKept - \(claimFirst \? cfKeptMain : 0\)/);
-  assert.match(k, /if \(claimFirst && landed === 0 && cfKeptMain > 0\)/);
+  assert.match(src("keeper-src/midbatch.mjs"), /num\(after\.sol\) - m\.before\.sol - pos\(m\.llKept\) - \(claim \? pos\(m\.kept\) : 0\)/);
+  assert.match(k, /if \(first && m\.kinds\[0\] === "claim" && m\.kept > 0\)/); assert.match(k, /kept: cfKeptMain, llIn: llClaimed, llKept,/);
   assert.match(k, /after && \{ \.\.\.after, sol: after\.sol - cfKeptMain - llKept \}/);
   assert.match(k, /sweepableSol\(bal\.sol, Number\(cfg\.walletSolReserve\), state\.dust, kept\)/);
   const site = src("site/keeper.ts");
