@@ -9,13 +9,15 @@ import bs58 from "bs58";
 import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, createCloseAccountInstruction, getMint } from "@solana/spl-token";
 import { coinRefusal, TOKEN } from "../netlify/lib/token22.mjs";
-import { hostedMessage, guardianMessage, cleanHostedOptions, hostedGenome, SIGN_WINDOW_MS, ROUTER_MAX_POOLS, routerThin, routerPoolClosed } from "../netlify/lib/hosted.mjs";
+import { hostedMessage, guardianMessage, cleanHostedOptions, hostedGenome, hostedCaps, capRefusal, SIGN_WINDOW_MS, ROUTER_MAX_POOLS, routerThin, routerPoolClosed } from "../netlify/lib/hosted.mjs";
 import { solWallPolicy } from "../netlify/lib/solwall.mjs";
 import { volShapeSwarm } from "../netlify/lib/volswitch.mjs";
 // Evolution 2 risk genes for a dev's own coin (scripts/export-policy.mjs), bundled into the guardian program
 import coinPolicy from "../site/policy/coin.json" with { type: "json" };
+import launchPolicy from "../site/policy/launch.json" with { type: "json" };
+import { coinStage, marketPrice, startDecision, addReading, checkSyncTx, START, GRAD_PAIR, GRAD_SEND } from "../netlify/lib/gradstart.mjs";
 import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile, proIdlTag } from "./turnkey.mjs";
-import { payOutSharedFees } from "./sharedfees.mjs";
+import { payOutSharedFees, sharedFeeStatus } from "./sharedfees.mjs";
 import { SOL_MINT, P, DLMM_PRO } from "./policy.mjs";
 import { policyVersion, selftestFile, hostedFeatures } from "./selftest.mjs";
 import { withdrawSequence, closeDlmm } from "./withdraw.mjs";
@@ -72,6 +74,8 @@ export async function prepareArchive(rec, io) {
     if (rec.limitOrders === true) { const o = await io.orders(); if (o.length) left.push(n(o, "limit order")); }
     if (rec.dlmmPro === true) { const p = await io.pro(); if (p.length) left.push(n(p, "DLMM Pro position")); }
     if (left.length) return `No new keeper wallet was made: the old one still holds ${left.join(", ")}. Withdraw again first.`;
+    // pump.fun's fee sharing can't be pointed at another wallet, and an archived keeper wallet is never signed for again
+    if (await io.fees?.()) return "No new keeper wallet was made: this one receives your coin's pump.fun creator fees, and that can't be moved. Start it again without the new options.";
     await io.checks();
     return null;
   } catch (e) { return `No new keeper wallet was made: ${String(e?.message || e)}`; }
@@ -120,7 +124,7 @@ export function hostedEnabled(dir, cfg) {
  * settings hold only what the owner signed (genome, router, mix, solBelow, volShape). site / dir: the guardian's site and folder;
  * coinPolicy: the Evolution 2 genes for a dev's own coin.
  */
-export function hostedKeeperSettings(rec, { site, dir, coinPolicy = null }) {
+export function hostedKeeperSettings(rec, { site, dir, coinPolicy = null, launchPolicy = null }) {
   // SOL-only wall (opt-in, signed by the owner): its settings are fixed in netlify/lib/solwall.mjs, never the owner's or
   // the site's numbers. Off: nothing added, the same settings as before it existed.
   const wall = solWallPolicy(rec.settings?.solBelow === true);
@@ -149,7 +153,10 @@ export function hostedKeeperSettings(rec, { site, dir, coinPolicy = null }) {
     swarm: { enabled: true, generationMinutes: 60, netFitness: true, ...volShapeSwarm(rec.settings?.volShape === true) }, jarvis: { enabled: true },
     creatorFeesToPool: false, topUpAtSol: 0, marketMaker: { enabled: false }, backstopPool: rp.length ? { enabled: true, pool: rp[0] } : { enabled: false }, lastStand: { enabled: false },
     armor: { enabled: true, rangeRescue: true, rescuePerDay: 6, autoCompound: true, compoundAtSol: 0.03, compoundEveryHours: 3 },
-    launchArmor: { enabled: true }, feeLadder: { enabled: false }, auto: { enabled: true, locked: [] },
+    // a keeper that waited for its coin to graduate: its launch window opens at the graduation, not when the pool was made
+    // (and until its first positions are open it checks the pool's price itself, right before the money goes in: keeper-src/gradgate.mjs)
+    ...(rec.settings?.gradStart === true ? { launchGate: { offPct: START.poolOffPct } } : {}),
+    launchArmor: { enabled: true, ...(rec.grad?.startedAt > 0 ? { launchedAt: rec.grad.at, ...(launchPolicy?.armor || {}) } : {}) }, feeLadder: { enabled: false }, auto: { enabled: true, locked: [] },
     // pool economics: re-read every 6h; sets the next re-morph's width and side, never withdraws (keeper-src/econ.mjs)
     economics: { enabled: true }, economicsEveryHours: 6,
     // new SOL sent to the keeper wallet goes into the pool on the next re-morph (keeps a little for fees)
@@ -178,7 +185,8 @@ export function withAtlasRpc(settings, rpc) {
   return { ...settings, rpc };
 }
 
-export function startHosted({ dir, cfg, me, conn, say }) {
+// loadPool: only the tests pass their own
+export function startHosted({ dir, cfg, me, conn, say, loadPool = (pool) => DLMM.create(conn, new PublicKey(pool)) }) {
   const tk = loadTurnkeyKey(tkKeyFile(dir));
   const HDIR = join(dir, "hosted"); mkdirSync(HDIR, { recursive: true, mode: 0o700 });
   const recFile = (owner, pool) => join(HDIR, `${owner}_${pool}.json`);
@@ -232,6 +240,8 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     if (options.deposit) out.deposit = options.deposit;
     if (typeof options.solBelow === "boolean") out.solBelow = options.solBelow;
     if (typeof options.volShape === "boolean") out.volShape = options.volShape;
+    if (options.gradStart === true) out.gradStart = true;
+    if (options.gradGo === true) out.gradGo = true;
     if (typeof options.sniper === "boolean") out.sniper = options.sniper;
     if (options.dlmmPro) out.dlmmPro = options.dlmmPro;
     if (options.dlmmProOpen) out.dlmmProOpen = options.dlmmProOpen;
@@ -324,6 +334,11 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       const opts = signedOptions(k);
       const { limitOrders, proPool } = await atlasChecks(opts, { pool: k.pool, mintX, mintY, coin, coinProgram });
       const routerPools = await routerChecks(opts, { pool: k.pool, mintX, mintY, binStep, solReserve });
+      if (opts.gradStart) {
+        if (mintX !== coin || mintY !== SOL_MINT) throw new Error(GRAD_PAIR);
+        const st = await coinStage(conn, coin);
+        if (st.why) throw new Error(st.why);
+      }
       say(`hosted: making a Turnkey keeper wallet for ${k.owner.slice(0, 4)}… in ${k.pool.slice(0, 4)}…`);
       appendFileSync(join(HDIR, "journal.jsonl"), JSON.stringify({ step: "create", owner: k.owner, pool: k.pool, at: Date.now() }) + "\n", { mode: 0o600 });
       const w = await createKeeperWallet({ key: tk, orgId: cfg.turnkeyOrgId, owner: k.owner, pool: k.pool, mintX, mintY, coinProgram,
@@ -334,7 +349,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
       saveRec({ owner: k.owner, pool: k.pool, mintX, mintY, coin, coinProgram, decimals, ...w, ...(limitOrders ? { limitOrders: true } : {}), ...(proPool ? { dlmmPro: true, proPool } : {}),
         ...(routerPools.length ? { routerPools } : {}),
         createdAt: Date.now(), stopped: false, handled: at, settings: { ...kept, mix: opts.mix || "sol" } });
-      await report({ owner: k.owner, pool: k.pool, status: "ready", keeper: w.keeper, subOrgId: w.subOrgId, note: "Send SOL to your keeper wallet to start." });
+      await report({ owner: k.owner, pool: k.pool, status: "ready", keeper: w.keeper, subOrgId: w.subOrgId, note: opts.gradStart ? "Send SOL to your keeper wallet. It waits there until the coin graduates." : "Send SOL to your keeper wallet to start." });
     } catch (e) {
       // a half-made wallet is kept on record (never remade or reused automatically) so it can be checked by hand
       if (e.subOrgId) saveRec({ owner: k.owner, pool: k.pool, subOrgId: e.subOrgId, keeper: e.keeper || null, broken: true, error: String(e.message).slice(0, 200), createdAt: Date.now(), stopped: true, handled: at });
@@ -343,7 +358,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     }
   }
 
-  const settingsFor = (rec) => hostedKeeperSettings(rec, { site: cfg.site, dir, coinPolicy });
+  const settingsFor = (rec) => hostedKeeperSettings(rec, { site: cfg.site, dir, coinPolicy, launchPolicy });
 
   const writeSettings = (rec) => { const kdir = join(HDIR, rec.keeper); mkdirSync(kdir, { recursive: true, mode: 0o700 }); writeFileSync(join(kdir, "settings.json"), JSON.stringify(withAtlasRpc(settingsFor(rec), cfg.rpc), null, 2), { mode: 0o600 }); };
   // The keeper writes idle.json ({ at, until, pid }) when it starts waiting between rounds (keeper-src/entry.mjs main
@@ -375,6 +390,70 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     } catch { return true; }
   }
 
+  // ---- keepers waiting for their coin to graduate (netlify/lib/gradstart.mjs) ----
+  // Read in the background, so a slow answer never holds up the other keepers; the loop below only acts on what was read.
+  const grads = new Map(); // keeper -> { busy, readAt, funded, stage, at (first seen graduated), go (its owner pressed Start), samples, poolPrice, blocked, wait, syncs }
+  /** Whether its first positions are (or were) open: from then on it's a keeper like any other. The keeper notes it in its own
+   * state.json, which goes with a withdraw, so a later start is judged afresh. */
+  async function gradOpened(rec) {
+    try { if (JSON.parse(readFileSync(join(HDIR, rec.keeper, "state.json"), "utf8"))?.gradOpened === true) return true; } catch {}
+    return rec.grad?.startedAt > 0 && !kids.has(rec.keeper) && (await positionsOf(rec, rec.pool)).length > 0;
+  }
+  // since when it waits: made, or started again by its owner
+  const gradSince = (rec) => Math.max(Number(rec.createdAt) || 0, Number(rec.handled) || 0);
+  // while it waits: once a minute, every 4 minutes for a wallet nobody funded within 2 hours. Once its owner pressed Start:
+  // every round, slower while the market is too thin
+  function gradEvery(rec, g) {
+    if (!g.funded && Date.now() - gradSince(rec) > 2 * 3_600_000) return 240_000;
+    return g.go ? (g.wait === "thin" ? 120_000 : 20_000) : 60_000;
+  }
+  function gradRead(rec) {
+    const g = grads.get(rec.keeper) || { samples: [], at: rec.grad?.at || 0 };
+    grads.set(rec.keeper, g);
+    if ((rec.grad?.go > 0) !== !!g.go) { g.go = rec.grad?.go > 0; g.readAt = 0; } // (pressed just now: looked at right away)
+    if (g.busy || Date.now() - (g.readAt || 0) < gradEvery(rec, g)) return g;
+    g.busy = true; g.readAt = Date.now();
+    (async () => {
+      g.sol = (await conn.getBalance(new PublicKey(rec.keeper), "confirmed")) / 1e9;
+      g.funded = g.sol >= START.minKeeperSol;
+      const st = await coinStage(conn, rec.coin);
+      g.stage = st.stage;
+      if (st.stage !== "graduated") return;
+      if (!g.at) { g.at = Date.now(); say(`hosted: ${rec.coin.slice(0, 4)}… graduated; its keeper ${rec.keeper.slice(0, 4)}… can start when its owner says so`); }
+      if (!g.go || !g.funded) { g.samples = []; g.wait = "press"; return; } // nothing to judge yet
+      const m = await marketPrice(conn, { mint: rec.coin, pool: st.pool });
+      if (!m) return;
+      const dlmm = await loadPool(rec.pool);
+      g.poolPrice = Number((await dlmm.getActiveBin()).pricePerToken);
+      g.samples = addReading(g.samples, m, Date.now());
+      // everything else is ready and nobody has traded the Meteora pool to the market's price yet: moved there without a
+      // trade (Meteora lets anyone do that while no liquidity is in the way). The Guardian pays the network fee only.
+      g.wait = startDecision(g, Date.now()).wait;
+      if (g.wait !== "pool") g.blocked = false;
+      // (at most every 2 minutes and 20 times a day)
+      g.syncs = (g.syncs || []).filter((t) => Date.now() - t < 86_400_000);
+      if (g.wait === "pool" && g.syncs.length < 20 && Date.now() - (g.syncs.at(-1) || 0) > 120_000) {
+        const active = (await dlmm.getActiveBin()).binId;
+        g.blocked = !dlmm.canSyncWithMarketPrice(m.price, active);
+        if (!g.blocked && guardianKp) { g.syncs.push(Date.now()); await syncPool(rec, dlmm, m.price); }
+      }
+    })().catch((e) => say(`hosted: reading ${rec.coin.slice(0, 4)}…'s graduation: ${e.message}`)).finally(() => { g.busy = false; });
+    return g;
+  }
+  async function syncPool(rec, dlmm, price) {
+    const tx = await dlmm.syncWithMarketPrice(price, guardianKp.publicKey);
+    checkSyncTx(tx, { pool: rec.pool, payer: guardianKp.publicKey.toBase58() });
+    const bh = await conn.getLatestBlockhash("confirmed");
+    tx.recentBlockhash = bh.blockhash; tx.lastValidBlockHeight = bh.lastValidBlockHeight;
+    tx.sign(guardianKp);
+    const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: false, maxRetries: 3 });
+    const c = await conn.confirmTransaction({ signature: sig, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight }, "confirmed");
+    if (c?.value?.err) throw new Error(`price sync ${sig} failed on-chain`);
+    say(`hosted: moved the empty part of pool ${rec.pool.slice(0, 4)}… to the market price (${sig})`);
+  }
+
+  /** The keeper program on this server knows the price check a graduation start depends on (keeper-src/gradgate.mjs). */
+  const gateReady = () => { try { return readFileSync(join(dir, "keeper", "morph-keeper.mjs"), "utf8").includes("launchGate"); } catch { return false; } };
   function startKid(rec) {
     if (kids.has(rec.keeper)) return;
     const kdir = join(HDIR, rec.keeper); mkdirSync(kdir, { recursive: true, mode: 0o700 });
@@ -531,8 +610,8 @@ export function startHosted({ dir, cfg, me, conn, say }) {
   }
 
   async function tick() {
-    let list = [];
-    try { list = (await (await fetch(`${cfg.site}/api/hosted?guardian=1`)).json()).keepers || []; }
+    let list = [], caps = null;
+    try { const j = await (await fetch(`${cfg.site}/api/hosted?guardian=1`)).json(); list = j.keepers || []; caps = j.caps || hostedCaps(); }
     catch (e) { say(`hosted: couldn't read the list: ${e.message}`); return; }
     const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
     for (const k of list) {
@@ -564,6 +643,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
             },
             positions: async () => { const out = []; for (const pool of poolsOf(rec)) out.push(...(await positionsOf(rec, pool))); return out; },
             orders: () => ordersOf(rec), pro: () => proPositionsOf(rec),
+            fees: async () => (await sharedFeeStatus(conn, rec.coin, rec.keeper)).shared,
             checks: async () => { const m = await readPoolMints(k.pool); await atlasChecks(signedOptions(k), { pool: k.pool, ...m }); await routerChecks(signedOptions(k), { pool: k.pool, ...m }); },
           });
           if (why) { say(`hosted: keeper ${rec.keeper?.slice(0, 4)}… kept: ${why}`); await back(why); continue; }
@@ -576,13 +656,13 @@ export function startHosted({ dir, cfg, me, conn, say }) {
         const wAt = signedBy(k, "withdraw"), rAt = signedBy(k, "resume");
         // a withdraw that was asked for but is too old to act on: never start the keeper again because of it
         if (k.status === "withdrawing" && !wAt) {
-          rec = { ...rec, stopped: true, withdrawn: false }; saveRec(rec); await stopKid(rec.keeper);
+          rec = { ...rec, stopped: true, withdrawn: false, ...(rec.grad?.go ? { grad: { ...rec.grad, go: 0 } } : {}) }; saveRec(rec); await stopKid(rec.keeper);
           await report({ owner: rec.owner, pool: rec.pool, status: "failed", keeper: rec.keeper, note: "Your withdraw request expired before it finished. The keeper is stopped. Ask again to withdraw." });
           continue;
         }
         if (wAt && wAt > (rec.handled || 0) && !(rec.wFailAt === wAt && rec.wTries >= 3)) {
           // stop the keeper first and keep it stopped; the request counts as handled only once everything is home
-          rec = { ...rec, stopped: true, withdrawn: false }; saveRec(rec);
+          rec = { ...rec, stopped: true, withdrawn: false, ...(rec.grad?.go ? { grad: { ...rec.grad, go: 0 } } : {}) }; saveRec(rec);
           await stopKid(rec.keeper);
           // a Sniper order or DLMM Pro open the keeper sent just before it stopped can land for about a minute: such a
           // wallet's withdrawal waits for a later tick (the request stays good for 30 minutes), never holding up the
@@ -593,6 +673,8 @@ export function startHosted({ dir, cfg, me, conn, say }) {
             if (Date.now() - stoppedAt.get(rec.keeper) < SETTLE_MS) continue;
           }
           try {
+            // creator fees still at pump.fun for this wallet come along (whatever goes wrong there never holds up a withdraw)
+            if (rec.coin && guardianKp) await Promise.race([payOutSharedFees({ conn, mint: rec.coin, keeper: rec.keeper, payer: guardianKp }).catch((e) => say(`hosted: creator fees before a withdraw: ${e.message}`)), new Promise((r) => setTimeout(r, 20_000).unref?.())]);
             await withdrawAll(rec);
             // one-off DLMM Pro requests are done with: the keeper's memory of them goes with state.json below
             const { dlmmProOpen: _o, dlmmProClose: _c, ...settingsLeft } = rec.settings || {};
@@ -628,12 +710,16 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           // Pro (each once, by the request's time); the DLMM Pro pool is fixed at enroll. Anything else is dropped here.
           const sniperRefused = opts.sniper === true && rec.limitOrders !== true;
           if (rec.limitOrders !== true) delete opts.sniper;
+          const pressed = opts.gradGo === true && rec.settings?.gradStart === true;
+          delete opts.gradStart; delete opts.gradGo; // (chosen at enroll only; Start is kept in rec.grad)
           delete opts.dlmmPro; delete opts.routerPools; // (Router pools are fixed at enroll: rec.routerPools)
           const { proOpen, proClose, proRefused } = proRequests(rec, opts, rAt);
           delete opts.dlmmProOpen; delete opts.dlmmProClose;
           const sniperChanged = typeof opts.sniper === "boolean" && opts.sniper !== (rec.settings?.sniper === true);
           let settings = Object.keys(opts).length ? { ...(rec.settings || {}), ...opts } : rec.settings;
           if (proOpen || proClose) { const { dlmmProOpen: _o, dlmmProClose: _c, ...rest } = settings || {}; settings = { ...rest, ...(proOpen ? { dlmmProOpen: proOpen } : { dlmmProClose: proClose }) }; }
+          // the owner pressed Start on a keeper made before its coin graduated
+          if (pressed) rec = { ...rec, grad: { ...rec.grad, go: rAt } };
           rec = { ...rec, stopped: false, withdrawn: false, handled: rAt, settings, restartFor: running && (routerChanged || wallChanged) ? rAt : 0 }; saveRec(rec);
           // the volatility shape, the Sniper switch and DLMM Pro requests are read at the keeper's start too: restarted between rounds the same way
           if (running && (volChanged || sniperChanged || proOpen || proClose)) { rec = { ...rec, restartFor: rAt }; saveRec(rec); }
@@ -654,6 +740,8 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           ].filter(Boolean).join(" ") || null;
           if (running) { await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: resumeNote || "Running." }); noted = true; }
         }
+        // put away or withdrawn here, but the site never heard: said again, or its owner would send SOL to a keeper that never looks
+        if (rec.settings?.gradStart === true && rec.stopped && rec.withdrawn && k.status === "ready") await report({ owner: rec.owner, pool: rec.pool, status: "withdrawn", keeper: rec.keeper, note: "This keeper is stopped. Start it again any time." });
         // a router or SOL-only wall change waiting to be applied: restart only while the keeper waits between rounds,
         // never mid re-morph
         if (rec.restartFor && !rec.stopped) {
@@ -667,7 +755,34 @@ export function startHosted({ dir, cfg, me, conn, say }) {
         if (!rec.stopped && kids.has(rec.keeper) && rec.coin) payFees(rec); // pump.fun shared creator fees -> keeper wallet
         // it runs here but the site still lists it as waiting or stopped (a "running" report that got lost): said again
         if (!noted && !rec.stopped && kids.has(rec.keeper) && ["ready", "withdrawn"].includes(k.status)) await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: "Running." });
-        if (!rec.stopped && !kids.has(rec.keeper) && k.status !== "withdrawing" && !(await hasFunds(rec))) {
+        // chosen at enroll: this keeper starts only after its coin has graduated and its owner pressed Start. Checked at every start
+        // until its first positions are open; one that runs but hasn't opened yet still gets its pool's price moved
+        const waits = rec.settings?.gradStart === true && !rec.stopped && k.status !== "withdrawing" && !(await gradOpened(rec));
+        // started but not open yet, and the market has turned meanwhile: it goes back to waiting (stopped between rounds)
+        if (waits && kids.has(rec.keeper) && startDecision(gradRead(rec), Date.now()).wait === "thin" && keeperIdle(rec.keeper)) await stopKid(rec.keeper);
+        if (waits && !kids.has(rec.keeper) && !(await gradOpened(rec))) {
+          const g = gradRead(rec);
+          if (g.at && g.at !== rec.grad?.at) { rec = { ...rec, grad: { ...rec.grad, at: g.at } }; saveRec(rec); }
+          // nobody funded it for a week: put away like a withdrawn one (its owner can still start it again), so it isn't read forever
+          if (g.sol < 0.001 && Date.now() - gradSince(rec) > 7 * 86_400_000
+            && (await conn.getBalance(new PublicKey(rec.keeper), "confirmed").catch(() => 1e9)) < 1e6) { // (looked at again right now: g.sol can be minutes old)
+            rec = { ...rec, stopped: true, withdrawn: true, grad: { ...rec.grad, go: 0 } }; saveRec(rec); grads.delete(rec.keeper);
+            await report({ owner: rec.owner, pool: rec.pool, status: "withdrawn", keeper: rec.keeper, note: "Nothing was sent to this keeper wallet for a week, so it was put away. Start it again any time." });
+            continue;
+          }
+          const d = startDecision(g, Date.now());
+          // (its own record is the one asking for a place, so it isn't counted)
+          const full = d.go && g.funded === true && !!capRefusal(list.filter((x) => x !== k), rec.owner, caps);
+          if (!d.go || g.funded !== true || full) {
+            const note = !g.stage ? "Reading the coin's launch curve." : !g.funded ? GRAD_SEND : full ? "Graduated and ready. Waiting for a free place on Morph's servers." : d.note;
+            if (!g.stage && k.status === "ready" && k.note) continue; // (just started: what it said last still stands)
+            if (rec.coin) payFees(rec);
+            if (k.status !== "ready" || clean(note) !== k.note) await report({ owner: rec.owner, pool: rec.pool, status: "ready", keeper: rec.keeper, note });
+            continue;
+          }
+        }
+        if (rec.settings?.gradStart === true && waits && !kids.has(rec.keeper) && !gateReady()) { say("hosted: this keeper program can't check a pool's price before it opens; keepers waiting for a graduation don't start until it's updated"); continue; }
+        if (!waits && !rec.stopped && !kids.has(rec.keeper) && k.status !== "withdrawing" && !(await hasFunds(rec))) {
           // nothing in the keeper wallet yet: it stays "ready" (never "running") and is looked at again next tick. Shared
           // creator fees are still paid out to it: they can be its first deposit.
           if (rec.coin) payFees(rec);
@@ -675,7 +790,9 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           continue;
         }
         if (!rec.stopped && !kids.has(rec.keeper) && k.status !== "withdrawing") {
+          if (waits) { rec = { ...rec, grad: { ...rec.grad, startedAt: Date.now() } }; saveRec(rec); }
           startKid(rec);
+          if (waits) k.status = k.status === "running" ? k.status : "starting"; // (takes its place for the ones after it in this round)
           if (!noted && (k.status !== "running" || resumeNote)) await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: resumeNote || "Running." });
         }
       } catch (e) { say(`hosted: ${k.owner?.slice(0, 4)}…: ${e.message}`); }
