@@ -1,6 +1,6 @@
 // /bond: lock liquidity in a Morph Liquidity Bond (simple lock), see a bond, claim its fees, extend it,
 // and after unlock unwind and withdraw. The wallet only signs; this page sends to the cluster itself.
-import { connectWallet, toast, b64ToBytes, relay, signEachInOrder, freshenTx, siteBlockhash } from "./wallet";
+import { connectWallet, toast, b64ToBytes, relay, signEachInOrder, userRejected, unwindEach, unwindResult, freshenTx, siteBlockhash } from "./wallet";
 
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)!;
@@ -82,6 +82,7 @@ async function signAndSend(b64s: string[], say: (s: string) => void, keys: any[]
 
 const myBonds = (): string[] => { try { return JSON.parse(localStorage.getItem(`morph_bonds_${CLUSTER}`) || "[]"); } catch { return []; } };
 const remember = (b: string) => { try { localStorage.setItem(`morph_bonds_${CLUSTER}`, JSON.stringify([b, ...myBonds().filter((x) => x !== b)].slice(0, 20))); } catch {} };
+const forget = (a: string) => { try { localStorage.setItem(`morph_bonds_${CLUSTER}`, JSON.stringify(myBonds().filter((x) => x !== a))); } catch {} };
 
 async function connect() {
   const w = await connectWallet();
@@ -119,13 +120,14 @@ async function lock() {
     const keys = newKeys();
     const r = await api({ action: "create", dev: me, pool, lockDays: d, coin, sol, depthPct: Number(($("depth") as HTMLInputElement).value) || 25, positionKeys: pubs(keys) });
     bond = r.bond;
+    remember(bond); // before anything is sent: closing the page halfway must not lose the address
     out.textContent = `Approve ${r.txs.length} transactions in your wallet, one at a time (lock, place the shape, seal)…`;
     const sigs = await signAndSend(r.txs, (s) => (out.textContent = s), keys, r.placed || []);
-    remember(r.bond);
     out.innerHTML = `Locked and sealed. Bond <a href="${explorer("address", r.bond)}" target="_blank" rel="noopener">${esc(short(r.bond))}</a> · <a href="${explorer("tx", sigs[0])}" target="_blank" rel="noopener">lock transaction</a>.`;
   } catch (e: any) {
+    // declined before the first transaction was signed: nothing was made. Any other error may still have landed, so it's kept.
+    if (bond && userRejected(e) && !e.at) { forget(bond); bond = ""; }
     if (bond && (e?.at ?? 0) >= 1) {
-      remember(bond);
       out.innerHTML = `The bond was created, but placing the shape didn't finish (${esc(e.message)}). Open it below and press <b>Place and seal</b>.`;
     } else { out.textContent = ""; toast(esc(e?.message ?? e), "err", 15000); }
   }
@@ -146,31 +148,37 @@ async function view() {
   box.innerHTML = `<p class="mute">Reading the bond…</p>`;
   try {
     const s = current = await api({ action: "read", bond });
+    const unread = !s.positions; // the pool couldn't be read; the vault could
+    s.positions ||= [];
     const left = s.unlockAt - Date.now(), dd = Math.floor(left / 86_400_000), hh = Math.floor((left % 86_400_000) / 3_600_000);
     const fees = s.positions.reduce((t: any, p: any) => ({ x: t.x + p.feeX, y: t.y + p.feeY }), { x: 0, y: 0 });
     const pos = s.positions.map((p: any) => `<tr><td><a href="${explorer("address", p.address)}" target="_blank" rel="noopener">${esc(short(p.address))}</a></td><td>${p.lowerBinId} to ${p.upperBinId}</td><td>${fmt(p.x)}</td><td>${fmt(p.y)}</td></tr>`).join("");
     const isDev = me && me === s.dev;
+    const inPool = unread || s.positions.some((p: any) => p.x > 0 || p.y > 0 || p.feeX > 0 || p.feeY > 0);
     box.innerHTML = `
       <p><b class="badge">${s.sealed ? "Bonded · sealed" : "Bonded · not sealed yet"}</b> ${s.unlocked ? "<b>Unlocked.</b> The dev can take it back." : `Locked for ${s.lockDays} days: ${dd} days ${hh} hours left, unlocks ${esc(new Date(s.unlockAt).toLocaleString())}.`}</p>
       <dl class="kv"><dt>Dev</dt><dd>${esc(short(s.dev))}</dd><dt>Pool</dt><dd><a href="${explorer("address", s.pool)}" target="_blank" rel="noopener">${esc(short(s.pool))}</a></dd>
       <dt>Shape</dt><dd>${s.sealed ? "sealed: it can't change until unlock" : `not sealed yet: the dev can place what's in the vault until ${esc(new Date(s.placeUntil).toLocaleTimeString())}, then it seals itself`}</dd>
       <dt>In the vault</dt><dd>${fmt(s.vault.x)} X · ${fmt(s.vault.y)} Y</dd>
       <dt>Unclaimed fees</dt><dd>${fmt(fees.x)} X · ${fmt(fees.y)} Y (they go to the dev)</dd></dl>
-      ${pos ? `<table class="m"><thead><tr><th>Position (owned by the bond)</th><th>Bins</th><th>Token X</th><th>Token Y</th></tr></thead><tbody>${pos}</tbody></table>` : `<p class="mute">No positions in the pool yet.</p>`}
+      ${pos ? `<table class="m"><thead><tr><th>Position (owned by the bond)</th><th>Bins</th><th>Token X</th><th>Token Y</th></tr></thead><tbody>${pos}</tbody></table>` : `<p class="mute">${unread ? "The pool couldn't be read right now. Read again in a moment." : "No positions in the pool yet."}</p>`}
       <div class="acts">
         ${me && s.positions.length ? `<button class="btn" id="claim">Claim fees to the dev</button>` : ""}
         ${isDev && !s.sealed && !s.unlocked ? `<button class="btn" id="shape">Place and seal</button>` : ""}
         ${isDev ? `<span><input id="extdays" type="number" min="1" max="3650" step="1" placeholder="days" style="width:110px"> <button class="btn" id="extend">Extend the lock</button></span>` : ""}
-        ${isDev && s.unlocked && s.positions.length ? `<button class="btn" id="unwind">Pull everything into the vault</button>` : ""}
-        ${isDev && s.unlocked ? `<button class="btn primary" id="withdraw">Withdraw</button>` : ""}
+        ${isDev && s.unlocked && (unread || s.positions.length) ? `<button class="btn" id="unwind">Pull everything into the vault</button>` : ""}
+        ${isDev && s.unlocked ? (inPool ? `<p class="mute small">Withdraw opens once everything is out of the pool: press <b>Pull everything into the vault</b> first.</p><button class="btn" id="vaultonly">Withdraw only what's in the vault</button>` : `<button class="btn primary" id="withdraw">Withdraw</button>`) : ""}
       </div>
       ${!me ? `<p class="mute">Anyone can read a bond. Connect a wallet to claim its fees (they go to the dev) or, as the dev, to act on it.</p>` : ""}
       <p class="mute small" id="bondout"></p>`;
     document.getElementById("claim")?.addEventListener("click", () => act({ action: "claim", payer: me }, "Fees claimed to the dev"));
     document.getElementById("shape")?.addEventListener("click", () => act({ action: "shape", dev: me }, "Placed and sealed"));
     document.getElementById("extend")?.addEventListener("click", extend);
-    document.getElementById("unwind")?.addEventListener("click", () => act({ action: "unwind", dev: me }, "Everything is back in the vault"));
+    document.getElementById("unwind")?.addEventListener("click", unwind);
     document.getElementById("withdraw")?.addEventListener("click", () => act({ action: "withdraw", dev: me }, "Withdrawn to your wallet"));
+    document.getElementById("vaultonly")?.addEventListener("click", () => {
+      if (confirm("Withdraw only what's in the vault? Anything still in the pool (liquidity and unclaimed fees) stays there until you pull it out.")) act({ action: "withdraw", dev: me, vaultOnly: true }, "The vault is in your wallet. Anything still in the pool stays there");
+    });
   } catch (e: any) { box.innerHTML = `<p class="warn">${esc(e?.message ?? e)}</p>`; }
 }
 
@@ -185,6 +193,19 @@ async function act(body: any, label: string) {
     out.textContent = "Approve it in your wallet…";
     await signAndSend(r.txs || [r.tx], (s) => (out.textContent = s), keys, r.placed || []);
     toast(`${label}.`);
+    view();
+  } catch (e: any) { out.textContent = ""; toast(esc(e?.message ?? e), "err", 15000); }
+}
+// one position that won't come out must not hold up the others (unwindEach); pressing it again picks up what's left
+async function unwind() {
+  const out = $("bondout");
+  try {
+    out.textContent = "Building…";
+    const r = await api({ bond: current.bond, action: "unwind", dev: me });
+    if (!r.txs.length) { out.textContent = "Nothing to do."; return; }
+    const done = await unwindEach({ ...r, provider: wallet, owner: me, run: (tx: string, i: number) => signAndSend([tx], (t) => (out.textContent = `Step ${i + 1} of ${r.txs.length}: ${t}`)) });
+    const [text, kind] = unwindResult(done);
+    toast(esc(text), kind, 15000);
     view();
   } catch (e: any) { out.textContent = ""; toast(esc(e?.message ?? e), "err", 15000); }
 }

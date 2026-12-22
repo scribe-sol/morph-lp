@@ -168,6 +168,44 @@ export async function signEachInOrder({ provider, txs, send, owner = "", keys = 
   return sigs;
 }
 
+// ---------- taking a lock or bond out of the pool ----------
+/** The user said no in the wallet. @param {any} e */
+export const userRejected = (e) => e?.code === 4001;
+const saidNo = (e) => userRejected(e) || e?.code === 4100 || e?.code === 4900 || /user (rejected|denied|declined|cancell?ed)/i.test(String(e?.message ?? e));
+/**
+ * Runs an unwind's steps (kinds "remove"/"close", positions[i]: whose step it is) one at a time through `run`. A failed
+ * step doesn't stop the other positions; a position whose remove failed isn't closed. A "no" in the wallet, a lost
+ * wallet or another account stops everything.
+ * @param {{ provider: any, owner: string, txs: any[], kinds: string[], positions: string[], run: (tx: any, i: number) => Promise<any>,
+ *   settleMs?: number, sleep?: (ms: number) => Promise<any> }} o
+ * @returns {Promise<{ stuck: string[], unclosed: string[], stopped: string, why: string }>}
+ */
+export async function unwindEach({ provider, owner, txs, kinds, positions, run, settleMs = SETTLE_MS, sleep = pause }) {
+  const stuck = [], unclosed = [], start = liveAddress(provider);
+  let why = "";
+  for (let i = 0; i < txs.length; i++) {
+    if (stuck.includes(positions[i])) continue;
+    if (i > 0) await sleep(settleMs);
+    if (walletMoved(provider, owner) || liveAddress(provider) !== start) return { stuck, unclosed, stopped: "the wallet switched to another account", why };
+    try { await run(txs[i], i); } catch (e) {
+      const msg = String(e?.message ?? e);
+      if (saidNo(e)) return { stuck, unclosed, stopped: msg, why };
+      if (kinds[i] === "close") unclosed.push(positions[i]);
+      else { stuck.push(positions[i]); why ||= msg; }
+    }
+  }
+  return { stuck, unclosed, stopped: "", why };
+}
+/** What to tell the user after unwindEach. @param {{ stuck: string[], unclosed: string[], stopped: string, why: string }} r @returns {[string, "info" | "err"]} text, toast kind */
+export function unwindResult({ stuck, unclosed, stopped, why }) {
+  const again = 'Press "Pull everything into the vault" again to carry on.';
+  const n = (list) => `${list.length} position${list.length === 1 ? "" : "s"}`;
+  if (stopped) return [`Stopped: ${stopped}. ${again}`, "err"];
+  if (stuck.length) return [`${n(stuck)} couldn't be pulled out of the pool (${why}). Any others are in the vault. ${again}`, "err"];
+  if (unclosed.length) return [`Everything is back in the vault. ${n(unclosed)} left empty but not closed, which only holds back the rent. ${again}`, "info"];
+  return ["Everything is back in the vault.", "info"];
+}
+
 // ---------- the relay ----------
 /** POSTs serialized signed transactions to /api/send (it simulates, broadcasts and reports per transaction).
  *  Returns the raw Response: each page reads the answer its own way. @param {Uint8Array[]} raws @returns {Promise<Response>} */
