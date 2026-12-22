@@ -11,6 +11,7 @@ import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentIn
 import { coinRefusal, TOKEN } from "../netlify/lib/token22.mjs";
 import { hostedMessage, guardianMessage, cleanHostedOptions, hostedGenome, SIGN_WINDOW_MS, ROUTER_MAX_POOLS, routerThin, routerPoolClosed } from "../netlify/lib/hosted.mjs";
 import { solWallPolicy } from "../netlify/lib/solwall.mjs";
+import { volShapeSwarm } from "../netlify/lib/volswitch.mjs";
 // Evolution 2 risk genes for a dev's own coin (scripts/export-policy.mjs), bundled into the guardian program
 import coinPolicy from "../site/policy/coin.json" with { type: "json" };
 import { createKeeperWallet, loadTurnkeyKey, signTx, tkKeyFile, proIdlTag } from "./turnkey.mjs";
@@ -116,7 +117,7 @@ export function hostedEnabled(dir, cfg) {
 
 /**
  * settings.json for a hosted keeper (pure; tested in test/solwall-setting.test.mjs). rec: the guardian's record, whose
- * settings hold only what the owner signed (genome, router, mix, solBelow). site / dir: the guardian's site and folder;
+ * settings hold only what the owner signed (genome, router, mix, solBelow, volShape). site / dir: the guardian's site and folder;
  * coinPolicy: the Evolution 2 genes for a dev's own coin.
  */
 export function hostedKeeperSettings(rec, { site, dir, coinPolicy = null }) {
@@ -145,7 +146,7 @@ export function hostedKeeperSettings(rec, { site, dir, coinPolicy = null }) {
     ...(sniper ? { sniper } : {}),
     ...(pro && !sniper ? { dlmmPro: { enabled: true, pool: rec.proPool, maxRanges: HOSTED_PRO_MAX_RANGES, ...(proOpen ? { open: proOpen } : {}), ...(proClose ? { close: proClose } : {}) } } : {}),
     checkEverySeconds: 60, trigger: 0.6, maxReMorphsPerDay: 8, slippagePct: 1, // the downloadable keeper's defaults
-    swarm: { enabled: true, generationMinutes: 60, netFitness: true }, jarvis: { enabled: true },
+    swarm: { enabled: true, generationMinutes: 60, netFitness: true, ...volShapeSwarm(rec.settings?.volShape === true) }, jarvis: { enabled: true },
     creatorFeesToPool: false, topUpAtSol: 0, marketMaker: { enabled: false }, backstopPool: rp.length ? { enabled: true, pool: rp[0] } : { enabled: false }, lastStand: { enabled: false },
     armor: { enabled: true, rangeRescue: true, rescuePerDay: 6, autoCompound: true, compoundAtSol: 0.03, compoundEveryHours: 3 },
     launchArmor: { enabled: true }, feeLadder: { enabled: false }, auto: { enabled: true, locked: [] },
@@ -230,6 +231,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     if (options.mix) out.mix = options.mix;
     if (options.deposit) out.deposit = options.deposit;
     if (typeof options.solBelow === "boolean") out.solBelow = options.solBelow;
+    if (typeof options.volShape === "boolean") out.volShape = options.volShape;
     if (typeof options.sniper === "boolean") out.sniper = options.sniper;
     if (options.dlmmPro) out.dlmmPro = options.dlmmPro;
     if (options.dlmmProOpen) out.dlmmProOpen = options.dlmmProOpen;
@@ -619,6 +621,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           const opts = signedOptions(k), running = kids.has(rec.keeper);
           const routerChanged = typeof opts.router === "boolean" && opts.router !== (rec.settings?.router === true);
           const wallChanged = typeof opts.solBelow === "boolean" && opts.solBelow !== (rec.settings?.solBelow === true);
+          const volChanged = typeof opts.volShape === "boolean" && opts.volShape !== (rec.settings?.volShape === true);
           // a new deposit choice (mix / deposit) never restarts a running keeper: it goes into settings.json for the next start
           const mixChanged = !!opts.mix && opts.mix !== rec.settings?.mix;
           // Phase 8 (beta): the Sniper only on a wallet made with its rules; DLMM Pro requests only on one made with DLMM
@@ -632,16 +635,17 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           let settings = Object.keys(opts).length ? { ...(rec.settings || {}), ...opts } : rec.settings;
           if (proOpen || proClose) { const { dlmmProOpen: _o, dlmmProClose: _c, ...rest } = settings || {}; settings = { ...rest, ...(proOpen ? { dlmmProOpen: proOpen } : { dlmmProClose: proClose }) }; }
           rec = { ...rec, stopped: false, withdrawn: false, handled: rAt, settings, restartFor: running && (routerChanged || wallChanged) ? rAt : 0 }; saveRec(rec);
-          // the Sniper switch and DLMM Pro requests are read at the keeper's start too: restarted between rounds the same way
-          if (running && (sniperChanged || proOpen || proClose)) { rec = { ...rec, restartFor: rAt }; saveRec(rec); }
+          // the volatility shape, the Sniper switch and DLMM Pro requests are read at the keeper's start too: restarted between rounds the same way
+          if (running && (volChanged || sniperChanged || proOpen || proClose)) { rec = { ...rec, restartFor: rAt }; saveRec(rec); }
           // the settings file is brought up to date now, so any later start of this keeper uses what the owner chose
           if (running) writeSettings(rec);
           resumeNote = [
             routerChanged ? `Multi-pool Router ${opts.router ? "on" : "off"}${running ? ": the keeper restarts between rounds to apply it." : "."}` : null,
             wallChanged ? `SOL-only wall ${opts.solBelow ? "on" : "off"}${running ? ": applied at the keeper's next round." : "."}` : null,
+            volChanged ? `Volatility shape ${opts.volShape ? "on" : "off"}${running ? ", from the keeper's next re-morph." : "."}` : null,
             // notes are cut at 160 characters: the shorter genome line when the router line is there too
-            opts.genome ? (routerChanged || wallChanged ? "Genome saved for the next fresh Swarm; a running Swarm keeps its own shape." : "Genome saved: it seeds the Swarm the next time this keeper starts fresh; a running Swarm keeps evolving its own shape.") : null,
-            mixChanged && !routerChanged && !wallChanged && !opts.genome ? `Deposit choice saved: ${opts.mix === "sol" ? "SOL only" : opts.mix === "token" ? "tokens only" : "SOL + tokens"}.` : null,
+            opts.genome ? (routerChanged || wallChanged || volChanged ? "Genome saved for the next fresh Swarm; a running Swarm keeps its own shape." : "Genome saved: it seeds the Swarm the next time this keeper starts fresh; a running Swarm keeps evolving its own shape.") : null,
+            mixChanged && !routerChanged && !wallChanged && !volChanged && !opts.genome ? `Deposit choice saved: ${opts.mix === "sol" ? "SOL only" : opts.mix === "token" ? "tokens only" : "SOL + tokens"}.` : null,
             sniperRefused ? "This keeper wallet was made without the Sniper's rules. Withdraw, then press Start with the Sniper ticked: you get a new keeper wallet." : null,
             sniperChanged ? `Sniper (beta) ${opts.sniper ? "on" : "off: its open orders are cancelled back into the keeper wallet"}${running ? " at the keeper's next round." : "."}` : null,
             proRefused,
