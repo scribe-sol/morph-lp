@@ -5,6 +5,7 @@
 // (keeper-src/hostedsign.mjs), and the site offers the options only when Morph Guardian says it can take them
 // (netlify/lib/hosted.mjs).
 // Run: node --test test/hosted-atlas.test.mjs
+import { outDir, load as loadBuilt } from "./built.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
@@ -306,7 +307,7 @@ import { mkdirSync } from "node:fs";
 import { build } from "esbuild";
 import bs58 from "bs58";
 import { ATLAS_NOT_YET, SNIPER_NEEDS_NEW_WALLET } from "../netlify/lib/hosted.mjs";
-const OUT = "/tmp/hosted-atlas-test";
+const OUT = outDir("hosted-atlas-test");
 mkdirSync(OUT, { recursive: true });
 const mock = { name: "mocks", setup(b) {
   b.onResolve({ filter: /^@netlify\/blobs$/ }, () => ({ path: "blobs", namespace: "mock" }));
@@ -320,7 +321,7 @@ async function api(body) {
   if (!fn) {
     await build({ entryPoints: ["netlify/functions/hosted.mjs"], bundle: true, platform: "node", format: "esm", outfile: `${OUT}/hosted.mjs`, logLevel: "error",
       banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" }, plugins: [mock] });
-    fn = (await import(`${OUT}/hosted.mjs`)).default;
+    fn = (await loadBuilt(`${OUT}/hosted.mjs`)).default;
   }
   const r = await fn(new Request("https://x/api/hosted", { method: "POST", body: JSON.stringify(body) }));
   return { status: r.status, j: await r.json() };

@@ -1,5 +1,6 @@
 // node test/phase4-api.test.mjs — /api/genomes, /api/webhooks and webhook delivery from /api/swarm, with an in-memory
 // blob store and a fake fetch (offline: no network, no RPC)
+import { outDir, load as loadBuilt } from "./built.mjs";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -11,7 +12,7 @@ let n = 0; const t = async (name, f) => { await f(); n++; console.log("  ✓", n
 const W = Keypair.generate(), X = Keypair.generate(), P = Keypair.generate(), Q = Keypair.generate();
 const sign = (kp, text) => bs58.encode(ed25519.sign(new TextEncoder().encode(text), kp.secretKey.slice(0, 32)));
 const pk = (kp) => kp.publicKey.toBase58();
-mkdirSync("/tmp/p4test", { recursive: true });
+const OUT = outDir("p4test");
 const mock = { name: "mocks", setup(b) {
   b.onResolve({ filter: /^@netlify\/blobs$/ }, () => ({ path: "blobs", namespace: "mock" }));
   b.onLoad({ filter: /.*/, namespace: "mock" }, () => ({ contents: `const m = globalThis.__blobs ||= new Map(); export const getStore = ({ name }) => ({
@@ -21,9 +22,9 @@ const mock = { name: "mocks", setup(b) {
 } };
 const fns = {};
 for (const f of ["genomes", "webhooks", "swarm"]) {
-  await build({ entryPoints: [`netlify/functions/${f}.mjs`], bundle: true, platform: "node", format: "esm", outfile: `/tmp/p4test/${f}.mjs`, logLevel: "error",
+  await build({ entryPoints: [`netlify/functions/${f}.mjs`], bundle: true, platform: "node", format: "esm", outfile: `${OUT}/${f}.mjs`, logLevel: "error",
     banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" }, plugins: [mock] });
-  fns[f] = (await import(`/tmp/p4test/${f}.mjs`)).default;
+  fns[f] = (await loadBuilt(`${OUT}/${f}.mjs`)).default;
 }
 const call = async (f, method, body, q = "") => { const r = await fns[f](new Request(`https://x/api/${f}${q}`, { method, body: body ? JSON.stringify(body) : undefined })); return { status: r.status, j: r.status === 204 ? null : await r.json(), h: r.headers }; };
 const sent = [];

@@ -2,6 +2,7 @@
 // the server takes only true / false for it, the settings it writes are fixed (netlify/lib/solwall.mjs), and the
 // choice reaches the keeper's settings.json for hosted keepers (guardian-src/hosted.mjs hostedKeeperSettings) and the
 // self-run download (site/keeper.ts). Off: every settings file is exactly what it was before. Offline: no network, no RPC.
+import { outDir, load as loadBuilt } from "./built.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdirSync } from "node:fs";
@@ -146,7 +147,7 @@ test("guardian: the signed switch reaches the record and a change restarts a run
   assert.match(g, /if \(typeof options\.solBelow === "boolean"\) out\.solBelow = options\.solBelow;/, "signedOptions passes the signed switch on");
   assert.match(g, /const wallChanged = typeof opts\.solBelow === "boolean" && opts\.solBelow !== \(rec\.settings\?\.solBelow === true\);/);
   assert.match(g, /restartFor: running && \(routerChanged \|\| wallChanged\) \? rAt : 0/);
-  assert.match(g, /const settingsFor = \(rec\) => hostedKeeperSettings\(rec, \{ site: cfg\.site, dir, coinPolicy \}\);/);
+  assert.match(g, /const settingsFor = \(rec\) => hostedKeeperSettings\(rec, \{ site: cfg\.site, dir, coinPolicy, launchPolicy \}\);/);
   // the keeper does the switch-over itself once it starts with the wall on (the existing one-time "migrate" re-morph)
   const e = src("keeper-src/entry.mjs");
   assert.match(e, /const sbSwitch = !!sbOpt\.on && !state\.sbWall/);
@@ -154,7 +155,7 @@ test("guardian: the signed switch reaches the record and a change restarts a run
 });
 
 // ---------------- /api/hosted: the server refuses anything but a boolean, and never stores other fields ----------------
-const OUT = "/tmp/solwall-test";
+const OUT = outDir("solwall-test");
 mkdirSync(OUT, { recursive: true });
 const mock = { name: "mocks", setup(b) {
   b.onResolve({ filter: /^@netlify\/blobs$/ }, () => ({ path: "blobs", namespace: "mock" }));
@@ -168,7 +169,7 @@ async function api(body) {
   if (!hosted) {
     await build({ entryPoints: ["netlify/functions/hosted.mjs"], bundle: true, platform: "node", format: "esm", outfile: `${OUT}/hosted.mjs`, logLevel: "error",
       banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" }, plugins: [mock] });
-    hosted = (await import(`${OUT}/hosted.mjs`)).default;
+    hosted = (await loadBuilt(`${OUT}/hosted.mjs`)).default;
   }
   const r = await hosted(new Request("https://x/api/hosted", { method: "POST", body: JSON.stringify(body) }));
   return { status: r.status, j: await r.json() };

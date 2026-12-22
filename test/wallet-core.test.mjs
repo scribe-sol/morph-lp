@@ -244,8 +244,8 @@ test("which wallet: /run shows it in Start and the deposit confirm, follows a sw
   assert.ok(sign.indexOf("walletMoved(") > 0 && sign.indexOf("walletMoved(") < sign.indexOf("signHosted("), "Start / Withdraw / Resume check the account before signing");
   assert.match(run, /if \(wallet\?\.address !== me\) return;/, "a keeper list read for the old account is never shown for the new one");
   assert.ok(sign.indexOf("if (!wallet) throw") > 0 && sign.indexOf("if (!wallet) throw") < sign.indexOf("walletMoved("), "a disconnected wallet gets a plain message");
-  // every signHosted call on /run (Start/Withdraw/Resume, SOL-only wall, Sniper, DLMM Pro) checks the account first
+  // every signHosted call on /run (Start/Withdraw/Resume, Start after a graduation, SOL-only wall, Sniper, DLMM Pro) checks the account first
   const at = [...run.matchAll(/signHosted\(\{/g)].map((m) => m.index);
-  assert.equal(at.length, 5);
+  assert.equal(at.length, 6);
   for (const i of at) assert.match(run.slice(i - 400, i), /if \(walletMoved\(wallet\.provider, wallet\.address\)\) throw[^\n]*\n[^\n]*\n?[^\n]*\n?[^\n]*$/);
 });

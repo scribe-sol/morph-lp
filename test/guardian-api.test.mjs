@@ -1,4 +1,5 @@
 // node test/guardian-api.test.mjs — /api/guardian signature checks, with an in-memory blob store and a test guardian key
+import { outDir, load as loadBuilt } from "./built.mjs";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { readFileSync, mkdirSync } from "node:fs";
@@ -10,9 +11,9 @@ import { settingsMessage } from "../netlify/lib/guardian.mjs";
 let n = 0; const t = async (name, f) => { await f(); n++; console.log("  ✓", name); };
 const G = Keypair.generate(), W = Keypair.generate(), X = Keypair.generate();
 const sign = (kp, text) => bs58.encode(ed25519.sign(new TextEncoder().encode(text), kp.secretKey.slice(0, 32)));
-mkdirSync("/tmp/gtest", { recursive: true });
+const OUT = outDir("gtest");
 await build({
-  entryPoints: ["netlify/functions/guardian.mjs"], bundle: true, platform: "node", format: "esm", outfile: "/tmp/gtest/guardian.mjs", logLevel: "error", banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" },
+  entryPoints: ["netlify/functions/guardian.mjs"], bundle: true, platform: "node", format: "esm", outfile: `${OUT}/guardian.mjs`, logLevel: "error", banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" },
   plugins: [{ name: "mocks", setup(b) {
     b.onResolve({ filter: /^@netlify\/blobs$/ }, () => ({ path: "blobs", namespace: "mock" }));
     b.onLoad({ filter: /.*/, namespace: "mock" }, () => ({ contents: `const m = globalThis.__blobs ||= new Map(); export const getStore = ({ name }) => ({
@@ -20,7 +21,7 @@ await build({
     b.onLoad({ filter: /netlify[\\/]lib[\\/]guardian\.mjs$/ }, (a) => ({ contents: readFileSync(a.path, "utf8").replace(/GUARDIAN_PUBKEY = "[^"]*"/, `GUARDIAN_PUBKEY = "${G.publicKey.toBase58()}"`), loader: "js" }));
   } }],
 });
-const fn = (await import("/tmp/gtest/guardian.mjs")).default;
+const fn = (await loadBuilt(`${OUT}/guardian.mjs`)).default;
 const call = async (method, body, q = "") => { const r = await fn(new Request("https://x/api/guardian" + q, { method, body: body ? JSON.stringify(body) : undefined })); return { status: r.status, j: await r.json() }; };
 
 await t("beat signed by the guardian is stored, with its events per wallet", async () => {

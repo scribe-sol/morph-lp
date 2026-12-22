@@ -4,6 +4,7 @@
 // Backstop pool and its own transaction check takes no other pool (keeper-src/txguard.mjs guardPools), a withdraw or a
 // new keeper wallet reads every pool the policy names, and the site offers it only once Guardian 1.4.2+ reports "router".
 // Run: node --test test/hosted-router.test.mjs
+import { outDir, load as loadBuilt } from "./built.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync, readdirSync, mkdtempSync, existsSync } from "node:fs";
@@ -139,7 +140,7 @@ test("settings: a keeper wallet made with a Router pool runs it as its Backstop 
 });
 
 // ---------------- /api/hosted (Netlify blobs and the chain mocked) ----------------
-const OUT = "/tmp/hosted-router-test";
+const OUT = outDir("hosted-router-test");
 mkdirSync(OUT, { recursive: true });
 const GK = Keypair.generate();
 // the chain as the site sees it: globalThis.__rtChain = { [address]: { owner, x, y, solRes, rewards } }
@@ -168,7 +169,7 @@ async function call(req) {
   if (!fn) {
     await build({ entryPoints: ["netlify/functions/hosted.mjs"], bundle: true, platform: "node", format: "esm", outfile: `${OUT}/hosted.mjs`, logLevel: "error",
       banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" }, plugins: [mock] });
-    fn = (await import(`${OUT}/hosted.mjs`)).default;
+    fn = (await loadBuilt(`${OUT}/hosted.mjs`)).default;
   }
   const r = await fn(req);
   return { status: r.status, j: await r.json() };

@@ -1,6 +1,7 @@
 // Pressing "Run it on Morph's servers": runs the pages' own code (runHosted and showChoice from site/keeper.ts, runIt247
 // from site/app.ts, cut out of the files and compiled) with a fake page, a fake wallet and a fake site. Also /api/hosted's
 // cap and exact amounts, with Netlify blobs and the chain faked. Offline.
+import { outDir, load as loadBuilt } from "./built.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdirSync } from "node:fs";
@@ -210,7 +211,7 @@ test("/run: looks again every 30 s while a keeper's funds aren't settled, and st
   const code = cut(src("site/run.ts"), "const FUNDS_POLL_MS", "// The keeper cards, one per pool.");
   const next = async (o, status = "running") => {
     Object.assign(world, { keeperSol: 0, positions: 0, fundsDown: false, recs: [{ pool: POOL, mintX: MINT, mintY: SOL, status, keeper: status === "creating" ? null : KEEPER, settings: {} }] }, o);
-    let ms = null; await load(code, { ...flow, timer: 0, wallet: { address: OWNER }, setup: null, keepers: [], setSolWallReady() {}, setAtlasReady() {}, syncRouterBox() {}, renderMine() {}, setupTick: () => false, window: { setTimeout: (_f, t) => { ms = t; return 1; } } }, "{ refresh }").refresh(); return ms;
+    let ms = null; await load(code, { ...flow, timer: 0, wallet: { address: OWNER }, setup: null, keepers: [], setSolWallReady() {}, setAtlasReady() {}, syncRouterBox() {}, showOptions() {}, renderMine() {}, setupTick: () => false, window: { setTimeout: (_f, t) => { ms = t; return 1; } } }, "{ refresh }").refresh(); return ms;
   };
   assert.equal(await next({}), 30_000, "waiting for a deposit"); assert.equal(await next({ keeperSol: 1 }), 30_000, "on its way in"); assert.equal(await next({ fundsDown: true }), 30_000, "unread");
   assert.equal(await next({ positions: 3 }, "ready"), 30_000, "in, not reported running yet");
@@ -220,7 +221,7 @@ test("/run: looks again every 30 s while a keeper's funds aren't settled, and st
 test("/run: a read that fails keeps the card as it was (a typed amount stays), and it's read again; a changed keeper wallet starts fresh", async () => {
   Object.assign(world, { positions: 3, recs: [{ pool: POOL, mintX: MINT, mintY: SOL, status: "running", keeper: KEEPER, settings: {} }] });
   const shown = []; let ms = null;
-  const p = load(cut(src("site/run.ts"), "const FUNDS_POLL_MS", "// The keeper cards, one per pool."), { ...flow, timer: 0, wallet: { address: OWNER }, setup: null, keepers: [], setSolWallReady() {}, setAtlasReady() {}, syncRouterBox() {}, setupTick: () => false,
+  const p = load(cut(src("site/run.ts"), "const FUNDS_POLL_MS", "// The keeper cards, one per pool."), { ...flow, timer: 0, wallet: { address: OWNER }, setup: null, keepers: [], setSolWallReady() {}, setAtlasReady() {}, syncRouterBox() {}, showOptions() {}, setupTick: () => false,
     renderMine: (l) => shown.push(flow.statusView(l[0], null, null, Date.now(), l[0].funds).label), window: { setTimeout: (_f, t) => { ms = t; return 1; } } }, "{ refresh }");
   await p.refresh(); assert.equal(ms, null);
   world.fundsDown = true; await p.refresh(); await p.refresh();
@@ -318,7 +319,7 @@ test("/me: the links carry the pool, and one line leads to /run", () => {
 });
 
 // ---------------- /api/hosted ----------------
-const OUT = "/tmp/hosted-press-test"; mkdirSync(OUT, { recursive: true });
+const OUT = outDir("hosted-press-test"); mkdirSync(OUT, { recursive: true });
 const mock = { name: "mocks", setup(b) {
   b.onResolve({ filter: /^@netlify\/blobs$/ }, () => ({ path: "blobs", namespace: "mock" }));
   b.onResolve({ filter: /\/lib\/dlmm\.mjs$/ }, () => ({ path: "dlmm", namespace: "mock" }));
@@ -329,7 +330,7 @@ const mock = { name: "mocks", setup(b) {
   b.onLoad({ filter: /^dlmm$/, namespace: "mock" }, () => ({ contents: `import { PublicKey } from "@solana/web3.js"; export class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
     export const handle = (fn) => async (req) => { try { return new Response(JSON.stringify(await fn(req))); } catch (e) { return new Response(JSON.stringify({ error: e.message }), { status: e instanceof HttpError ? e.status : 502 }); } };
     const b58 = (s) => ({ toBase58: () => s }), T = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
-    export const connection = async () => ({ getBalance: async () => { const b = globalThis.__hpBal ?? 1e9; if (b === "down") throw new Error("rpc"); return b; }, getParsedTokenAccountsByOwner: async () => ({ value: globalThis.__hpCoin ? [{ account: { data: { parsed: { info: { tokenAmount: { amount: String(globalThis.__hpCoin) } } } } } }] : [] }), getLatestBlockhash: async () => ({ blockhash: "${KEEPER}" }), getParsedAccountInfo: async () => ({ value: { owner: new PublicKey(T), data: { parsed: { info: { decimals: 9 } } } } }) });
+    export const connection = async () => ({ getBalance: async () => { const b = globalThis.__hpBal ?? 1e9; if (b === "down") throw new Error("rpc"); return b; }, getParsedTokenAccountsByOwner: async () => ({ value: globalThis.__hpCoin ? [{ account: { data: { parsed: { info: { tokenAmount: { amount: String(globalThis.__hpCoin) } } } } } }] : [] }), getLatestBlockhash: async () => ({ blockhash: "${KEEPER}" }), getMultipleAccountsInfo: async (ks) => { if (globalThis.__hpAcc === "down") throw new Error("rpc"); return ks.map((k) => globalThis.__hpAcc?.[k.toBase58()] || null); }, getParsedAccountInfo: async () => ({ value: { owner: new PublicKey(T), data: { parsed: { info: { decimals: 9 } } } } }) });
     export const loadPool = async () => ({ dlmm: { tokenX: { publicKey: b58("${MINT}"), owner: b58(T), mint: {} }, tokenY: { publicKey: b58("${SOL}"), owner: b58(T), mint: {} } } });
     export const withPriority = (tx) => tx;`, loader: "js", resolveDir: process.cwd() }));
 } };
@@ -337,7 +338,7 @@ let fn = null;
 async function call(q, body) {
   if (!fn) {
     await build({ entryPoints: ["netlify/functions/hosted.mjs"], bundle: true, platform: "node", format: "esm", outfile: `${OUT}/hosted.mjs`, logLevel: "error", banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" }, plugins: [mock] });
-    fn = (await import(`${OUT}/hosted.mjs`)).default;
+    fn = (await loadBuilt(`${OUT}/hosted.mjs`)).default;
   }
   const r = await fn(new Request(`https://x/api/hosted${q}`, body ? { method: "POST", body: JSON.stringify(body) } : {}));
   return { status: r.status, j: await r.json() };
@@ -448,4 +449,30 @@ test("deposit amounts: a 9-decimal coin goes out to the last unit, and more deci
   assert.equal(a.lamports, 600000000n); assert.equal(a.units, 16777217123456789n);
   assert.notEqual(BigInt(Math.round(16777217.123456789 * 1e9)), a.units, "what rounding would have sent");
   for (const [q, m] of [["sol=0.0000000001", /9 decimal/], ["coin=1.0000000001", /9 decimal/], ["sol=1e-7", /plain number/], ["sol=-1", /plain number/], ["coin=99999999999999999999", /too big/], ["sol=0&coin=0.0", /Set an amount/]]) { const x = await dep(q); assert.equal(x.status, 400, q); assert.match(x.j.error, m); }
+});
+
+test("start at graduation: enroll only, once Morph Guardian knows it, on a coin with a launch curve; it waits without a place even when the servers are full", async () => {
+  const { pumpCurvePda, PROGRAM_OF } = await import("../netlify/lib/venues.mjs");
+  const curve = Buffer.alloc(151); Buffer.from([23, 183, 248, 55, 96, 216, 172, 96]).copy(curve); curve.writeBigUInt64LE(1n, 8);
+  const k = Keypair.generate(), owner = k.publicKey.toBase58(), pool = pk(), opts = { mix: "sol", gradStart: true }, beat = (version) => blobs().set("guardian/beat", JSON.stringify({ at: Date.now(), version, features: [] }));
+  full(4); globalThis.__hpBal = 1e9; globalThis.__hpAcc = { [pumpCurvePda(MINT)]: { owner: new PublicKey(PROGRAM_OF.pumpfun), data: curve } };
+  beat("1.5.0"); let r = await ask(k, pool, "enroll", opts); assert.equal(r.status, 409); assert.match(r.j.error, /isn't available yet/); assert.equal((await call(`?owner=${owner}`)).j.grad, false);
+  beat("1.6.0"); assert.equal((await call(`?places=${pool}&owner=${owner}`)).j.full, HOSTED_FULL); assert.equal((await call(`?places=${pool}&owner=${owner}&grad=1`)).j.full, null);
+  const acc = globalThis.__hpAcc; globalThis.__hpAcc = {}; r = await ask(k, pool, "enroll", opts); assert.equal(r.status, 400); assert.match(r.j.error, /launch curve/);
+  globalThis.__hpAcc = "down"; assert.equal((await ask(k, pool, "enroll", opts)).status, 503); assert.ok(!blobs().has(`hosted/${owner}:${pool}`), "nothing stored");
+  globalThis.__hpAcc = acc; r = await ask(k, pool, "enroll", opts); assert.equal(r.status, 200); assert.equal(r.j.keeper.settings.gradStart, true); assert.equal(r.j.keeper.status, "creating");
+  assert.ok((await call("?guardian=1")).j.caps.total === 4);
+  // the signed line is what the guardian checks: the same request without it doesn't carry its signature
+  const rec = JSON.parse(blobs().get(`hosted/${owner}:${pool}`)); assert.equal(rec.signed.gradStart, true);
+  // pressing Start: only on a waiting keeper, only once the coin has graduated; a withdraw takes it back
+  const at = (o) => blobs().set(`hosted/${owner}:${pool}`, JSON.stringify({ ...rec, signed: null, keeper: pk(), status: "ready", ...o })), now = () => JSON.parse(blobs().get(`hosted/${owner}:${pool}`)).settings;
+  at(); r = await ask(k, pool, "resume", { gradGo: true }); assert.equal(r.status, 409); assert.match(r.j.error, /hasn't graduated/); assert.equal(now().gradGo, undefined);
+  at({ settings: { mix: "sol" } }); assert.equal((await ask(k, pool, "resume", { gradGo: true })).status, 400);
+  at({ status: "withdrawn" }); assert.equal((await ask(k, pool, "resume", { gradGo: true })).status, 409);
+  at({ settings: { ...rec.settings, gradGo: true } }); r = await ask(k, pool, "resume", { volShape: true }); assert.equal(r.status, 200); assert.equal(now().gradGo, true, "a switch right after Start doesn't take it back");
+  r = await ask(k, pool, "withdraw", {}); assert.equal(r.status, 200); assert.equal(now().gradGo, undefined); assert.equal(now().gradStart, true);
+  // a keeper that exists can't be switched to it; a normal one still needs a place
+  blobs().set(`hosted/${owner}:${pool}`, JSON.stringify({ ...rec, status: "ready", keeper: KEEPER })); await new Promise((x) => setTimeout(x, 2));
+  assert.equal((await ask(k, pool, "resume", opts)).status, 400); assert.equal((await ask(Keypair.generate(), pk())).status, 429);
+  globalThis.__hpAcc = null;
 });

@@ -60,7 +60,7 @@ test("the pages: off unless ticked, hidden on /run until the guardian knows it",
   assert.match(k, /\.\.\.volShapeSwarm\(kc\("ks-vol", false\)\)/);
   assert.match(src("site/docs.html"), /<h2 id="vol-shape">/);
   // the guardian reads only the newest signed request: every switch change carries the keeper's other switches too
-  assert.equal((run.match(/cleanHostedOptions\(\{ \.\.\.switchesOf\(pool\), /g) || []).length, 4);
+  assert.equal((run.match(/cleanHostedOptions\(\{ \.\.\.switchesOf\(pool\), /g) || []).length, 5);
   assert.match(run, /if \(!fresh\) Object\.assign\(out, switchesOf\(pool\)\);/);
 });
 

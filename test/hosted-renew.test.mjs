@@ -2,6 +2,7 @@
 // guardian-src/hosted.mjs canArchive): only for a keeper stopped with everything sent back, only when the request asks
 // for the Sniper or DLMM Pro, the old record kept in `old` (listed, never run), and a guardian that knows to archive.
 // Run: node --test test/hosted-renew.test.mjs
+import { outDir, load as loadBuilt } from "./built.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync, readdirSync, mkdtempSync, renameSync } from "node:fs";
@@ -69,11 +70,11 @@ test("guardian: archived record is renamed out of the way (never loaded, run or 
   const g = readFileSync(new URL("../guardian-src/guardian.mjs", import.meta.url), "utf8").match(/const VERSION = "([^"]+)";/)[1];
   assert.ok(versionAtLeast(g, NEW_WALLET_GUARDIAN), "the site waits for this guardian version");
   assert.ok(versionAtLeast(g, ROUTER_GUARDIAN), "the site's Router gate waits for this guardian version");
-  assert.equal(g, "1.5.0", "unfunded keepers stay ready (shown in its log and on the site's heartbeat)");
+  assert.equal(g, "1.6.0", "unfunded keepers stay ready (shown in its log and on the site's heartbeat)");
 });
 
 // ---------------- /api/hosted (Netlify blobs and the chain mocked) ----------------
-const OUT = "/tmp/hosted-renew-test";
+const OUT = outDir("hosted-renew-test");
 mkdirSync(OUT, { recursive: true });
 // an open DLMM Pro pool account (no extensions, adding on), so the enroll access check lets it through
 const proCoder = proClient(new Connection("http://127.0.0.1:1")).program.coder.accounts;
@@ -100,7 +101,7 @@ async function call(req) {
   if (!fn) {
     await build({ entryPoints: ["netlify/functions/hosted.mjs"], bundle: true, platform: "node", format: "esm", outfile: `${OUT}/hosted.mjs`, logLevel: "error",
       banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" }, plugins: [mock] });
-    fn = (await import(`${OUT}/hosted.mjs`)).default;
+    fn = (await loadBuilt(`${OUT}/hosted.mjs`)).default;
   }
   const r = await fn(req);
   return { status: r.status, j: await r.json() };
@@ -264,6 +265,8 @@ test("guardian prepareArchive: refused while the old keeper wallet holds SOL, a 
     assert.ok(!x.seen.includes("checks"));
   }
   assert.match(await prepareArchive(lo, io({ balance: 1e9, orders: [{}], pro: [{}] }).io), /holds 1 SOL, 1 limit order, 1 DLMM Pro position\./);
+  // a wallet that gets the coin's pump.fun creator fees is never put aside: they can't be moved to a new one
+  assert.match(await prepareArchive(lo, { ...io().io, fees: async () => true }), /creator fees, and that can't be moved/); assert.equal(await prepareArchive(lo, { ...io().io, fees: async () => false }), null);
   // a read that fails, or a check the new wallet would fail: refused too
   assert.equal(await prepareArchive(lo, io({ positions: new Error("couldn't read the keeper's positions (502)") }).io), "No new keeper wallet was made: couldn't read the keeper's positions (502)");
   assert.equal(await prepareArchive(lo, io({ checks: new Error("this pool doesn't take limit orders, so the Sniper can't run on it") }).io), "No new keeper wallet was made: this pool doesn't take limit orders, so the Sniper can't run on it");
