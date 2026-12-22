@@ -1,6 +1,7 @@
 // POST /api/lock — Morph Evolving Lock transactions, built unsigned for the wallet that signs them.
 // Same flow as /api/bond (create = lock, place the shape, seal), plus a keeper that may reshape under the ratchet.
 //   { action: "programs" }                                                              -> where the Lock is deployed
+//   { action: "ready",    cluster, pool }                                               -> whether a lock can be placed in that pool now, and why not
 //   { action: "read",     cluster, lock }                                               -> the lock, its positions and vault, and whether the program is immutable
 //   { action: "create",   cluster, dev, pool, lockDays (0 = permanent), keeper?, coin, sol, depthPct?, id?, positionKeys? }
 //   { action: "shape",    cluster, lock, dev, depthPct?, positionKeys? }                 -> place what's in the vault, seal
@@ -14,6 +15,7 @@ import { createAssociatedTokenAccountIdempotentInstruction, createCloseAccountIn
 import { connection, DLMM, handle, HttpError, pubkey, withPriority } from "../lib/dlmm.mjs";
 import * as B from "../lib/bond.mjs";
 import * as L from "../lib/lock.mjs";
+import { lockReady } from "../lib/lock-ready.mjs";
 
 const b64 = (t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
 
@@ -56,12 +58,18 @@ export default handle(async (req) => {
     return { statuses: r.value.map((s) => (s ? { err: s.err, confirmationStatus: s.confirmationStatus } : null)) };
   }
 
+  if (q.action === "ready") {
+    const dlmm = await pool(conn, cluster, pubkey(q.pool, "pool"));
+    return { cluster, pool: q.pool, ...lockReady(dlmm.lbPair) };
+  }
+
   if (q.action === "create") {
     const dev = pubkey(q.dev, "dev wallet"), poolKey = pubkey(q.pool, "pool");
     const lockDays = lockDaysOf(q.lockDays), keeper = keeperOf(q.keeper);
     const positionKeys = positionKeysOf(q.positionKeys, dev);
     const dlmm = await pool(conn, cluster, poolKey);
-    if (!L.placeableNow(dlmm.lbPair)) throw new HttpError(400, `${L.PRICE_MOVED_MSG} Nothing was created; try again in a few minutes.`);
+    const can = lockReady(dlmm.lbPair);
+    if (!can.ready) throw new HttpError(400, `${can.message} Nothing was created; try again ${can.why === "new" ? "after that" : "in a few minutes"}.`);
     const mintX = dlmm.tokenX.publicKey, mintY = dlmm.tokenY.publicKey, px = dlmm.tokenX.owner, py = dlmm.tokenY.owner;
     const solIsX = mintX.equals(NATIVE_MINT), solIsY = mintY.equals(NATIVE_MINT);
     if (!solIsX && !solIsY) throw new HttpError(400, "Evolving Locks are for coin/SOL pools");

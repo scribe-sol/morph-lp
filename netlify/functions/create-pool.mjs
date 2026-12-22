@@ -3,6 +3,7 @@
 // starting at `price` (token Y per token X). Anyone can create one: unlike the "customizable" pool type,
 // the creator does not have to hold the token. Fee comes from Meteora's presets for that bin step
 // (the closest one to feeBps). Returns it unsigned plus the pool address, or { exists: true, pool }.
+// check: true only answers whether such a pool exists.
 import BN from "bn.js";
 import { PublicKey } from "@solana/web3.js";
 import { connection, DLMM, handle, HttpError, pubkey, LBCLMM_PROGRAM_IDS, deriveLbPairWithPresetParamWithIndexKey } from "../lib/dlmm.mjs";
@@ -50,6 +51,7 @@ export default handle(async (req) => {
     const [pair] = deriveLbPairWithPresetParamWithIndexKey(p.key, mintX, mintY, programId);
     if (await conn.getAccountInfo(pair)) return { exists: true, pool: pair.toBase58(), feeBps: p.feeBps };
   }
+  if (b.check) return { exists: false }; // only asked whether there is one: nothing is built
   const preset = list[0];
   const [pool] = deriveLbPairWithPresetParamWithIndexKey(preset.key, mintX, mintY, programId);
 
