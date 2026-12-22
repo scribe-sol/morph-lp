@@ -36,6 +36,7 @@ import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDu
 import { policyOpts, policyStep, policyRemorphed, policyReport, describePolicy } from "./policy.mjs";
 import { remorphOpts, initRemorph, seedLifetime, remorphGate, gateWithRescue, remorphWiden, recordRemorph, recordFailed, recordBlocked, tickOut, batchCost, shapeGeometry, anchorFrom, wallAbove, remorphReport, describeRemorph } from "./remorph.mjs";
 import { legsForHeld } from "../netlify/lib/mix.mjs";
+import { gateOpt, gateWhy, GATE_LATER } from "./gradgate.mjs";
 import { sniperKeeperOpts, describeSniperKeeper, sniperRound, withBackoff } from "./sniperrun.mjs";
 import { sniperReport } from "./sniper.mjs";
 import { dlmmProKeeperOpts, describeDlmmPro, dlmmProRound, dlmmProReport } from "./dlmmprorun.mjs";
@@ -628,6 +629,15 @@ async function main() {
     } catch { /* paper only: never into the main loop */ }
   }
 
+  // A keeper that waited for its coin's graduation: nothing goes into the empty pool unless its price is the market's
+  // (keeper-src/gradgate.mjs), and later re-morphs and put-backs only near it. Off for every other keeper.
+  const gateOn = () => gateOpt(cfg) > 0, gatePct = () => (state.gradOpened ? GATE_LATER : gateOpt(cfg));
+  const gateMarket = async () => (await api(`/api/grad?mint=${cfg.coin}&market=1`)).market;
+  const openGate = async (builtBin = null) => {
+    const [p, market] = await Promise.all([api(`/api/positions?pool=${cfg.pool}&owner=${me}&fresh=${Date.now()}`), gateMarket()]);
+    return gateWhy({ pos: p, market, offPct: gatePct(), builtBin });
+  };
+
   // Put the liquidity back if a re-morph stopped after pulling it (or the pool is empty for any reason). first: a hosted
   // keeper's first deposit (only the log line differs).
   async function redeploy(pos, first = false) {
@@ -684,11 +694,11 @@ async function main() {
     // some land, the bought coin they put in stays the ledger's (in the pool), never parked as well
     if (sbOpt.on) sbSet(commitFailed(sbL0, { anyWithdrawn: true, allWithdrawn: true, openedLanded: [], openedMaybe: { amountX: legsAmt.reduce((t, l) => t + l.amountX, 0), amountY: legsAmt.reduce((t, l) => t + l.amountY, 0) } }));
     say(`${first ? "Opening the pool positions" : "Putting the liquidity back"}: ${solIn.toFixed(4)} SOL${coin > 0 ? ` + ${coin.toFixed(2)} coin` : ""} in ${legsAmt.length} pieces...`);
-    let txs, plan = [];
+    let txs, plan = [], builtBin = null;
     try {
       const build = async () => {
         const b = await api("/api/build", { pool: cfg.pool, user: me, slippagePct: 2, legs: legsAmt });
-        txs = b.txs.map((t) => Transaction.from(Buffer.from(t, "base64")));
+        txs = b.txs.map((t) => Transaction.from(Buffer.from(t, "base64"))); builtBin = Number.isInteger(b.activeBinId) ? b.activeBinId : NaN;
         plan = txs.map((_, i) => legsAmt[b.legIndex?.[i] ?? i]).map((l, i) => ({ sol: l.amountY, coin: sbOpt.on ? 0 : l.amountX, at: b.positions?.[i] }));
         return affordOpens({ wallet: bal.sol, opens: txs.length, binArrays: newArrays(txs), solOut: legsAmt.reduce((t, l) => t + l.amountY, 0), feesSol: costOf(txs).networkSol });
       };
@@ -698,6 +708,8 @@ async function main() {
       if (!af.ok) throw Object.assign(new Error("not enough SOL"), { add: af.add });
       // every transaction is checked before any is sent, so a refusal never leaves the shape half put back
       for (const tx of txs) { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
+      // still the market's price, in the very bin these were built for (each open allows a few bins from there, no more)
+      if (gateOn()) { const no = await openGate(txs.length ? builtBin : null).catch(() => gateWhy({})); if (no) throw Object.assign(new Error(no), { gate: no }); }
       // saved before the first one goes: if this stops anywhere (a failed or unanswered send, a crash), the next round knows
       // what went in (landed, or found in the pool) and puts back only the rest (afford.mjs putBackLeft)
       const left = (n) => { state = { ...state, restore: { sol: plan.slice(n).reduce((t, l) => t + l.sol, 0), coin: plan.slice(n).reduce((t, l) => t + l.coin, 0), plan, landed: n, put: { sol: solIn, coin: sbOpt.on ? 0 : coin }, wallet: { sol: bal.sol, token: Number(bal.token) || 0 }, at: Date.now() } }; saveState(state); };
@@ -710,6 +722,7 @@ async function main() {
       // SOL-only wall: the wallet is read again, so bought coin whose open never landed (or was never built or sent) is
       // still proven to be there
       if (sbOpt.on) { const a2 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null); sbSet(proveWallet(state.solBelow, { delta: sbTok(a2) - sbTok(bal), prevWal: sbL0.wal, other: 0, full: false })); }
+      if (e.gate) { say(e.gate); return; } // nothing was sent
       if (e.add) { noSol(e.add); return; } // nothing was sent; it looks again next round
       backOff();
       throw new Error(`${e.message} (putting the liquidity back tries again ${backOffIn()})`);
@@ -1035,8 +1048,11 @@ async function main() {
       await retune();
       const pos = await api(`/api/positions?pool=${cfg.pool}&owner=${me}`);
       const s = pos.summary;
+      let gateNo = null;
+      if (s && gateOn() && !state.gradOpened) { state = { ...state, gradOpened: true }; saveState(state); }
       if (wsOpt.on) wsRound(pos);
       if (state.mid && !(await recoverBatch())) { /* a cut-off re-morph isn't settled yet: nothing else moves money before it is */ }
+      else if (!s && gateOn() && (gateNo = await openGate().catch(() => gateWhy({})))) say(gateNo);
       else if (!s && key.hosted && !(state.legs?.length && (state.sol > 0 || state.coin > 0))) await hostedFirstDeploy(pos);
       else if (!s) await redeploy(pos);
       else {
@@ -1896,6 +1912,8 @@ async function main() {
           // re-morph put the same amount in again from the owner's own SOL. Given back below only if no open was tried.
           // (in one write with the note of this batch, below: a keeper closed partway finds the money again)
           if (state.mid) throw waits();
+          // a keeper started at a graduation: never re-morphed around a price that isn't the coin's market price
+          if (gateOn()) { const no = gateWhy({ pos: { price: r.price }, market: await gateMarket().catch(() => null), offPct: GATE_LATER }); if (no) { puttingBack = false; say(no); break remorphRun; } }
           booking = structuredClone(state); holdSaves = true;
           if (llClaimed > 0) { const w = { ...state.restore, sol: Math.max(0, state.restore.sol - llClaimed) }; state = { ...state, restore: restoring || w.sol > 1e-9 || w.coin > 0 ? w : null }; }
           if (dustIn.sol > 0 || dustIn.coin > 0) state = { ...state, dust: subDust(state.dust, dustIn) };
