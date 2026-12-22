@@ -11,10 +11,10 @@
 //   { action: "extend",   cluster, bond, dev, lockDays }                         -> tx for the dev's wallet
 //   { action: "claim",    cluster, bond, payer }                                 -> txs anyone can send; fees go to the dev
 //   { action: "unwind",   cluster, bond, dev }                                   -> txs after unlock: positions back to the vault
-//   { action: "withdraw", cluster, bond, dev }                                   -> tx after unlock: vault back to the dev
+//   { action: "withdraw", cluster, bond, dev, vaultOnly? }                          -> tx after unlock: vault back to the dev
 // cluster: "devnet" or "mainnet-beta".
 import { Connection, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
-import { createAssociatedTokenAccountIdempotentInstruction, createSyncNativeInstruction, getAssociatedTokenAddressSync, NATIVE_MINT } from "@solana/spl-token";
+import { createAssociatedTokenAccountIdempotentInstruction, createCloseAccountInstruction, createSyncNativeInstruction, getAssociatedTokenAddressSync, NATIVE_MINT } from "@solana/spl-token";
 import { connection, DLMM, handle, HttpError, pubkey, withPriority } from "../lib/dlmm.mjs";
 import * as B from "../lib/bond.mjs";
 
@@ -92,27 +92,29 @@ export default handle(async (req) => {
 
   const bondKey = pubkey(q.bond, "bond");
   const b = await B.readBond(conn, program, bondKey).catch((e) => { throw new HttpError(404, e.message); });
-  const dlmm = await pool(conn, cluster, b.lbPair);
-  const px = dlmm.tokenX.owner, py = dlmm.tokenY.owner;
+  // vaultOnly: the way out of the vault that needs nothing from the pool. A read still answers without it (positions: null).
+  const vaultOnly = q.action === "withdraw" && q.vaultOnly === true, reading = q.action === "read" || !q.action;
+  const dlmm = vaultOnly ? null : await pool(conn, cluster, b.lbPair).catch((e) => { if (reading) return null; throw e; });
+  const [px, py] = dlmm ? [dlmm.tokenX.owner, dlmm.tokenY.owner] : await B.tokenPrograms(conn, b);
   const devX = ownerTokenAccount(b.dev, b.mintX, px), devY = ownerTokenAccount(b.dev, b.mintY, py);
   const now = Math.floor(Date.now() / 1000);
   const mustBeDev = (k) => { const dev = pubkey(k, "dev wallet"); if (!dev.equals(b.dev)) throw new HttpError(403, "only the bond's dev can do that"); return dev; };
 
   if (q.action === "read" || !q.action) {
-    const [{ userPositions }, vx, vy] = await Promise.all([
-      dlmm.getPositionsByUserAndLbPair(bondKey), conn.getTokenAccountBalance(b.vaultX), conn.getTokenAccountBalance(b.vaultY),
+    const [userPositions, vx, vy] = await Promise.all([
+      dlmm ? dlmm.getPositionsByUserAndLbPair(bondKey).then((r) => r.userPositions).catch(() => null) : null, conn.getTokenAccountBalance(b.vaultX), conn.getTokenAccountBalance(b.vaultY),
     ]);
-    const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
+    const decX = dlmm?.tokenX.mint.decimals, decY = dlmm?.tokenY.mint.decimals;
     return {
       cluster, bond: bondKey.toBase58(), dev: b.dev.toBase58(), pool: b.lbPair.toBase58(), sealed: b.sealed,
       placeUntil: (b.createdAt + B.PLACE_WINDOW_SECS) * 1000, lockDays: b.lockDays, lockedAt: b.createdAt * 1000, unlockAt: b.unlockAt * 1000, unlocked: now >= b.unlockAt,
       vault: { x: Number(vx.value.uiAmount || 0), y: Number(vy.value.uiAmount || 0) },
-      positions: userPositions.map((p) => ({
+      positions: userPositions && userPositions.map((p) => ({
         address: p.publicKey.toBase58(), lowerBinId: p.positionData.lowerBinId, upperBinId: p.positionData.upperBinId,
         x: Number(p.positionData.totalXAmount) / 10 ** decX, y: Number(p.positionData.totalYAmount) / 10 ** decY,
         feeX: Number(p.positionData.feeX) / 10 ** decX, feeY: Number(p.positionData.feeY) / 10 ** decY,
       })),
-      activeBinId: dlmm.lbPair.activeId, binStep: dlmm.lbPair.binStep,
+      activeBinId: dlmm?.lbPair.activeId ?? null, binStep: dlmm?.lbPair.binStep ?? null,
     };
   }
 
@@ -142,12 +144,13 @@ export default handle(async (req) => {
     const dev = mustBeDev(q.dev);
     if (now < b.unlockAt) throw new HttpError(400, `still locked until ${new Date(b.unlockAt * 1000).toISOString()}`);
     const r = await B.buildUnwind({ conn, dlmm, b, dev, devX, devY });
-    return { cluster, txs: r.txs.map(b64), kinds: r.kinds };
+    return { cluster, txs: r.txs.map(b64), kinds: r.kinds, positions: r.positions };
   }
 
   if (q.action === "withdraw") {
     const dev = mustBeDev(q.dev);
     if (now < b.unlockAt) throw new HttpError(400, `still locked until ${new Date(b.unlockAt * 1000).toISOString()}`);
+    if (!vaultOnly) await B.mustBeUnwound(dlmm, bondKey);
     const [vx, vy] = await Promise.all([conn.getTokenAccountBalance(b.vaultX), conn.getTokenAccountBalance(b.vaultY)]);
     return {
       cluster,
@@ -155,8 +158,9 @@ export default handle(async (req) => {
         createAssociatedTokenAccountIdempotentInstruction(dev, devX, dev, b.mintX, px),
         createAssociatedTokenAccountIdempotentInstruction(dev, devY, dev, b.mintY, py),
         B.withdrawIx({ b, dev, devX, devY, tokenXProgram: px, tokenYProgram: py, amountX: BigInt(vx.value.amount), amountY: BigInt(vy.value.amount) }),
+        // unwrap: the SOL lands in the wallet as plain SOL, not wrapped SOL
+        ...[[b.mintX, devX], [b.mintY, devY]].filter(([mint]) => mint.equals(NATIVE_MINT)).map(([, account]) => createCloseAccountInstruction(account, dev, dev)),
       ]),
-      note: "Only what's in the vault comes out. Liquidity still in the pool comes back to the vault with action unwind first.",
     };
   }
 

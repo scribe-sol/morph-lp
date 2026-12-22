@@ -7,7 +7,7 @@
 //   { action: "extend",   cluster, lock, dev, lockDays (0 = permanent) }
 //   { action: "keeper",   cluster, lock, dev, keeper (or null for none) }
 //   { action: "claim",    cluster, lock, payer }                                         -> anyone; fees go to the dev
-//   { action: "unwind",   cluster, lock, dev }  /  { action: "withdraw", cluster, lock, dev }   (after unlock; never if permanent)
+//   { action: "unwind",   cluster, lock, dev }  /  { action: "withdraw", cluster, lock, dev, vaultOnly? }   (after unlock; never if permanent)
 // keeper: who may reshape. Default: Morph's hosted keeper is not assumed; none unless given.
 import { Connection, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, createCloseAccountInstruction, createSyncNativeInstruction, getAssociatedTokenAddressSync, NATIVE_MINT } from "@solana/spl-token";
@@ -90,8 +90,10 @@ export default handle(async (req) => {
 
   const lockKey = pubkey(q.lock, "lock");
   const b = await L.readLock(conn, program, lockKey).catch((e) => { throw new HttpError(404, e.message); });
-  const dlmm = await pool(conn, cluster, b.lbPair);
-  const px = dlmm.tokenX.owner, py = dlmm.tokenY.owner;
+  // vaultOnly: the way out of the vault that needs nothing from the pool. A read still answers without it (positions: null).
+  const vaultOnly = q.action === "withdraw" && q.vaultOnly === true, reading = q.action === "read" || !q.action;
+  const dlmm = vaultOnly ? null : await pool(conn, cluster, b.lbPair).catch((e) => { if (reading) return null; throw e; });
+  const [px, py] = dlmm ? [dlmm.tokenX.owner, dlmm.tokenY.owner] : await B.tokenPrograms(conn, b);
   const devX = ownerTokenAccount(b.dev, b.mintX, px), devY = ownerTokenAccount(b.dev, b.mintY, py);
   const now = Math.floor(Date.now() / 1000);
   const unlocked = !b.permanent && now >= b.unlockAt;
@@ -99,23 +101,23 @@ export default handle(async (req) => {
   const mustBeUnlocked = () => { if (!unlocked) throw new HttpError(400, b.permanent ? "this lock is permanent: it never unlocks" : `still locked until ${new Date(b.unlockAt * 1000).toISOString()}`); };
 
   if (q.action === "read" || !q.action) {
-    // immutable: the program's programdata (bytes 4..36 of the program account) has no upgrade authority (option byte 12 = 0)
-    const immutable = conn.getAccountInfo(program).then((a) => a && conn.getAccountInfo(new PublicKey(a.data.subarray(4, 36)))).then((d) => !!d && d.data[12] === 0).catch(() => false);
-    const [{ userPositions }, vx, vy, imm] = await Promise.all([
-      dlmm.getPositionsByUserAndLbPair(lockKey), conn.getTokenAccountBalance(b.vaultX), conn.getTokenAccountBalance(b.vaultY), immutable,
+    // immutable: the program's programdata (bytes 4..36 of the program account) has no upgrade authority (option byte 12 = 0); null = couldn't check
+    const immutable = conn.getAccountInfo(program).then((a) => a && conn.getAccountInfo(new PublicKey(a.data.subarray(4, 36)))).then((d) => (d ? d.data[12] === 0 : null)).catch(() => null);
+    const [userPositions, vx, vy, imm] = await Promise.all([
+      dlmm ? dlmm.getPositionsByUserAndLbPair(lockKey).then((r) => r.userPositions).catch(() => null) : null, conn.getTokenAccountBalance(b.vaultX), conn.getTokenAccountBalance(b.vaultY), immutable,
     ]);
-    const decX = dlmm.tokenX.mint.decimals, decY = dlmm.tokenY.mint.decimals;
+    const decX = dlmm?.tokenX.mint.decimals, decY = dlmm?.tokenY.mint.decimals;
     return {
       cluster, lock: lockKey.toBase58(), program: program.toBase58(), immutable: imm, coin: (b.mintX.equals(NATIVE_MINT) ? b.mintY : b.mintX).toBase58(), dev: b.dev.toBase58(), keeper: b.keeper.equals(PublicKey.default) ? null : b.keeper.toBase58(),
       pool: b.lbPair.toBase58(), sealed: b.sealed, placeUntil: (b.createdAt + L.PLACE_WINDOW_SECS) * 1000, lockedAt: b.createdAt * 1000,
       permanent: b.permanent, unlockAt: b.permanent ? null : b.unlockAt * 1000, unlocked,
       vault: { x: Number(vx.value.uiAmount || 0), y: Number(vy.value.uiAmount || 0) },
-      positions: userPositions.map((p) => ({
+      positions: userPositions && userPositions.map((p) => ({
         address: p.publicKey.toBase58(), lowerBinId: p.positionData.lowerBinId, upperBinId: p.positionData.upperBinId,
         x: Number(p.positionData.totalXAmount) / 10 ** decX, y: Number(p.positionData.totalYAmount) / 10 ** decY,
         feeX: Number(p.positionData.feeX) / 10 ** decX, feeY: Number(p.positionData.feeY) / 10 ** decY,
       })),
-      activeBinId: dlmm.lbPair.activeId, binStep: dlmm.lbPair.binStep, solIsX: b.mintX.equals(NATIVE_MINT),
+      activeBinId: dlmm?.lbPair.activeId ?? null, binStep: dlmm?.lbPair.binStep ?? null, solIsX: b.mintX.equals(NATIVE_MINT),
     };
   }
 
@@ -152,12 +154,13 @@ export default handle(async (req) => {
     const dev = mustBeDev(q.dev);
     mustBeUnlocked();
     const r = await B.buildUnwind({ conn, dlmm, b, dev, devX, devY, api: L.LOCK_API });
-    return { cluster, txs: r.txs.map(b64), kinds: r.kinds };
+    return { cluster, txs: r.txs.map(b64), kinds: r.kinds, positions: r.positions };
   }
 
   if (q.action === "withdraw") {
     const dev = mustBeDev(q.dev);
     mustBeUnlocked();
+    if (!vaultOnly) await B.mustBeUnwound(dlmm, lockKey);
     const [vx, vy] = await Promise.all([conn.getTokenAccountBalance(b.vaultX), conn.getTokenAccountBalance(b.vaultY)]);
     return {
       cluster,
@@ -166,9 +169,8 @@ export default handle(async (req) => {
         createAssociatedTokenAccountIdempotentInstruction(dev, devY, dev, b.mintY, py),
         L.withdrawIx({ b, dev, devX, devY, tokenXProgram: px, tokenYProgram: py, amountX: BigInt(vx.value.amount), amountY: BigInt(vy.value.amount) }),
         // unwrap: the SOL lands in the wallet as plain SOL, not wrapped SOL
-        createCloseAccountInstruction(b.mintX.equals(NATIVE_MINT) ? devX : devY, dev, dev),
+        ...[[b.mintX, devX], [b.mintY, devY]].filter(([mint]) => mint.equals(NATIVE_MINT)).map(([, account]) => createCloseAccountInstruction(account, dev, dev)),
       ]),
-      note: "Only what's in the vault comes out. Liquidity still in the pool comes back to the vault with action unwind first.",
     };
   }
 
