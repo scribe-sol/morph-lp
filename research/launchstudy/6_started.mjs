@@ -1,0 +1,6 @@
+// What happened on the coins the chosen rule did start on (explanation after judging; nothing is re-chosen).
+import { half } from "./pool.mjs"; import { startOf, cells } from "./lib.mjs";
+for (const h of ["old", "new"]) for (const c of half(h)) { const s = startOf(c, { wait: 360, calm: 0.15, drop: 0.3 }); if (!s) continue;
+  const b = c.bars.filter((x) => x[0] >= s.at), big = b.reduce((m, x) => (x[4] / x[1] < m[1] ? [x[0], x[4] / x[1], x[5]] : m), [0, 1, 0]);
+  const at = (hh) => { let p = s.p; for (const x of b) if (x[0] < s.at + hh * 3600) p = x[4]; return (100 * (p / s.p - 1)).toFixed(0) + "%"; };
+  console.log(h, c.pool.slice(0, 6), `start +${((s.at - c.t) / 60).toFixed(0)}min at ${(s.p / c.pg).toFixed(2)}x pool price | volume before ${c.bars.filter((x) => x[0] < s.at).reduce((q, x) => q + x[5], 0).toFixed(0)} SOL, after ${b.reduce((q, x) => q + x[5], 0).toFixed(0)} | price +1h ${at(1)} +6h ${at(6)} +24h ${at(24)} | worst 5-min candle ${(100 * (big[1] - 1)).toFixed(0)}% at +${((big[0] - s.at) / 3600).toFixed(1)}h, ${big[2].toFixed(0)} SOL traded | result ${cells(c, { wait: 360, calm: 0.15, drop: 0.3 }, { width: 1, fee: 0.05, armor: null }).r.map((x) => (100 * x).toFixed(0)).join("/")}`); }

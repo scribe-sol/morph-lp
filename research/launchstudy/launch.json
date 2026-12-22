@@ -1,0 +1,121 @@
+{
+  "verdict": "never-deposit wins: every setting tried on the older half, and every one checked on the held-out half, averaged a loss vs holding SOL",
+  "autoStart": false,
+  "settings": {
+    "waitMinutes": 360,
+    "calm": {
+      "windowMinutes": 60,
+      "maxSwingPct": 15,
+      "giveUpAfterMinutes": 720
+    },
+    "maxDropPct": 30,
+    "maxDropFrom": "PumpSwap pool's opening price at graduation",
+    "widthFactor": 1,
+    "launchArmor": {
+      "enabled": false,
+      "widen": 1,
+      "hours": 0
+    },
+    "feePct": 5,
+    "binStep": 100
+  },
+  "settingsNote": "Least-bad by average on the older half, mainly because they almost never start. On the held-out half every deposit they made lost about 92%. calm is NOT a safety check: calm coins were mostly pumped 200x+ and then collapsed in one candle.",
+  "confidence": {
+    "doNotDepositByDefault": "high",
+    "waitingBeatsStartingAtOnce": "high (mostly by not being in the first crash)",
+    "exactMinutesAndThresholds": "low",
+    "feePct": "low to moderate",
+    "widthAndLaunchArmor": "none: differences are noise"
+  },
+  "data": {
+    "nCoins": 95,
+    "from": "2026-11-29T07:36:46.000Z",
+    "to": "2026-12-19T15:00:28.000Z",
+    "heldOutFrom": "2026-12-12T18:12:16.000Z",
+    "sample": "random pump.fun graduations into SOL pools with 30+ SOL, dead coins kept",
+    "depositSol": 5
+  },
+  "heldOut": {
+    "chosen": {
+      "coins": 47,
+      "started": 4,
+      "meanPctAllCoins": -7.8,
+      "range90": [
+        -13.7,
+        -2
+      ],
+      "meanPctStarted": -91.9,
+      "medianPctStarted": -91.9,
+      "aheadPctOfStarted": 0,
+      "worst10PctMean": -91.9,
+      "lostOverHalfPctOfStarted": 100
+    },
+    "startAtOnceDefault": {
+      "coins": 47,
+      "started": 47,
+      "meanPctAllCoins": -81.5,
+      "range90": [
+        -86.3,
+        -75.5
+      ],
+      "meanPctStarted": -81.5,
+      "medianPctStarted": -90.1,
+      "aheadPctOfStarted": 4.3,
+      "worst10PctMean": -95.3,
+      "lostOverHalfPctOfStarted": 91.5
+    },
+    "startAtOnceChosenShapeAndFee": {
+      "coins": 47,
+      "started": 47,
+      "meanPctAllCoins": -71.3,
+      "range90": [
+        -79.8,
+        -61.2
+      ],
+      "meanPctStarted": -71.3,
+      "medianPctStarted": -85.2,
+      "aheadPctOfStarted": 6.4,
+      "worst10PctMean": -92,
+      "lostOverHalfPctOfStarted": 87.2
+    },
+    "wait60Default": {
+      "coins": 47,
+      "started": 47,
+      "meanPctAllCoins": -23.2,
+      "range90": [
+        -31.1,
+        -16
+      ],
+      "meanPctStarted": -23.2,
+      "medianPctStarted": -4.4,
+      "aheadPctOfStarted": 4.3,
+      "worst10PctMean": -93.1,
+      "lostOverHalfPctOfStarted": 21.3
+    },
+    "wait360Default": {
+      "coins": 47,
+      "started": 47,
+      "meanPctAllCoins": -17.7,
+      "range90": [
+        -24.6,
+        -11.7
+      ],
+      "meanPctStarted": -17.7,
+      "medianPctStarted": -4.3,
+      "aheadPctOfStarted": 0,
+      "worst10PctMean": -88.9,
+      "lostOverHalfPctOfStarted": 12.8
+    },
+    "neverDeposit": {
+      "meanPctAllCoins": 0
+    },
+    "chosenMinusAtOncePoints": {
+      "mean": 73.6,
+      "range90": [
+        65.7,
+        80.8
+      ]
+    }
+  },
+  "measuredAs": "deposit result vs holding SOL, average of 24 h after start and 72 h after graduation, low and high volume"
+}
