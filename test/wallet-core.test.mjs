@@ -228,10 +228,11 @@ test("which wallet: Atlas builds for the current account, shows it, and rebuilds
 
 test("which wallet: /run shows it in Start and the deposit confirm, follows a switch, and never sends for another account", () => {
   const run = readFileSync(new URL("../site/run.ts", import.meta.url), "utf8");
-  assert.ok(!/wallet = c;|wallet = \{ provider: p/.test(run), "every connect goes through setWallet");
-  assert.match(run, /wallet = \{ provider: c\.provider, address: liveAddress\(c\.provider\) \|\| c\.address \};/);
-  assert.match(run, /c\.provider\.on\("accountChanged", /);
-  assert.match(run, /for \(const pool of \[\.\.\.confirmFor\.keys\(\)\]\) cancelDeposit\(pool\);\n    if \(a\) \{ setWallet/);
+  assert.equal(run.match(/wallet = c;/g).length, 1, "every connect goes through setWallet");
+  // walletButton (wallet.ts) follows accountChanged for every page; /run closes open confirms, then uses the new account
+  assert.match(readFileSync(new URL("../site/wallet.ts", import.meta.url), "utf8"), /c\.provider\.on\("accountChanged", /);
+  assert.match(run, /if \(c\?\.address !== wallet\?\.address\) \{\n[^\n]*\n    setup = null; keepers = \[\]; renderMine\(\[\]\);/);
+  assert.match(run, /if \(!list\.length\) \{ box\.innerHTML = ""; cardHtml\.clear\(\); confirmFor\.clear\(\); return; \}/, "no cards, no open confirms");
   assert.match(run, /<p class="small mute" id="h-from"><\/p>/, "From wallet under Start");
   assert.match(run, /el\.textContent = wallet \? fromWalletText\(wallet\.address\) : ""/);
   assert.match(run, /cardMsg\(pool, \{ text: rv\.text!, warns: rv\.warns, from \}\);/, "From wallet in the deposit confirm");

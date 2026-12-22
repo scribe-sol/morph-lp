@@ -46,7 +46,7 @@ test("flag off: /app's page is what it was (no one-button UI or copy in the HTML
   assert.match(html, /"Run it 24\/7" downloads the keeper/);
   for (const phrase of ["Stop &amp; withdraw", "Stop & withdraw", "on our server", "keeper wallet only you"]) assert.ok(!html.includes(phrase), `no one-button copy in app.html: ${phrase}`);
   // every piece of one-button behaviour hangs off the flag
-  assert.match(app, /keeperButtonAction\(ONE_BUTTON_247\) === "hosted" \? runIt247\(\) : downloadKeeper\(\)/);
+  assert.match(app, /keeperButtonAction\(ONE_BUTTON_247\) === "hosted" \? flow\(runIt247\)\(\) : downloadKeeper\(\)/);
   assert.match(app, /if \(ONE_BUTTON_247\) oneButtonSetup\(\);/);
   assert.match(app, /async function refreshHosted\(\) \{\n  if \(!ONE_BUTTON_247\) return;/);
   assert.match(app, /if \(ONE_BUTTON_247\) refreshHosted\(\);/);
@@ -410,7 +410,7 @@ test("/run page: amount boxes start empty and unremembered; deposits go through 
   assert.match(html, /\.confirm\{[^}]*overflow-wrap:anywhere/);
   // Start: the status line in place, then the list every SETUP_POLL_MS until setupStep says done
   assert.match(run, /const j = await sign\("enroll", pool\); watchSetup\(pool, j\?\.keeper, j\?\.note, old\);/, "Start (and Start again) pass the old keeper wallet on a renew");
-  assert.match(run, /sign\("enroll", pool\)\.then\(\(j: any\) => watchSetup\(pool, j\?\.keeper, j\?\.note\)\)/, "Sign again waits the same way");
+  assert.match(run, /flow\(sign\)\("enroll", pool\)\.then\(\(j: any\) => watchSetup\(pool, j\?\.keeper, j\?\.note\)\)/, "Sign again waits the same way");
   assert.match(run, /const waiting = setupTick\(list\);/);
   assert.match(run, /if \(busy\) timer = window\.setTimeout\(refresh, SETUP_POLL_MS\);/);
   assert.match(run, /scrollIntoView\(/);
