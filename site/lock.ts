@@ -2,6 +2,7 @@
 // reshape it in safer directions, see a lock, claim its fees, extend it, change its keeper, and after unlock unwind and
 // withdraw. Same wallet flow as /bond (bond.ts): the wallet only signs, one transaction at a time, in order.
 import { walletButton, flow, toast, b64ToBytes, relay, signEachInOrder, userRejected, unwindEach, unwindResult, freshenTx, siteBlockhash } from "./wallet";
+import { isAddr } from "./launch-next.mjs";
 
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)!;
@@ -211,6 +212,16 @@ async function view() {
   }
 }
 
+// /lock?pool=…: fills in the pool and says up front when a lock can't be placed in it yet
+async function fromLink(pool: string) {
+  ($("pool") as HTMLInputElement).value = pool;
+  const r = await api({ action: "ready", pool }).catch(() => null);
+  if (r && !r.ready && val("pool") === pool && !$("lockout").textContent) {
+    $("lockout").textContent = r.message;
+    $("pool").addEventListener("input", () => { if ($("lockout").textContent === r.message) $("lockout").textContent = ""; }, { once: true });
+  }
+}
+
 const act = flow(async (body: any, label: string) => {
   const out = $("lockact");
   try {
@@ -254,6 +265,8 @@ async function init() {
   lockReady();
   showUnlock();
   listMine();
+  const p2 = qs.get("pool") || "";
+  if (PROGRAM && isAddr(p2)) fromLink(p2);
   const a = qs.get("a");
   if (a) { ($("lockaddr") as HTMLInputElement).value = a; view(); }
 }

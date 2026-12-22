@@ -2,7 +2,7 @@
 // Every request is a message the owner's own wallet signs, and every deposit a transfer the owner's own wallet approves.
 // The page never holds a key. Plain JS with no DOM, so test/hosted-flow.test.mjs runs it in Node with fakes.
 import bs58 from "bs58";
-import { hostedMessage, cleanHostedOptions, toUnits, HOSTED_OPEN, MIXES } from "../netlify/lib/hosted.mjs";
+import { hostedMessage, cleanHostedOptions, toUnits, HOSTED_OPEN, MIXES, GRAD_PRESS } from "../netlify/lib/hosted.mjs";
 import { estimateProfit, plainSol, KEEPER_REMORPH_SOL } from "../netlify/lib/profit.mjs";
 
 import { waitConfirmed, walletMoved } from "./wallet-core.mjs";
@@ -189,20 +189,21 @@ export function hostedDisclosure({ mix = "sol", sol = HOSTED_MIN_SOL, coin = "" 
  * true / false; left out, the keeper keeps what it has (off for a new one). Returns the cleaned options (exactly what
  * gets signed) or throws.
  */
-export function startOptions({ mix, deposit, genome, solBelow } = {}) {
+export function startOptions({ mix, deposit, genome, solBelow, gradStart } = {}) {
   const out = {};
   if (genome != null && genome !== "") out.genome = genome;
   if (mix != null) out.mix = mix;
   if (deposit) out.deposit = deposit;
   if (solBelow != null) out.solBelow = solBelow;
+  if (gradStart) out.gradStart = true;
   const { options, error } = cleanHostedOptions(out);
   if (error) throw new Error(error);
   return options;
 }
 
 /** Why Morph's servers can't start a keeper for this wallet in this pool right now ("full right now…"), or null. A failed read is null: the request itself is still checked. */
-export async function hostedFull(pool, owner = "", fetchFn = fetch) {
-  const j = await Promise.resolve().then(() => fetchFn(`/api/hosted?places=${pool}${owner ? `&owner=${owner}` : ""}`)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+export async function hostedFull(pool, owner = "", fetchFn = fetch, grad = false) {
+  const j = await Promise.resolve().then(() => fetchFn(`/api/hosted?places=${pool}${owner ? `&owner=${owner}` : ""}${grad ? "&grad=1" : ""}`)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   return typeof j?.full === "string" && j.full ? j.full : null;
 }
 
@@ -213,7 +214,7 @@ export async function hostedFull(pool, owner = "", fetchFn = fetch) {
 export async function signHosted({ provider, owner, action, pool, options = {}, at = Date.now(), fetchFn = fetch }) {
   const opts = action === "withdraw" ? {} : options;
   // no point signing for a place that isn't there
-  const full = action === "withdraw" ? null : await hostedFull(pool, owner, fetchFn);
+  const full = action === "withdraw" ? null : await hostedFull(pool, owner, fetchFn, opts.gradStart === true);
   if (full) throw new Error(full);
   sameAccount(provider, owner);
   const msg = hostedMessage(action, { owner, pool, at, ...opts });
@@ -445,6 +446,10 @@ const ago = (ms, now) => {
 // one line for a keeper event, in plain words
 const EVENT_WORD = { compound: "Put earned fees back in", rescue: "Moved back onto the price", "out-of-range": "Price left the range", economics: "Re-read the pool", auto: "Re-tuned its settings" };
 
+/** Start was pressed and is on its way. Morph Guardian says so in its note within a minute or two: if it still says "press Start"
+ * by then, the press never reached it (it was away, or a later request replaced it) and the button comes back. */
+export const startPending = (rec, now = Date.now()) => rec?.settings?.gradGo === true && !(rec.note === GRAD_PRESS && now - Number(rec.updatedAt || 0) > 120_000);
+
 /**
  * The status panel's numbers for one hosted keeper, from its record (GET /api/hosted?owner=), its latest signed report
  * (GET /api/swarm?pool=&owner=<keeper wallet>) and, when the report has no Truth Card yet, Meteora's own figures
@@ -469,6 +474,7 @@ export function statusView(rec, report = null, pnl = null, now = Date.now(), fun
     waiting = funds.state === "empty" || small; ok = st === "running" && funds.state === "pool";
     label = funds.state === "empty" ? "Waiting for your deposit" : small ? "Needs more SOL to start"
       : funds.state === "wallet" ? "Deposit received, going into the pool" : funds.state === "unknown" ? "Status unknown right now" : ok ? label : "Starting…";
+    if (st === "ready" && rec.settings?.gradStart === true && funds.state === "wallet" && !small) { label = startPending(rec, now) ? "Starting…" : rec.note === GRAD_PRESS ? "Ready: press Start" : "Waiting for graduation"; waiting = true; }
   }
   return {
     label, ok, waiting,

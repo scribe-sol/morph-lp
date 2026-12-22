@@ -90,6 +90,11 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
       <div><button class="btn primary" id="go" type="submit">Launch on pump.fun</button></div>
       <div id="log"></div>
     </form>
+    <div class="card" id="next" hidden style="margin-top:20px"><h3>Next steps for <span id="nextcoin"></span></h3><ol class="steps" id="nextsteps"></ol></div>
+    <div class="card" id="grad" style="margin-top:20px"><h3>Set up before it graduates (beta)</h3>
+      <p class="small mute">For a coin still on its pump.fun or LaunchLab curve. Get your keeper ready now, then press Start when the coin graduates.</p>
+      <label for="gradcoin">Coin address</label><div class="row2" style="grid-template-columns:minmax(0,1fr) auto"><input id="gradcoin" autocomplete="off" spellcheck="false" placeholder="The coin's address"><button class="btn" type="button" id="gradgo">Check</button></div>
+      <p id="gradnote" class="small"></p><ol class="steps" id="gradsteps"></ol><div id="gradlog" class="small"></div><details class="more" id="gradmore" hidden><summary>More keeper settings</summary><div><div id="gradfees" class="small"></div><p class="small mute">The other settings are on your keeper's card on <a href="/run">Run it here</a>.</p></div></details></div>
   </section>
   <aside>
     <div class="card">
@@ -98,7 +103,7 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
         <li>Your image and details are stored on this site at a permanent link, which the coin points to.</li>
         <li>A new coin address is created in your browser, and the launch transaction is built.</li>
         <li>Your wallet shows the transaction. Nothing happens until you approve it. Creating a coin costs a small SOL fee, plus your first buy if you set one.</li>
-        <li>The coin trades on its launchpad's curve (pump.fun or LaunchLab). When it has some trading history, open it in Morph to evolve a Meteora pool shape for it.</li>
+        <li>The coin trades on its launchpad's curve (pump.fun or LaunchLab). This page then shows your next steps: add Morph liquidity, run it 24/7, and lock liquidity once someone has traded in the pool.</li>
       </ol>
     </div>
     <details class="more"><summary>Good to know</summary><ol class="steps">
