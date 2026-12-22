@@ -1,10 +1,10 @@
-// /app's one-button "Run it 24/7" (parked behind site/flags.mjs ONE_BUTTON_247) and the hosted steps it shares with
+// /app's "Run it on Morph's servers" (site/flags.mjs ONE_BUTTON_247, on) and the hosted steps it shares with
 // /run (site/hosted-flow.mjs), the live profit check line, and /app?ca=&pool= links (site/app-link.mjs).
 // Flag off: /app and /run behave exactly as before. The /run steps are checked against verbatim copies of the code
 // run.ts had inline before the refactor.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
 import { Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
@@ -26,42 +26,39 @@ const KEEPER = Keypair.generate().publicKey.toBase58(), POOL = Keypair.generate(
 const res = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
 // ---------------- the flag ----------------
-test("flag: parked (off) in site/flags.mjs; the keeper button downloads unless it's on", () => {
-  assert.equal(ONE_BUTTON_247, false, "ONE_BUTTON_247 ships off. Switching it on? Update this test and publish drafts/hosted-one-button-docs.md");
+test("flag: on in site/flags.mjs; the keeper button runs the hosted keeper only for a real true", () => {
+  assert.equal(ONE_BUTTON_247, true, "ONE_BUTTON_247 ships on since Dec 21, 2026 (Run it on Morph's servers next to Download my keeper)");
   assert.equal(keeperButtonAction(false), "download");
   assert.equal(keeperButtonAction(undefined), "download");
   assert.equal(keeperButtonAction("true"), "download", "only a real true turns it on");
   assert.equal(keeperButtonAction(true), "hosted");
 });
 
-test("flag off: /app's page is what it was (no one-button UI or copy in the HTML; Run it 24/7 still downloads)", () => {
+test("flag: /app's HTML stays the flag-off page; every piece of the hosted UI hangs off the flag in app.ts", () => {
   const html = src("site/app.html"), app = src("site/app.ts");
-  assert.match(html, /<button class="btn primary" id="run247" hidden>/, "the one-button is hidden");
-  assert.match(html, /<button class="btn primary" id="morphit">Deploy<\/button>/, "Deploy stays the primary button");
+  // the HTML is the old page: with the flag off nothing hosted shows; with it on, oneButtonSetup() changes it in place
+  assert.match(html, /<button class="btn primary" id="run247" hidden>/, "the hosted button is hidden until oneButtonSetup()");
   assert.match(html, /<section class="panel" id="hosted247" hidden>/);
-  assert.match(html, /<p class="gohint" id="gohint" hidden><\/p>/);
-  assert.match(html, /<p class="small" id="dlrow" style="margin:4px 0 0" hidden><\/p>/);
-  assert.match(html, /<button class="btn" id="keeperbtn" disabled>Run it 24\/7<\/button>/, "enabled only once there's a shape, as before");
-  assert.match(html, /<a href="\/keeper" id="flow3"><b>3<\/b>Run it 24\/7<\/a>/);
-  assert.match(html, /"Run it 24\/7" downloads the keeper/);
-  for (const phrase of ["Stop &amp; withdraw", "Stop & withdraw", "on our server", "keeper wallet only you"]) assert.ok(!html.includes(phrase), `no one-button copy in app.html: ${phrase}`);
-  // every piece of one-button behaviour hangs off the flag
+  assert.match(html, /<button class="btn" id="keeperbtn" disabled>Run it 24\/7<\/button>/);
   assert.match(app, /keeperButtonAction\(ONE_BUTTON_247\) === "hosted" \? flow\(runIt247\)\(\) : downloadKeeper\(\)/);
   assert.match(app, /if \(ONE_BUTTON_247\) oneButtonSetup\(\);/);
   assert.match(app, /async function refreshHosted\(\) \{\n  if \(!ONE_BUTTON_247\) return;/);
-  assert.match(app, /if \(ONE_BUTTON_247\) refreshHosted\(\);/);
   assert.equal((app.match(/disabled = !ONE_BUTTON_247 && !(strategy|st);/g) || []).length, 2, "keeper button enabling unchanged with the flag off");
-  assert.match(app, /if \(ONE_BUTTON_247 && \(!pool \|\| !wallet\)\)/, "downloadKeeper unchanged with the flag off");
-  assert.match(app, /S\.done\(ONE_BUTTON_247\n      \? /, "Deploy's last step keeps its old words with the flag off");
+  // flag on: the two ways side by side, each with its "?", the download one still opens the keeper page
+  const setup = app.slice(app.indexOf("function oneButtonSetup()"), app.indexOf("/** The pool a hosted keeper would run"));
+  assert.match(setup, /kb\.textContent = HOSTED_LABEL; kb\.classList\.add\("primary"\)/);
+  assert.match(setup, /\$\{hostedHelp\(\)\}<button class="btn" id="dlkeeper">\$\{DOWNLOAD_LABEL\}<\/button>\$\{downloadHelp\(\)\}/);
+  assert.match(setup, /\$\("dlkeeper"\)\.addEventListener\("click", \(\) => downloadKeeper\(\)\)/);
+  assert.ok(!/Advanced: download/.test(app), "download isn't hidden under Advanced any more");
+  // the deposit: only to the keeper wallet shown, exactly the amounts confirmed (as on /run)
+  assert.match(app, /walletSendOne, expect: \{ keeper, exact: true \} \}\)/);
 });
 
-test("flag off: the docs don't describe the one-button flow (the draft lives outside the site build)", () => {
+test("docs: describe the two buttons side by side", () => {
   const docs = src("site/docs.html");
-  assert.ok(!docs.includes("hosted-one-button"));
-  assert.ok(!/Run it 24\/7<\/b>[^.]*one button/i.test(docs));
-  assert.ok(docs.includes("<b>Run it 24/7</b> downloads the keeper"), "docs still say what the button does today");
-  // drafts/ is kept locally and never pushed; only check it when it's there
-  if (existsSync(new URL("../drafts/hosted-one-button-docs.md", import.meta.url))) assert.ok(src("drafts/hosted-one-button-docs.md").includes("DRAFT, not published"));
+  assert.ok(docs.includes("<b>Run it on Morph's servers</b> runs a deposit on Morph's server"));
+  assert.ok(docs.includes("<b>Download my keeper</b> opens the keeper page"));
+  assert.ok(!docs.includes("<b>Run it 24/7</b> downloads the keeper"));
   assert.ok(!/drafts/.test(src("site/build.ts")), "the build never copies drafts/");
 });
 
@@ -98,6 +95,8 @@ test("/run unchanged: signHosted sends exactly the request run.ts used to (enrol
     const at = 1765000000123;
     const a = await oldSign(fakeWallet(), mk(0), action, OWNER, POOL, at, opts);
     const b = await signHosted({ provider: fakeWallet(), owner: OWNER, action, pool: POOL, options: opts, at, fetchFn: mk(1) });
+    // (a start first asks whether there's a free place; a withdraw never does)
+    if (action !== "withdraw") assert.equal(calls[1].shift()[0], `/api/hosted?places=${POOL}&owner=${OWNER}`);
     assert.deepEqual(calls[1], calls[0], action);
     assert.deepEqual(b, a);
     // and the site can verify it
@@ -168,7 +167,7 @@ test("/run unchanged: sendDeposit asks for the same deposit, checks it, then the
 
 test("/run unchanged: run.ts goes through the shared steps and keeps its own wording", () => {
   const run = src("site/run.ts");
-  assert.match(run, /import \{ signHosted, sendDeposit, STATUS_TEXT, profitCheck \} from "\.\/hosted-flow\.mjs";/);
+  assert.match(run, /import \{ signHosted, sendDeposit, STATUS_TEXT, profitCheck, hostedErrorText,[^}]* \} from "\.\/hosted-flow\.mjs";/);
   assert.match(run, /const isRejection = \(e: any\) => \/reject\|denied\|cancel\/i\.test\(String\(e\?\.message\)\);/);
   assert.ok(!run.includes("signMessage("), "signing only in the shared module");
   assert.deepEqual(STATUS_TEXT, { creating: "Making your keeper wallet…", ready: "Ready: send SOL to start", running: "Running", withdrawing: "Sending everything back to your wallet…", withdrawn: "Stopped: everything was sent back", failed: "Needs attention" });
@@ -219,7 +218,7 @@ test("one button: waits for the keeper wallet, says why when it can't", async ()
   assert.deepEqual(seen, ["creating", "creating", "ready"]);
   await assert.rejects(waitForKeeper({ owner: OWNER, pool: POOL, sleepFn: async () => {}, fetchFn: async () => res(200, { keepers: [{ pool: POOL, status: "failed", note: "Your request expired before Morph Guardian got to it." }] }) }), /expired/);
   let t = 0;
-  await assert.rejects(waitForKeeper({ owner: OWNER, pool: POOL, timeoutMs: 10_000, everyMs: 5000, now: () => t, sleepFn: async (ms) => { t += ms; }, fetchFn: async () => res(500, {}) }), /taking longer than usual. Nothing was sent/);
+  await assert.rejects(waitForKeeper({ owner: OWNER, pool: POOL, timeoutMs: 10_000, everyMs: 5000, now: () => t, sleepFn: async (ms) => { t += ms; }, fetchFn: async () => res(500, {}) }), /taking longer than usual. No SOL was sent/);
 });
 
 test("one button: when hosted can't run it, a plain reason (and the way that does work)", () => {
@@ -281,11 +280,11 @@ test("profit check: wired on /app (row line, Deploy's economics step) and /run",
   const app = src("site/app.ts"), run = src("site/run.ts"), html = src("site/app.html");
   assert.match(html, /<p class="profitline" id="profitline" hidden><\/p>/);
   assert.match(app, /Profit check integration point/);
-  assert.match(app, /showProfit\(box, profitCheck\(\{ \.\.\.f, tvlUsd: f\.tvl \}, depositSol\)\)/);
+  assert.match(app, /const est = profitCheck\(\{ \.\.\.f, tvlUsd: f\.tvl \}, depositSol\);/);
   assert.match(app, /deployProfit\(econ\.input, posSol, legs\.length\)/);
   assert.match(run, /profitCheck\(\{ \.\.\.\(found as any\), tvlUsd: found\.tvl \}, depSol\)/);
   const fn = src("netlify/functions/hosted.mjs");
-  for (const f of ["volume24Usd", "fees24Usd", "solUsd", "hosted, routerPools }"]) assert.ok(fn.includes(f), f);
+  for (const f of ["volume24Usd", "fees24Usd", "solUsd", "hosted, routerPools"]) assert.ok(fn.includes(f), f);
 });
 
 // ---------------- live: /app?ca=&pool= ----------------

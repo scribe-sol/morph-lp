@@ -4,7 +4,7 @@
 // Run: node --test test/hosted-renew.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync, readdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, mkdtempSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -22,6 +22,7 @@ const SOL = "So11111111111111111111111111111111111111112", TOKEN = "TokenkegQfeZ
 const DLMM_PRO = "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n", PRO = "5yST1i8ay8fBuYAMtEDNxTEXAUTE7sYE3nbh3Kzo3LJJ";
 const pk = () => Keypair.generate().publicKey.toBase58();
 const COIN = pk();
+process.env.MORPH_HOSTED_MAX = "1000"; // these tests share one store; the cap has its own (test/hosted-press.test.mjs)
 const GK = Keypair.generate(); // stands in for Morph Guardian's key in the bundled API (lib/guardian.mjs mocked)
 
 test("renewsKeeper: only a withdrawn keeper with no request waiting, and only for the Sniper (wallet without it) or DLMM Pro", () => {
@@ -67,7 +68,8 @@ test("guardian: archived record is renamed out of the way (never loaded, run or 
   assert.match(src, /stopped: false, withdrawn: false, handled: rAt/);
   const g = readFileSync(new URL("../guardian-src/guardian.mjs", import.meta.url), "utf8").match(/const VERSION = "([^"]+)";/)[1];
   assert.ok(versionAtLeast(g, NEW_WALLET_GUARDIAN), "the site waits for this guardian version");
-  assert.equal(g, ROUTER_GUARDIAN, "the site's Router gate waits for this guardian version");
+  assert.ok(versionAtLeast(g, ROUTER_GUARDIAN), "the site's Router gate waits for this guardian version");
+  assert.equal(g, "1.4.3", "unfunded keepers stay ready (shown in its log and on the site's heartbeat)");
 });
 
 // ---------------- /api/hosted (Netlify blobs and the chain mocked) ----------------
@@ -320,10 +322,11 @@ test("api: the guardian hands the old keeper wallet back (refused archive): the 
 });
 
 // the guardian's loop, one tick, with the site and the chain mocked (no Turnkey call is reached in these cases)
-async function guardianTick(t, { signed, rec, chain = {} }) {
+async function guardianTick(t, { signed, rec, chain = {}, listed = {}, program = null }) {
   t.mock.timers.enable({ apis: ["setTimeout"] }); // the loop's 30 s wait never fires
   const dir = mkdtempSync(join(tmpdir(), "renew-g-")), site = "https://site.test";
   mkdirSync(join(dir, "hosted"));
+  if (program) { mkdirSync(join(dir, "keeper")); renameSync(program, join(dir, "keeper", "morph-keeper.mjs")); }
   // a made-up Turnkey API key in the test's own folder (the format check only)
   writeFileSync(join(dir, "turnkey-key.json"), JSON.stringify({ publicKey: "02" + randomBytes(32).toString("hex"), privateKey: randomBytes(32).toString("hex") }));
   const file = join(dir, "hosted", `${rec.owner}_${rec.pool}.json`);
@@ -331,16 +334,16 @@ async function guardianTick(t, { signed, rec, chain = {} }) {
   const posts = [], realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     const u = String(url);
-    if (u === `${site}/api/hosted?guardian=1`) return new Response(JSON.stringify({ keepers: [{ owner: rec.owner, pool: rec.pool, status: "creating", keeper: null, signed }] }));
+    if (u === `${site}/api/hosted?guardian=1`) return new Response(JSON.stringify({ keepers: [{ owner: rec.owner, pool: rec.pool, status: "creating", keeper: null, signed, ...listed }] }));
     if (u === `${site}/api/hosted` && init.method === "POST") { posts.push(JSON.parse(init.body).update); return new Response("{}"); }
     if (u.startsWith(`${site}/api/positions?`)) return new Response(JSON.stringify({ positions: chain.positions || [] }));
     throw new Error(`unexpected fetch ${u}`);
   };
   t.after(() => { globalThis.fetch = realFetch; });
-  const conn = { getBalance: async () => chain.balance ?? 0, getMultipleAccountsInfo: async (keys) => keys.map(() => null), getAccountInfo: async () => null };
-  startHosted({ dir, cfg: { site, turnkeyOrgId: "test-org" }, me: Keypair.generate(), conn, say: () => {} });
+  const conn = { getBalance: async () => { if (chain.balance === "down") throw new Error("rpc down"); return chain.balance ?? 0; }, getMultipleAccountsInfo: async (keys) => keys.map(() => null), getAccountInfo: async () => null };
+  const g = startHosted({ dir, cfg: { site, turnkeyOrgId: "test-org" }, me: Keypair.generate(), conn, say: () => {} });
   for (let i = 0; i < 20000 && !posts.length; i++) await new Promise((r) => setImmediate(r));
-  return { posts, file, files: readdirSync(join(dir, "hosted")), recNow: JSON.parse(readFileSync(file, "utf8")) };
+  return { g, posts, dir, file, files: readdirSync(join(dir, "hosted")), recNow: JSON.parse(readFileSync(file, "utf8")) };
 }
 const gRec = (k, pool) => ({ owner: k.publicKey.toBase58(), pool, keeper: pk(), subOrgId: "00000000-0000-0000-0000-000000000000", coin: COIN, coinProgram: TOKEN,
   mintX: COIN, mintY: SOL, createdAt: 5, stopped: true, withdrawn: true, wFailAt: 0, handled: Date.now() - 60_000, settings: { mix: "sol" } });
@@ -365,4 +368,35 @@ test("guardian: the new wallet's checks failing, or SOL / positions left in the 
       assert.deepEqual(files, [`${rec.owner}_${pool}.json`], "nothing renamed"); assert.deepEqual(recNow, rec);
     });
   }
+});
+
+test("guardian: a keeper wallet with nothing in it isn't started and is put back to ready; a funded one (or one that can't be read) is", async (t) => {
+  const mk = () => { const k = Keypair.generate(), pool = pk(); return { ...gRec(k, pool), stopped: false, withdrawn: false }; };
+  const go = (t2, chain, extra = {}) => { const rec = { ...mk(), ...extra }; return guardianTick(t2, { signed: null, rec, chain, listed: { status: "running", keeper: rec.keeper } }); };
+  await t.test("empty", async (t2) => {
+    const { posts } = await go(t2, {});
+    assert.equal(posts.length, 1); assert.equal(posts[0].status, "ready"); assert.match(posts[0].note, /Send SOL to your keeper wallet to start/);
+  });
+  for (const extra of [{ limitOrders: true }, { dlmmPro: true, proPool: PRO }]) await t.test(`nothing readable, but made with ${Object.keys(extra)[0]}`, async (t2) => {
+    const { posts } = await go(t2, {}, extra); assert.deepEqual(posts.filter((p) => p.status === "ready"), []);
+  });
+  // (started: it gets past the check to startKid, which has no keeper program to copy in this test, so nothing is reported)
+  for (const chain of [{ balance: 600_000_000 }, { positions: [{ position: "x" }] }, { balance: "down" }]) await t.test(JSON.stringify(chain), async (t2) => {
+    const { posts } = await go(t2, chain); assert.deepEqual(posts.filter((p) => p.status === "ready"), []);
+  });
+});
+
+test("guardian: a running keeper the site still lists as ready or withdrawn (its report got lost) is reported running again; one listed right isn't", async (t) => {
+  for (const [status, want] of [["ready", 1], ["withdrawn", 1], ["running", 0], ["withdrawing", 0]]) await t.test(status, async (t2) => {
+    const k = Keypair.generate(), rec = { ...gRec(k, pk()), stopped: false, withdrawn: false }, listed = { status: "ready", keeper: rec.keeper };
+    // a stand-in keeper program that only stays alive for a moment
+    const program = join(tmpdir(), `renew-kid-${rec.keeper}.mjs`); writeFileSync(program, "setTimeout(() => {}, 4000);");
+    const { g, posts } = await guardianTick(t2, { signed: null, rec, chain: { balance: 600_000_000 }, listed, program: program });
+    t2.after(() => { g.stopAll(); });
+    assert.deepEqual(posts.map((p) => p.status), ["running"], "started and reported");
+    listed.status = status; posts.length = 0;
+    // on to its next look, 30 s later
+    for (let i = 0; i < 200 && !posts.length; i++) { if (i === 20) t2.mock.timers.tick(30_000); await new Promise((r) => setImmediate(r)); }
+    assert.deepEqual(posts.map((p) => [p.status, p.keeper]), Array(want).fill(["running", rec.keeper]));
+  });
 });

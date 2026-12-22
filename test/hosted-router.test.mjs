@@ -22,6 +22,7 @@ import { hostedKeeperSettings, poolsOf, startHosted } from "../guardian-src/host
 import { routerCases, routerPolicyVersion, selftestRouterFile } from "../guardian-src/selftest.mjs";
 import { checkTx, guardPools } from "../keeper-src/txguard.mjs";
 import { routerAwayBins, ROUTER_MAX_OFF } from "../keeper-src/router.mjs";
+process.env.MORPH_HOSTED_MAX = "1000"; // these tests share one store; the cap has its own (test/hosted-press.test.mjs)
 
 const SOL = "So11111111111111111111111111111111111111112", TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", DLMM_ID = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
 const pk = () => Keypair.generate().publicKey.toBase58();
