@@ -4,11 +4,11 @@
 // GET  /api/hosted?find=<coin>             the coin's biggest Meteora coin/SOL pool (to pick a pool)
 // GET  /api/hosted?places=<pool>[&owner=<wallet>]   { full }: why no keeper can be started there right now, or null
 // GET  /api/hosted?guardian=1              every hosted keeper (what the guardian works from; nothing secret in it)
-// POST /api/hosted { action, owner, pool, at, sig, genome?, router?, mix?, deposit?, solBelow? }   a request signed by the owner's wallet
+// POST /api/hosted { action, owner, pool, at, sig, genome?, router?, mix?, deposit?, solBelow?, volShape? }   a request signed by the owner's wallet
 //      genome / router (enroll and resume only): a Shape Genome to start from (Copy-Swarm id or genome file) and the
 //      opt-in Multi-pool Router. mix / deposit: what goes into the pool ("sol" | "token" | "both") and what the owner
 //      puts in ({ sol, coin, price, at }). solBelow: the opt-in SOL-only wall, true / false only (its settings are
-//      fixed in lib/solwall.mjs). A resume on a running keeper changes its settings. All are part of the signed
+//      fixed in lib/solwall.mjs). volShape: the opt-in volatility shape, true / false (lib/volswitch.mjs). A resume on a running keeper changes its settings. All are part of the signed
 //      message; the guardian checks that signature itself.
 //      sniper / dlmmPro / dlmmProOpen / dlmmProClose (Phase 8, beta): the Sniper on or off, a DLMM Pro pool (enroll only:
 //      it goes into the keeper wallet's Turnkey policy), and one-off DLMM Pro open / close requests. Taken only once
@@ -29,6 +29,7 @@ import { connection, handle, HttpError, loadPool, withPriority } from "../lib/dl
 import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
 import { proClient, proOpenRefusal } from "../lib/dlmmpro.mjs";
 import { SOL_WALL_NEEDS_SOL, SOL_WALL_NOT_YET, guardianHasSolWall } from "../lib/solwall.mjs";
+import { VOL_SHAPE_NOT_YET, guardianHasVolShape } from "../lib/volswitch.mjs";
 import { hostedMessage, guardianMessage, cleanHostedOptions, hostedSettingsSummary, HOSTED_ACTIONS, HOSTED_OPEN, SIGN_WINDOW_MS, STATUSES,
   atlasReady, ATLAS_NOT_YET, SNIPER_NEEDS_NEW_WALLET, SNIPER_NOT_WITH_WALL, PRO_NEEDS_NEW_WALLET, renewsKeeper, versionAtLeast, NEW_WALLET_GUARDIAN,
   NEW_WALLET_NOT_YET, ROUTER_MAX_POOLS, ROUTER_NOT_YET, routerThin, routerPoolClosed, toUnits, hostedCaps, capRefusal, startsAgain } from "../lib/hosted.mjs";
@@ -43,6 +44,7 @@ const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig)
 const key = (owner, pool) => `${owner}:${pool}`;
 // whether Morph Guardian (its last signed heartbeat, functions/guardian.mjs) runs a version that knows the SOL-only wall
 const solWallReady = async () => guardianHasSolWall((await getStore({ name: "guardian" }).get("beat", { type: "json" }).catch(() => null))?.version);
+const volShapeReady = async () => guardianHasVolShape((await getStore({ name: "guardian" }).get("beat", { type: "json" }).catch(() => null))?.version);
 // which Phase 8 options (Sniper, DLMM Pro) Morph Guardian can take for hosted keepers: { sniper, dlmmPro }
 const atlasNow = async () => atlasReady(await getStore({ name: "guardian" }).get("beat", { type: "json" }).catch(() => null));
 const DLMM_PRO_PROGRAM = "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n";
@@ -157,7 +159,7 @@ export default handle(async (req) => {
       return { pool: p.address, name: p.name, tvl: Number(p.tvl) || 0, binStep: p.pool_config?.bin_step, baseFeePct: p.pool_config?.base_fee_pct, symbol: (p.token_x?.address === find ? p.token_x : p.token_y)?.symbol || "", price,
         // pool activity for the profit estimate on /app (USD, from Meteora's data service; null when it doesn't say)
         volume24Usd: num(p.volume?.["24h"]), fees24Usd: lpFees(num(p.fees?.["24h"]), num(p.protocol_fees?.["24h"])), solUsd: num(solTok?.price),
-        solWall: await solWallReady(), atlas, hosted, routerPools, ...(poolNotSol ? { poolNotSol } : {}) };
+        solWall: await solWallReady(), volShape: await volShapeReady(), atlas, hosted, routerPools, ...(poolNotSol ? { poolNotSol } : {}) };
     }
     // an unsigned deposit for the owner's wallet: SOL (and coin) from the owner to their own keeper wallet, nothing else
     if (u.searchParams.get("deposit")) {
@@ -205,7 +207,7 @@ export default handle(async (req) => {
     if (owner) {
       if (!B58.test(owner)) throw new HttpError(400, "bad wallet");
       const { blobs } = await store.list({ prefix: `${owner}:` });
-      return { keepers: (await Promise.all(blobs.map((b) => store.get(b.key, { type: "json" })))).filter(Boolean).map(pub), solWall: await solWallReady(), atlas: await atlasNow() };
+      return { keepers: (await Promise.all(blobs.map((b) => store.get(b.key, { type: "json" })))).filter(Boolean).map(pub), solWall: await solWallReady(), volShape: await volShapeReady(), atlas: await atlasNow() };
     }
     if (u.searchParams.get("guardian")) {
       const { blobs } = await store.list();
@@ -254,6 +256,7 @@ export default handle(async (req) => {
   if (!verify(hostedMessage(action, { owner, pool, at, ...options }), String(sig || ""), owner)) throw new HttpError(401, "The signature doesn't match your wallet.");
   // the SOL-only wall switch (on or off) only once the guardian checks signatures with its line in them
   if (options.solBelow !== undefined && !(await solWallReady())) throw new HttpError(409, SOL_WALL_NOT_YET);
+  if (options.volShape !== undefined && !(await volShapeReady())) throw new HttpError(409, VOL_SHAPE_NOT_YET);
   // Phase 8 options only once the guardian signs-checks them and its self-test for that policy passed
   const wantsSniper = options.sniper !== undefined, wantsPro = !!options.dlmmPro || !!options.dlmmProOpen || !!options.dlmmProClose;
   if (wantsSniper || wantsPro || options.routerPools) {
