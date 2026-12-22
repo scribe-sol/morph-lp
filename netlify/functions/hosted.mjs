@@ -2,6 +2,7 @@
 //
 // GET  /api/hosted?owner=<wallet>          this wallet's hosted keepers
 // GET  /api/hosted?find=<coin>             the coin's biggest Meteora coin/SOL pool (to pick a pool)
+// GET  /api/hosted?places=<pool>[&owner=<wallet>]   { full }: why no keeper can be started there right now, or null
 // GET  /api/hosted?guardian=1              every hosted keeper (what the guardian works from; nothing secret in it)
 // POST /api/hosted { action, owner, pool, at, sig, genome?, router?, mix?, deposit?, solBelow? }   a request signed by the owner's wallet
 //      genome / router (enroll and resume only): a Shape Genome to start from (Copy-Swarm id or genome file) and the
@@ -30,7 +31,7 @@ import { proClient, proOpenRefusal } from "../lib/dlmmpro.mjs";
 import { SOL_WALL_NEEDS_SOL, SOL_WALL_NOT_YET, guardianHasSolWall } from "../lib/solwall.mjs";
 import { hostedMessage, guardianMessage, cleanHostedOptions, hostedSettingsSummary, HOSTED_ACTIONS, HOSTED_OPEN, SIGN_WINDOW_MS, STATUSES,
   atlasReady, ATLAS_NOT_YET, SNIPER_NEEDS_NEW_WALLET, SNIPER_NOT_WITH_WALL, PRO_NEEDS_NEW_WALLET, renewsKeeper, versionAtLeast, NEW_WALLET_GUARDIAN,
-  NEW_WALLET_NOT_YET, ROUTER_MAX_POOLS, ROUTER_NOT_YET, routerThin, routerPoolClosed } from "../lib/hosted.mjs";
+  NEW_WALLET_NOT_YET, ROUTER_MAX_POOLS, ROUTER_NOT_YET, routerThin, routerPoolClosed, toUnits, hostedCaps, capRefusal, startsAgain } from "../lib/hosted.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const SOL = "So11111111111111111111111111111111111111112";
@@ -76,6 +77,40 @@ async function routerPoolsFor(list, p, dlmm) {
   for (const c of cands.slice(0, 3)) if (!(await routerPoolRefusal(conn, c.address, { pool: p.address, mintX, mintY, binStep, mainSol }).catch(() => "x"))) return [c.address].slice(0, ROUTER_MAX_POOLS);
   return [];
 }
+// ---- places on Morph's servers (lib/hosted.mjs hostedCaps) ----
+// read without the usual cache delay, so requests a moment apart see each other
+const strong = () => getStore({ name: "hosted", consistency: "strong" });
+/** Every record but this one. */
+async function others(k) {
+  const st = strong(), { blobs } = await st.list();
+  return (await Promise.all(blobs.filter((x) => x.key !== k).map((x) => st.get(x.key, { type: "json" })))).filter(Boolean);
+}
+/** Whether a keeper wallet holds anything (more than SOL dust, or any of the coin). Unreadable counts as yes: money is never locked out. */
+async function holdsFunds(r) {
+  try {
+    const conn = await connection(), w = new PublicKey(r.keeper);
+    if ((await conn.getBalance(w)) > 1_000_000) return true;
+    const t = await conn.getParsedTokenAccountsByOwner(w, { mint: new PublicKey(r.mintX === SOL ? r.mintY : r.mintX) });
+    return t.value.some((a) => Number(a.account.data.parsed?.info?.tokenAmount?.amount) > 0);
+  } catch { return true; }
+}
+/** Why `owner` can't start a keeper now because the servers are full, or null. cur: its record for the pool. One that has its place is never refused; nor is a withdrawn one that holds something. */
+async function fullRefusal(k, owner, cur) {
+  if (cur?.keeper && cur.status !== "withdrawn") return null;
+  const why = capRefusal(await others(k), owner, hostedCaps(process.env));
+  return why && cur?.keeper && (await holdsFunds(cur)) ? null : why;
+}
+/** After rec is stored: two requests at the same moment can both pass fullRefusal, so look again counting only the ones
+ * ahead of this one (running already, or stored earlier), and put back what was there (cur) if they fill the last place. */
+async function keepPlace(k, rec, cur) {
+  const at = (r) => (r.keeper && !startsAgain(r) ? "" : `${String(r.updatedAt).padStart(15, "0")}:${key(r.owner, r.pool)}`);
+  const why = capRefusal((await others(k).catch(() => [])).filter((r) => at(r) < at(rec)), rec.owner, hostedCaps(process.env));
+  if (!why) return;
+  const now = await strong().get(k, { type: "json" }).catch(() => null);
+  if (!now || now.signed?.sig !== rec.signed.sig || now.status !== rec.status) return; // Morph Guardian already took it, or a newer request is in
+  if (cur) await strong().setJSON(k, cur); else await strong().delete(k);
+  throw new HttpError(429, why);
+}
 // what anyone may see about a hosted keeper (the Turnkey sub-organization id is kept off the public list)
 const pub = (r) => r && ({ owner: r.owner, pool: r.pool, mintX: r.mintX, mintY: r.mintY, status: r.status, keeper: r.keeper || null,
   createdAt: r.createdAt, updatedAt: r.updatedAt, note: r.note || "", request: r.request || null, settings: r.settings || null,
@@ -92,9 +127,10 @@ export default handle(async (req) => {
       const isPair = (x) => (x?.token_x?.address === find && x?.token_y?.address === SOL) || (x?.token_y?.address === find && x?.token_x?.address === SOL);
       // &pool=<pool>: that pool (e.g. from a /app?ca=&pool= link), if it really is this coin's coin/SOL pool
       const want = u.searchParams.get("pool");
-      let p = null, list = null;
+      let p = null, list = null, poolNotSol = false;
       const listOf = async () => list || (list = (await (await fetch(`https://dlmm.datapi.meteora.ag/pools?query=${find}&sort_by=tvl:desc&page_size=10`)).json().catch(() => null))?.data || []);
       if (want && B58.test(want)) p = await (await fetch(`https://dlmm.datapi.meteora.ag/pools/${want}`)).json().catch(() => null);
+      poolNotSol = !!p?.token_x && !isPair(p); // the pool asked for is real, but not this coin against SOL
       if (!isPair(p)) p = (await listOf()).find(isPair);
       if (!p) throw new HttpError(404, "No Meteora coin/SOL pool for this coin yet. Create one in the app first.");
       // today's price in SOL per coin, read from the pool itself (for the deposit the owner signs); left out if unreadable.
@@ -121,7 +157,7 @@ export default handle(async (req) => {
       return { pool: p.address, name: p.name, tvl: Number(p.tvl) || 0, binStep: p.pool_config?.bin_step, baseFeePct: p.pool_config?.base_fee_pct, symbol: (p.token_x?.address === find ? p.token_x : p.token_y)?.symbol || "", price,
         // pool activity for the profit estimate on /app (USD, from Meteora's data service; null when it doesn't say)
         volume24Usd: num(p.volume?.["24h"]), fees24Usd: lpFees(num(p.fees?.["24h"]), num(p.protocol_fees?.["24h"])), solUsd: num(solTok?.price),
-        solWall: await solWallReady(), atlas, hosted, routerPools };
+        solWall: await solWallReady(), atlas, hosted, routerPools, ...(poolNotSol ? { poolNotSol } : {}) };
     }
     // an unsigned deposit for the owner's wallet: SOL (and coin) from the owner to their own keeper wallet, nothing else
     if (u.searchParams.get("deposit")) {
@@ -129,20 +165,29 @@ export default handle(async (req) => {
       if (!B58.test(owner || "") || !B58.test(pool || "")) throw new HttpError(400, "bad wallet or pool");
       const rec = await store.get(key(owner, pool), { type: "json" });
       if (!rec?.keeper) throw new HttpError(404, "No keeper wallet for this pool yet.");
-      const sol = Math.max(0, Number(u.searchParams.get("sol")) || 0), coin = Math.max(0, Number(u.searchParams.get("coin")) || 0);
-      if (!(sol > 0) && !(coin > 0)) throw new HttpError(400, "Set an amount to send.");
+      // amounts are read digit by digit from the plain decimals in the URL, never through a rounded number
+      const U64 = 2n ** 64n - 1n;
+      const units = (name, dec, what) => {
+        const v = toUnits(u.searchParams.get(name) || "0", dec);
+        if (v == null) throw new HttpError(400, `${what} must be a plain number with at most ${dec} decimal places.`);
+        if (v > U64) throw new HttpError(400, `That ${what} amount is too big.`);
+        return v;
+      };
+      const lamports = units("sol", 9, "SOL"), coinQ = u.searchParams.get("coin") || "0", coin = !/^[0.]*$/.test(coinQ);
+      if (!(lamports > 0n) && !coin) throw new HttpError(400, "Set an amount to send.");
       const conn = await connection(), o = new PublicKey(owner), k = new PublicKey(rec.keeper);
       const tx = new Transaction();
-      if (sol > 0) tx.add(SystemProgram.transfer({ fromPubkey: o, toPubkey: k, lamports: BigInt(Math.round(sol * 1e9)) }));
-      if (coin > 0) {
+      if (lamports > 0n) tx.add(SystemProgram.transfer({ fromPubkey: o, toPubkey: k, lamports }));
+      if (coin) {
         const mint = new PublicKey(rec.mintX === SOL ? rec.mintY : rec.mintX);
         const acc = (await conn.getParsedAccountInfo(mint)).value;
         const dec = acc?.data?.parsed?.info?.decimals;
         if (!Number.isInteger(dec)) throw new HttpError(500, "couldn't read the coin");
+        const amount = units("coin", dec, "Token");
         const prog = acc.owner; // classic SPL or Token-2022: the coin's accounts live under its own token program
         const from = getAssociatedTokenAddressSync(mint, o, true, prog), to = getAssociatedTokenAddressSync(mint, k, true, prog);
         tx.add(createAssociatedTokenAccountIdempotentInstruction(o, to, k, mint, prog));
-        tx.add(createTransferCheckedInstruction(from, mint, to, o, BigInt(Math.round(coin * 10 ** dec)), dec, [], prog));
+        tx.add(createTransferCheckedInstruction(from, mint, to, o, amount, dec, [], prog));
       }
       withPriority(tx, 200_000);
       const bh = await conn.getLatestBlockhash("confirmed");
@@ -150,6 +195,13 @@ export default handle(async (req) => {
       return { tx: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), keeper: rec.keeper };
     }
     const owner = u.searchParams.get("owner");
+    // &places=<pool>: whether this wallet could start a keeper in this pool now, asked before it signs anything
+    const places = u.searchParams.get("places");
+    if (places) {
+      if (!B58.test(places) || (owner && !B58.test(owner))) throw new HttpError(400, "bad wallet or pool");
+      const k = key(owner || "", places);
+      return { full: await fullRefusal(k, owner || "", owner ? await strong().get(k, { type: "json" }) : null) };
+    }
     if (owner) {
       if (!B58.test(owner)) throw new HttpError(400, "bad wallet");
       const { blobs } = await store.list({ prefix: `${owner}:` });
@@ -244,8 +296,9 @@ export default handle(async (req) => {
     const conn0 = await connection();
     if ((await conn0.getBalance(new PublicKey(owner))) < 0.05e9) throw new HttpError(400, "Your wallet needs at least 0.05 SOL to make a keeper wallet.");
     {
-      const { blobs } = await store.list();
-      const recs = await Promise.all(blobs.map((x) => store.get(x.key, { type: "json" })));
+      const recs = await others(k);
+      const full = capRefusal(recs, owner, hostedCaps(process.env));
+      if (full) throw new HttpError(429, full);
       if (recs.filter((r) => r?.status === "creating" && Date.now() - Number(r.updatedAt || 0) < 30 * 60_000).length >= 20) throw new HttpError(429, "Lots of keeper wallets are being made right now. Try again in a few minutes.");
     }
     if (!HOSTED_OPEN) throw new HttpError(503, HOSTED_CLOSED);
@@ -287,12 +340,18 @@ export default handle(async (req) => {
     const rec = { owner, pool, mintX, mintY, status: "creating", createdAt: Date.now(), updatedAt: Date.now(), signed, request: { action, at }, settings,
       ...(old ? { old } : {}), ...(cur?.guardianAt ? { guardianAt: cur.guardianAt } : {}) };
     await store.setJSON(k, rec);
+    // Never a renewal: the guardian may already be putting the old wallet's record aside for it
+    if (!cur?.keeper && !cur?.old) await keepPlace(k, rec, cur);
     return { ok: true, keeper: pub(rec), ...(proNotes.length ? { note: proNotes[0] } : {}) };
   }
   if (!cur || !cur.keeper) throw new HttpError(404, "No keeper wallet for this pool yet.");
+  // starting a withdrawn, empty keeper again takes a new place on the servers; any other resume keeps the one it has
+  const again = action === "resume" && cur.status === "withdrawn", full = again ? await fullRefusal(k, owner, cur) : null;
+  if (full) throw new HttpError(429, full);
   // a new withdraw is always taken (it replaces an older one that may have expired); the Guardian handles repeats safely
   const next = { ...cur, status: action === "withdraw" ? "withdrawing" : cur.status, signed, request: { action, at }, settings, updatedAt: Date.now() };
   await store.setJSON(k, next);
+  if (again && !(await holdsFunds(cur))) await keepPlace(k, next, cur);
   return { ok: true, keeper: pub(next) };
 });
 export const config = { path: "/api/hosted" };

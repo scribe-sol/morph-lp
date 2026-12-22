@@ -13,6 +13,13 @@ import { referrerFor, REFERRAL_SHARE, TREASURY } from "../lib/referral.mjs";
 
 const SOL = "So11111111111111111111111111111111111111112";
 
+/** The pool to set the keeper up for: the one asked for (want) if this wallet has liquidity in it, else the first that
+ * isn't a Backstop pool. A Backstop pool is never "the" pool, asked for or not: its keeper runs from the main one. */
+export function pickPool(pools, want) {
+  const asked = want ? pools.find((p) => p.pool === want) : null;
+  return want && asked?.role !== "backstop" ? asked : pools.find((p) => p.role !== "backstop");
+}
+
 export default handleCached(30, async (req) => {
   const u = new URL(req.url);
   const mint = pubkey(u.searchParams.get("mint"), "coin address");
@@ -59,8 +66,7 @@ export default handleCached(30, async (req) => {
   // (SOL plus coin at today's price). Backstop pools go last.
   const rank = (p) => (p.role === "main" ? 0 : p.role === "backstop" ? 3 : p.registered ? 1 : 2);
   pools.sort((a, b) => rank(a) - rank(b) || b.valueSol - a.valueSol || b.positions - a.positions);
-  const want = u.searchParams.get("pool");
-  const main = want ? pools.find((p) => p.pool === want) : pools.find((p) => p.role !== "backstop");
+  const main = pickPool(pools, u.searchParams.get("pool"));
   return {
     mint: mint.toBase58(), devWallet: creator || null, devSource: source, wallet: dev.toBase58(), community,
     pool: main?.pool || null, pools,
