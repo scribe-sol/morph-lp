@@ -18,9 +18,9 @@ export const SIGN_WINDOW_MS = 10 * 60_000; // a signed request is good for 10 mi
  * What the owner signs. genome / router / mix / deposit / solBelow: the options chosen with the request (lines only when
  * given; pass them through cleanHostedOptions first, so both sides print exactly the same numbers).
  * @param {string} action
- * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean, mix?: string, deposit?: { sol: number, coin: number, price: number, at: number }, solBelow?: boolean, volShape?: boolean }} p
+ * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean, mix?: string, deposit?: { sol: number, coin: number, price: number, at: number }, solBelow?: boolean, volShape?: boolean, gradStart?: boolean, gradGo?: boolean }} p
  */
-export function hostedMessage(action, { owner, pool, at, genome, router, routerPools, mix, deposit, solBelow, volShape, sniper, dlmmPro, dlmmProOpen, dlmmProClose }) {
+export function hostedMessage(action, { owner, pool, at, genome, router, routerPools, mix, deposit, solBelow, volShape, gradStart, gradGo, sniper, dlmmPro, dlmmProOpen, dlmmProClose }) {
   const rp = Array.isArray(routerPools) && routerPools.length > 0;
   const what = {
     // (with Router pools it names them too, so the signed text says exactly where the keeper may move)
@@ -38,6 +38,9 @@ export function hostedMessage(action, { owner, pool, at, genome, router, routerP
     + (typeof solBelow === "boolean" ? `SOL-only wall: ${solBelow ? "on (SOL below price only; coin I already hold is never put above price)" : "off"}\n` : "")
     // (Morph Guardian 1.5.0 and later)
     + (typeof volShape === "boolean" ? `Volatility shape: ${volShape ? "on (narrower liquidity when calm, wider when wild)" : "off"}\n` : "")
+    // (Morph Guardian 1.6.0 and later)
+    + (gradStart === true ? "Start: only when I press Start after the coin graduates from its launch curve (until then my SOL waits in my keeper wallet)\n" : "")
+    + (gradGo === true ? "Start now: put the SOL in my keeper wallet to work (the coin has graduated)\n" : "")
     // Phase 8 (beta, Morph Guardian 1.4.0 and later): lines only when given, so older requests sign what they always did
     + (typeof sniper === "boolean" ? `Sniper (beta): ${sniper ? "on (limit orders in this pool: dip buys and take-profits, paid from and back into my keeper wallet)" : "off (open limit orders are cancelled back into my keeper wallet)"}\n` : "")
     + (typeof dlmmPro === "string" && dlmmPro ? `DLMM Pro (beta) pool: ${dlmmPro} (my keeper wallet may also hold a DLMM Pro position in that pool; money out only to my wallet)\n` : "")
@@ -63,12 +66,25 @@ export const HOSTED_FULL = "Morph's servers are full right now. Nothing was sent
 export const hostedOwnerFull = (n) => `You already have ${n} keepers on Morph's servers, the most one wallet can have. Nothing was sent. Stop & withdraw one on /run first, or download the keeper instead.`;
 export const CREATING_MS = 30 * 60_000; // a request older than this is never made (the guardian refuses it)
 export const READY_HOLDS_MS = 2 * 60 * 60_000; // a keeper wallet nobody funded keeps its place this long
+/** What a waiting keeper's note says once its owner can press Start (the pages show the button by it). */
+export const GRAD_PRESS = "Your coin has graduated. Press Start when you want your keeper to go in.";
+/** A keeper waiting for its coin to graduate: nothing runs for it, so it takes no place. Its owner presses Start after
+ * that, and Morph Guardian starts it (status "running") once a place is free. These many may wait; one nobody funded gives its spot back after 2 hours (it still waits). */
+export const GRAD_ALONE = "A keeper made before graduation doesn't go together with the Sniper, DLMM Pro or the Router's other pool.";
+export const waitsForGrad = (r) => r?.settings?.gradStart === true && (r.status === "ready" || r.status === "creating");
+export const WAITING_MAX = 60, WAITING_PER_OWNER = 5;
+/** Why one more keeper can't be set to wait for graduation, or null. empty: keeper wallets known to hold nothing. */
+export function waitRefusal(others, owner, empty = new Set(), now = Date.now()) {
+  const on = (others || []).filter((r) => waitsForGrad(r) && !(now - Number(r.createdAt || 0) > READY_HOLDS_MS && (!r.keeper || empty.has(r.keeper))));
+  if (on.filter((r) => r.owner === owner).length >= WAITING_PER_OWNER) return `You already have ${WAITING_PER_OWNER} keepers waiting for a graduation, the most one wallet can have. Nothing was sent.`;
+  return on.length >= WAITING_MAX ? "Too many keepers are waiting for a graduation right now. Nothing was sent. Try again later." : null;
+}
 /** Whether a record takes a place: it has a keeper wallet that isn't withdrawn, or one is being made right now. One still
  * "ready" (waiting for its first deposit) after 2 hours stops counting; it is left as it is and a later deposit still
  * starts it. (Morph Guardian moves a funded one to "running", and leaves an unfunded one "ready".) A
  * withdrawn one takes its place again from the moment its owner asks to start it. */
 export const startsAgain = (r, now = Date.now()) => !!r?.keeper && r.status === "withdrawn" && r.request?.action === "resume" && now - Number(r.updatedAt || 0) < CREATING_MS;
-export const takesPlace = (r, now = Date.now()) => !!r && (r.keeper ? (r.status !== "withdrawn" || startsAgain(r, now)) && !(r.status === "ready" && now - Number(r.updatedAt || 0) > READY_HOLDS_MS) : r.status === "creating" && now - Number(r.updatedAt || 0) < CREATING_MS);
+export const takesPlace = (r, now = Date.now()) => !!r && !waitsForGrad(r) && (r.keeper ? (r.status !== "withdrawn" || startsAgain(r, now)) && !(r.status === "ready" && now - Number(r.updatedAt || 0) > READY_HOLDS_MS) : r.status === "creating" && now - Number(r.updatedAt || 0) < CREATING_MS);
 /** Why a new keeper wallet for `owner` can't be made next to the records in `others`, or null. */
 export function capRefusal(others, owner, caps, now = Date.now()) {
   const on = (others || []).filter((r) => takesPlace(r, now));
@@ -143,6 +159,16 @@ export function cleanHostedOptions(b = {}) {
     if (typeof b.volShape !== "boolean") return { options: {}, error: "volShape must be true or false" };
     options.volShape = b.volShape;
   }
+  // the owner pressed Start on a keeper made before its coin graduated (resume only)
+  if (b?.gradGo != null) {
+    if (b.gradGo !== true) return { options: {}, error: "gradGo must be true" };
+    options.gradGo = true;
+  }
+  // made before the coin graduates (enroll only, only ever true: netlify/lib/gradstart.mjs)
+  if (b?.gradStart != null) {
+    if (b.gradStart !== true) return { options: {}, error: "gradStart must be true" };
+    options.gradStart = true;
+  }
   // Phase 8 (beta): the Sniper (true / false), a DLMM Pro pool (enroll only: it is written into the keeper wallet's
   // policy), and one-off DLMM Pro open / close requests for a keeper made with DLMM Pro
   if (b?.sniper != null) {
@@ -167,6 +193,8 @@ export function cleanHostedOptions(b = {}) {
   // the keeper runs one of them at a time (both would spend the same wallet SOL and coin), and the wall already buys dips
   if (options.sniper === true && options.dlmmPro) return { options: {}, error: ATLAS_ONE_ONLY };
   if (options.sniper === true && options.solBelow === true) return { options: {}, error: SNIPER_NOT_WITH_WALL };
+  // their own opens don't go through the price check a graduation start depends on (keeper-src/gradgate.mjs)
+  if (options.gradStart && (options.sniper === true || options.dlmmPro || options.routerPools)) return { options: {}, error: GRAD_ALONE };
   if (options.dlmmProOpen && options.dlmmProClose) return { options: {}, error: "ask for a DLMM Pro open or a close, not both at once" };
   if (options.routerPools && options.router !== true) return { options: {}, error: "Router pools only come with the Router on" };
   // shortcut: one extra policy part per new keeper wallet (each has its own Turnkey self-test); allow both once a combined self-test exists
@@ -347,6 +375,8 @@ export function hostedSettingsSummary(s = {}) {
   if (d) out.deposit = d;
   if (typeof s.solBelow === "boolean") out.solBelow = s.solBelow;
   if (typeof s.volShape === "boolean") out.volShape = s.volShape;
+  if (s.gradStart === true) out.gradStart = true;
+  if (s.gradGo === true) out.gradGo = true;
   if (typeof s.sniper === "boolean") out.sniper = s.sniper;
   if (s.sniperWallet === true) out.sniperWallet = true;
   if (typeof s.dlmmPro === "string" && B58.test(s.dlmmPro)) out.dlmmPro = s.dlmmPro;
