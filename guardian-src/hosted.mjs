@@ -356,6 +356,23 @@ export function startHosted({ dir, cfg, me, conn, say }) {
     } catch { return false; }
   }
 
+  /** Whether the keeper has anything to run: it ran before (its own state.json has a shape), or its wallet holds what the
+   * keeper waits for (keeper-src/entry.mjs hostedFirstDeploy: over 0.1 SOL, or any of the coin) or pool positions. A read
+   * that fails counts as yes: an unreadable chain never keeps a funded keeper from starting. */
+  async function hasFunds(rec) {
+    // Sniper orders and DLMM Pro positions aren't read here: such a wallet can hold funds there, so it always starts
+    if (rec.limitOrders === true || rec.dlmmPro === true) return true;
+    try { const s = JSON.parse(readFileSync(join(HDIR, rec.keeper, "state.json"), "utf8")); if (s?.legs?.length || s?.baseLegs?.length || s?.swarm) return true; } catch {}
+    try {
+      const keeper = new PublicKey(rec.keeper);
+      if ((await conn.getBalance(keeper, "confirmed")) > 0.1e9) return true;
+      const ata = getAssociatedTokenAddressSync(new PublicKey(rec.coin), keeper, true, new PublicKey(rec.coinProgram || TOKEN));
+      if ((await conn.getMultipleAccountsInfo([ata], "confirmed"))[0] && Number((await conn.getTokenAccountBalance(ata, "confirmed"))?.value?.amount) > 0) return true;
+      for (const pool of poolsOf(rec)) if ((await positionsOf(rec, pool)).length) return true;
+      return false;
+    } catch { return true; }
+  }
+
   function startKid(rec) {
     if (kids.has(rec.keeper)) return;
     const kdir = join(HDIR, rec.keeper); mkdirSync(kdir, { recursive: true, mode: 0o700 });
@@ -644,6 +661,15 @@ export function startHosted({ dir, cfg, me, conn, say }) {
           }
         }
         if (!rec.stopped && kids.has(rec.keeper) && rec.coin) payFees(rec); // pump.fun shared creator fees -> keeper wallet
+        // it runs here but the site still lists it as waiting or stopped (a "running" report that got lost): said again
+        if (!noted && !rec.stopped && kids.has(rec.keeper) && ["ready", "withdrawn"].includes(k.status)) await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: "Running." });
+        if (!rec.stopped && !kids.has(rec.keeper) && k.status !== "withdrawing" && !(await hasFunds(rec))) {
+          // nothing in the keeper wallet yet: it stays "ready" (never "running") and is looked at again next tick. Shared
+          // creator fees are still paid out to it: they can be its first deposit.
+          if (rec.coin) payFees(rec);
+          if (k.status !== "ready") await report({ owner: rec.owner, pool: rec.pool, status: "ready", keeper: rec.keeper, note: "Send SOL to your keeper wallet to start." });
+          continue;
+        }
         if (!rec.stopped && !kids.has(rec.keeper) && k.status !== "withdrawing") {
           startKid(rec);
           if (!noted && (k.status !== "running" || resumeNote)) await report({ owner: rec.owner, pool: rec.pool, status: "running", keeper: rec.keeper, note: resumeNote || "Running." });
