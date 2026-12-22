@@ -266,7 +266,7 @@ test("keeper wiring: every solBelow step is gated by sbOpt.on, the legs go throu
   assert.match(src, /const MIX = \["sol", "token", "both"\]\.includes\(cfg\.mix\) && !sbOpt\.on \? cfg\.mix : null;/);
   // the main pool's legs: decided once, right before the batch is built
   assert.match(src, /mainLegs = sendLegs\(mainLegs, sbOpt, sbPlan\);/);
-  const plan = src.indexOf("mainLegs = sendLegs("), build = src.indexOf('const r = await api("/api/rebalance"');
+  const plan = src.indexOf("mainLegs = sendLegs("), build = src.indexOf('const ask = () => api("/api/rebalance"');
   assert.ok(plan > 0 && build > plan);
   // the ledger moves on only once the batch's first transaction has landed, and is saved (sbSet → saveState)
   assert.match(src, /if \(i === 0\) \{ countIn\(\); if \(sbOpt\.on\) sbAbsorb\(\); \}/);

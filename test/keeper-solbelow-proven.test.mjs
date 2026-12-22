@@ -130,7 +130,7 @@ test("keeper wiring: the wallet is re-read after every main batch and after a st
   assert.match(src, /if \(sbOpt\.on\) \{\s*const \{ L, unproven \} = strictWallet\(state\.solBelow\);/);
   assert.match(src, /if \(sbOpt\.on\) \{ const a2 = await api\(`\/api\/balance[^\n]*sbSet\(proveWallet\(state\.solBelow, \{ delta: sbTok\(a2\) - sbTok\(bal\), prevWal: sbL0\.wal, other: 0, full: false \}\)\); \}/);
   // the put-back's build and check are inside the same try: a build that fails after the plan was saved re-reads the wallet too
-  assert.match(src, /try \{\s*const b = await api\("\/api\/build", \{ pool: cfg\.pool, user: me/);
+  assert.match(src, /try \{\s*const build = async \(\) => \{\s*const b = await api\("\/api\/build", \{ pool: cfg\.pool, user: me/);
   // full batch: after commitOpen; stopped batch: after commitFailed
   const ok = src.indexOf("if (sbOpt.on) sbSet(proveWallet(state.solBelow, { delta: sbTok(sbAfter) - sbTok(before), prevWal: sbRead.wal, other: sbOther, full: true }));");
   const okOpen = src.lastIndexOf("sbSet(commitOpen(state.solBelow, r.opened", ok);

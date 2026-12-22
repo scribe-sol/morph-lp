@@ -171,7 +171,7 @@ test("entry: the hold only stops price-driven and optional re-morphs; putting fu
 });
 
 test("entry: the step is applied after every width step (the floor last) and before the batch is built", () => {
-  const floor = src.indexOf("const fw = floorWidth(mainLegs, mwOpt"), shift = src.indexOf("const sh = stepShift(mainLegs, { drift: geo.drift, step: pgOpt.step });"), build = src.indexOf("const r = await api(\"/api/rebalance\", { pool: cfg.pool");
+  const floor = src.indexOf("const fw = floorWidth(mainLegs, mwOpt"), shift = src.indexOf("const sh = stepShift(mainLegs, { drift: geo.drift, step: pgOpt.step });"), build = src.indexOf("const ask = () => api(\"/api/rebalance\", { pool: cfg.pool");
   assert.ok(floor > 0 && shift > floor && build > shift, `${floor} ${shift} ${build}`);
   assert.match(src, /if \(pgOpt\.step < 1 && upMarket\(state\.regime\?\.name\) && geo\.drift > 0 && !sleepOn\) \{/);
 });
