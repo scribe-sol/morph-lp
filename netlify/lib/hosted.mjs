@@ -50,6 +50,39 @@ export function guardianMessage(update) {
   return `Morph Guardian hosted update\nwallet: ${owner}\npool: ${pool}\nstatus: ${status}\nkeeper: ${keeper}\nturnkey: ${subOrgId}\nnote: ${String(note).slice(0, 200)}\ntime: ${at}`;
 }
 
+// How many keepers Morph's servers run at once: in all, and per owner. Env (Netlify): MORPH_HOSTED_MAX and
+// MORPH_HOSTED_MAX_PER_OWNER. The defaults fit Morph Guardian's server today (961 MB: about 130 MB for itself and 104 MB
+// per keeper at rest, up to about 180 MB at its busiest); raise them with a bigger server. Checked when a keeper would take a new place
+// (functions/hosted.mjs): a new keeper wallet, or starting again one that was withdrawn and is empty. A keeper that has
+// its place or holds anything is never held back, and a deposit or withdraw never looks at them.
+const capOf = (v, d) => (/^\d+$/.test(String(v ?? "").trim()) ? Number(v) : d);
+export const hostedCaps = (env = {}) => ({ total: capOf(env.MORPH_HOSTED_MAX, 3), perOwner: capOf(env.MORPH_HOSTED_MAX_PER_OWNER, 2) });
+export const HOSTED_FULL = "Morph's servers are full right now. Nothing was sent. You can download the keeper instead.";
+export const hostedOwnerFull = (n) => `You already have ${n} keepers on Morph's servers, the most one wallet can have. Nothing was sent. Stop & withdraw one on /run first, or download the keeper instead.`;
+export const CREATING_MS = 30 * 60_000; // a request older than this is never made (the guardian refuses it)
+export const READY_HOLDS_MS = 2 * 60 * 60_000; // a keeper wallet nobody funded keeps its place this long
+/** Whether a record takes a place: it has a keeper wallet that isn't withdrawn, or one is being made right now. One still
+ * "ready" (waiting for its first deposit) after 2 hours stops counting; it is left as it is and a later deposit still
+ * starts it. (Morph Guardian moves a funded one to "running", and leaves an unfunded one "ready".) A
+ * withdrawn one takes its place again from the moment its owner asks to start it. */
+export const startsAgain = (r, now = Date.now()) => !!r?.keeper && r.status === "withdrawn" && r.request?.action === "resume" && now - Number(r.updatedAt || 0) < CREATING_MS;
+export const takesPlace = (r, now = Date.now()) => !!r && (r.keeper ? (r.status !== "withdrawn" || startsAgain(r, now)) && !(r.status === "ready" && now - Number(r.updatedAt || 0) > READY_HOLDS_MS) : r.status === "creating" && now - Number(r.updatedAt || 0) < CREATING_MS);
+/** Why a new keeper wallet for `owner` can't be made next to the records in `others`, or null. */
+export function capRefusal(others, owner, caps, now = Date.now()) {
+  const on = (others || []).filter((r) => takesPlace(r, now));
+  if (on.filter((r) => r.owner === owner).length >= caps.perOwner) return hostedOwnerFull(caps.perOwner);
+  return on.length >= caps.total ? HOSTED_FULL : null;
+}
+
+/** A plain decimal string in whole base units (lamports at 9, a coin's smallest unit at its decimals); null if it isn't one or has more decimals than that. */
+export function toUnits(str, decimals) {
+  const m = /^(\d+)(?:\.(\d*))?$/.exec(String(str));
+  if (!m) return null;
+  const frac = (m[2] || "").replace(/0+$/, "");
+  if (frac.length > decimals) return null;
+  return BigInt(m[1] + frac.padEnd(decimals, "0"));
+}
+
 export const STATUSES = ["creating", "ready", "running", "withdrawing", "withdrawn", "failed"];
 
 // ---- Hosted keeper options (phase 4, Species): a Shape Genome to start from, and the opt-in Multi-pool Router ----
