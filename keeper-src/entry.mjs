@@ -17,6 +17,7 @@ import { lsDefaults, initLS, tickLS, judgeLS, sizeLS, recordBurn, lsReport, burn
 import { dustOf, leftoverSide, clampLeftover, leftoverCap, buildLeftover, addDust, subDust, reconcileDust, dustRedeposit, gasFloor, sweepableSol, keptSol, creatorFeesPct, launchLabSplit, ownCoin, inWallet, remorphFunds, firstDepositLine } from "./dust.mjs";
 import { initMemory, openShape, closeShape, tickShape, pickWidth, nudge, memoryReport, widthLean, scaleLegs, lesson } from "./memory.mjs";
 import { minWidthOpt, floorWidth } from "./width.mjs";
+import { volShapeOn, widthFor, volLegs, ladderFactor, holdSplit, bornSplit, fetchVol, freshVol, volDue } from "./volshape.mjs";
 import { pumpOpts, pumpHold, stepShift, stepCentre, upMarket, pumpReport, describePump } from "./chase.mjs";
 import { quietOpts, readVolume, judgeQuiet, quietWidths, quietReport, sleepGenome } from "./quiet.mjs";
 import { treasuryTxOk } from "./feesplit.mjs";
@@ -347,6 +348,25 @@ async function main() {
   const eOpt = engineOpts(cfg);
   const swarmOn = cfg.swarm?.enabled !== false && !eOpt.on;
   if (eOpt.on && !state.engineSince) { state = { ...state, engineSince: Date.now() }; saveState(state); }
+  // Volatility shape (keeper-src/volshape.mjs, settings swarm.volShape; off = nothing below changes)
+  const vsOn = swarmOn && volShapeOn(cfg);
+  // (also while the Backstop is still about to move to its own pool: that move takes its whole share there)
+  const vsSeparate = () => bpOn() && (!!state.bpMigrated || (!sbOpt.on && (state.bpFails || 0) < 3 && (state.volShape?.bpNoPool || 0) < 3));
+  // how wide a shape opens now (null: off, or no reading)
+  const vsWidth = async (separate) => {
+    if (!vsOn || !state.swarm) return null;
+    if (volDue(state.volShape)) {
+      const vol = await fetchVol(cfg.pool), { failedAt, ...was } = state.volShape || {};
+      state = { ...state, volShape: vol != null ? { ...was, at: Date.now(), vol } : { ...was, failedAt: Date.now() } }; saveState(state);
+      if (vol == null) say("Volatility shape: couldn't read the candles. Trying again in a few minutes.");
+    }
+    return widthFor(freshVol(state.volShape), { separate });
+  };
+  // the Swarm's legs; with the volatility shape on, its split is kept in range first (evolution, Jarvis and Memory all pass here)
+  const swarmLegs = () => {
+    if (vsOn) state.swarm.weights = holdSplit(state.swarm.weights, { separate: vsSeparate() });
+    return legsOf(state.swarm);
+  };
   let engineLive = false; // the legs in use came from the site engine (the search already fit them to volatility)
   async function engineLegs(pos, why) {
     const s0 = pos.summary;
@@ -613,6 +633,8 @@ async function main() {
   async function redeploy(pos, first = false) {
     if (!state.legs?.length || !(state.sol > 0 || state.coin > 0)) { say("No Morph positions and nothing remembered to put back. Waiting."); return; }
     if (putBackWaits(state.putBack)) return; // the last try failed (and said when it tries again)
+    let vsK = await vsWidth(vsSeparate());
+    if (vsK > 1 && (state.quiet?.on || state.quiet?.sleep)) vsK = 1; // quiet or asleep: not the time for a wide one
     const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
     // the last try sent an open and the wallet has less since, but the pool still reads empty: the reading is behind, look
     // again next round rather than put the same money in twice (3 min at most)
@@ -638,7 +660,8 @@ async function main() {
     if (lgs !== state.legs) say(`  ${coin > 0 && !state.legs.some((l) => l.xValueShare > 0) ? "Coin" : "SOL"} is held but the shape has no legs for it: mirroring the shape to the other side of price so it goes back in too.`);
     // the minimum width (settings minWidthBins) holds here too; /api/build doesn't rescale the shape
     let put = lgs;
-    if (mwOpt) { const fw = floorWidth(lgs, mwOpt); if (fw.k !== 1) { put = fw.legs; say(`  Minimum width: shape ${fw.from} → ${fw.to} bins (minWidthBins ${mwOpt}).`); } }
+    if (vsK != null) { const v = volLegs(put, vsK, put.length); put = v.legs; state = { ...state, lastVolFactor: v.k }; say(`  Volatility shape: put back at ${v.k}x the Swarm's width.`); }
+    if (mwOpt) { const fw = floorWidth(put, mwOpt); if (fw.k !== 1) { put = fw.legs; say(`  Minimum width: shape ${fw.from} → ${fw.to} bins (minWidthBins ${mwOpt}).`); } }
     if (sbOpt.on) {
       put = sendLegs(put, sbOpt, sbRe);
       if (sbRe.offer) say(sbSay.offer(sbRe, Number(pos?.price) || 0)); else if (sbRe.wait) say(sbSay.wait(sbRe, Number(pos?.price) || 0));
@@ -1034,7 +1057,16 @@ async function main() {
           }
           if (swarmOn) {
             if (!state.swarm) await birth();
-            legs = legsOf(state.swarm);
+            if (vsOn && !state.volShape?.on) {
+              // first time on: the split moves to the outer bands once and a new generation starts; from there it evolves
+              state.swarm.weights = bornSplit({ separate: vsSeparate(), backstop: state.swarm.weights.backstop });
+              state.swarm.startedAt = Date.now(); state.swarm.fees = { scalper: 0, flank: 0, backstop: 0 }; state.swarm.loss = { scalper: 0, flank: 0, backstop: 0 }; resetHold(state.swarm);
+              state = { ...state, volShape: { ...(state.volShape || {}), on: true, sinceGen: state.swarm.generation }, swarmPending: true };
+              if (state.jarvis?.streak) state.jarvis.streak = { scalper: 0, flank: 0, backstop: 0 }; // failures under the old split don't count against the new one
+              saveState(state);
+              say("Volatility shape: on. Most of the liquidity moves to the outer bands, narrower in calm markets and wider in wild ones. The Swarm keeps evolving from there.");
+            } else if (!vsOn && state.volShape) { const { volShape, ...rest } = state; state = rest; saveState(state); }
+            legs = swarmLegs();
             if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop");
             const w = state.swarm.weights;
             say(`Swarm generation ${state.swarm.generation}: Scalper ${Math.round(w.scalper * 100)}%, Flank ${Math.round(w.flank * 100)}%, Backstop ${Math.round(w.backstop * 100)}%, ${legs[legs.length - 1].toOffset - legs[0].fromOffset + 1}-bin shape.`);
@@ -1193,7 +1225,7 @@ async function main() {
             const b = bpPos.summary || { amountX: 0, amountY: 0, feeX: 0, feeY: 0 }, px = pos.price;
             const mainV = s.amountY + s.feeY + (s.amountX + s.feeX) * px, bpV = b.amountY + b.feeY + (b.amountX + b.feeX) * px;
             const rl = rtOpt.enabled ? routerLadder(state.router?.vols, cfg.pool, bpPoolAddr(), mainV, bpV, rtOpt, state.ladder?.lastAt, Date.now(), ldOpt) : null;
-            const t = rl ? rl.t : ladderTarget(state.swarm.weights.backstop, state.lastVolFactor, ldOpt);
+            const t = rl ? rl.t : ladderTarget(state.swarm.weights.backstop, (vsOn && ladderFactor(state.volShape?.vol)) || state.lastVolFactor, ldOpt);
             const plan = rl ? rl.plan : ladderPlan(mainV, bpV, t, ldOpt, state.ladder?.lastAt);
             state = { ...state, ladderNow: { t, plan }, ladder: initLadder(state.ladder) };
             if (plan.dir === "up") { if (!routerAway(bpPos.activeBinId, pos.activeBinId)) ladderUp = { ...plan, rung: t.rung }; }
@@ -1262,22 +1294,27 @@ async function main() {
             if (p.why === "memory") say(`Memory: ${agent} width ${w} → ${p.width}, the width remembered shapes did best at vs just holding.`);
             return p.width;
           });
-          if (!ev && !asleepNow) { const n = nudge(state.memory, state.swarm, { minWidthBins: mwOpt }); if (n) { say(`Memory: ${n}`); swarmDue = true; state = { ...state, swarmPending: true }; legs = legsOf(state.swarm); if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop"); } }
+          if (!ev && !asleepNow) { const n = nudge(state.memory, state.swarm, { minWidthBins: mwOpt }); if (n) { say(`Memory: ${n}`); swarmDue = true; state = { ...state, swarmPending: true }; legs = swarmLegs(); if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop"); } }
           if (ev) {
             if (state.regimeEvolve) { ev.entry.regime = state.regime?.name || null; state = { ...state, regimeEvolve: false }; }
+            if (vsOn) {
+              state.swarm.weights = holdSplit(state.swarm.weights, { separate: vsSeparate() });
+              ev.entry.weightsAfter = { ...state.swarm.weights };
+              ev.moved = Object.keys(state.swarm.weights).reduce((t, id) => t + Math.abs(state.swarm.weights[id] - ev.entry.weightsBefore[id]), 0);
+            }
             const a = ev.entry.weightsAfter, f = ev.entry.fees;
             say(`Swarm evolved to generation ${state.swarm.generation}. Fees last generation: Scalper ${f.scalper.toFixed(4)}, Flank ${f.flank.toFixed(4)}, Backstop ${f.backstop.toFixed(4)} SOL. New split: Scalper ${Math.round(a.scalper * 100)}%, Flank ${Math.round(a.flank * 100)}%, Backstop ${Math.round(a.backstop * 100)}%.`);
-            legs = legsOf(state.swarm);
+            legs = swarmLegs();
             if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop");
             if (ev.moved > 0.08) { swarmDue = true; state = { ...state, swarmPending: true }; }
             // Jarvis reviews the generation: agents that keep failing die and are reborn, a failing lineage is rolled back
             if (jOpt.enabled !== false) {
               const bw0 = state.swarm.widths.backstop;
-              const jr = jarvisReview(state.swarm, state.jarvis, { ...jOpt, inherit: inheritHook() });
+              const jr = jarvisReview(state.swarm, state.jarvis, { ...jOpt, inherit: inheritHook(), sinceGen: vsOn && state.volShape?.sinceGen <= state.swarm.generation ? state.volShape.sinceGen : undefined });
               state = { ...state, jarvis: jr.j };
               for (const a of jr.acts) alert("jarvis", describeJarvis(a));
               if (jr.acts.length) {
-                legs = legsOf(state.swarm);
+                legs = swarmLegs();
                 if (bpOn() && state.bpMigrated) legs = legs.filter((l) => l.agent !== "backstop");
                 swarmDue = true; state = { ...state, swarmPending: true };
                 if (state.bpMigrated && state.swarm.widths.backstop !== bw0) state = { ...state, bpReshape: true };
@@ -1514,7 +1551,7 @@ async function main() {
         // Backstop pool: create it once, then move the Backstop's share there on the next re-morph
         let migrate = false;
         if (bpOn() && swarmOn && state.swarm && !state.bpMigrated && !state.restore && (state.bpFails || 0) < 3 && !sbOpt.on) {
-          if (!bpPoolAddr()) { try { await bpCreate(pos.price); } catch (e) { say(`Couldn't create the Backstop pool: ${e.message}. Will try again next round.`); } }
+          if (!bpPoolAddr()) { try { await bpCreate(pos.price); } catch (e) { if (vsOn) state = { ...state, volShape: { ...state.volShape, bpNoPool: (state.volShape?.bpNoPool || 0) + 1 } }, legs = swarmLegs(); say(`Couldn't create the Backstop pool: ${e.message}. Will try again next round.`); } }
           if (bpPoolAddr()) migrate = !cfg.hosted?.routerPools || !routerAway((await api(`/api/positions?pool=${bpPoolAddr()}&owner=${me}`).catch(() => null))?.activeBinId, pos.activeBinId);
         }
         // Quiet mode: when volume dries up, pull the Scalper in tight around price; back to normal when it returns
@@ -1629,6 +1666,10 @@ async function main() {
           else if (restoring) say(`Putting back what a stopped re-morph left in the wallet: ${addSol.toFixed(4)} SOL${addCoin > 0 ? ` + ${addCoin.toLocaleString()} coin` : ""}...`);
           else if (sweep && !drifted && !addCoin) say(`Moving ${addSol.toFixed(4)} idle SOL from the wallet into the pool (keeping ${cfg.walletSolReserve} SOL for gas)...`);
           else if (drifted || topUp || addCoin > 0) say(drifted ? `Price drifted ${geo.drift} bins. Re-morphing...` : addCoin > 0 ? `Market maker top-up: adding ${addCoin.toLocaleString()} coin above price to match the SOL side...` : `${waiting.toFixed(4)} SOL of creator fees waiting. Adding them to the pool...`);
+          // Volatility shape: how wide this shape opens, read before the wallet is (null: off or no reading, all as before)
+          let vsK = await vsWidth(vsSeparate() || migrate);
+          // the wallet couldn't pay for all the positions last time: no wider than the Swarm's own, so they can be put together
+          if (vsK > 1 && state.solShort?.max > 0) vsK = 1;
           const readBal = () => api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).then((b) => (readable(b) ? b : null)).catch(() => null);
           const before = (await readBal()) ?? (await readBal()); // (a coin side that couldn't be read is no reading)
           if (ladderUp && !drifted && !swarmDue && !topUp && !addCoin && !sweep) say(ladderUp.line || `Fee Ladder: market is ${ladderUp.rung}. ${Math.round(ladderUp.share * 100)}% of the liquidity is in the 2% pool, target ${Math.round(ladderUp.target * 100)}%. Moving ${Math.round(ladderUp.hold * 100)}% of the main pool there...`);
@@ -1656,7 +1697,12 @@ async function main() {
             mainLegs = ql;
             say(`Quiet shape: Scalper ${state.swarm.widths.scalper} → ${liveW.scalper} bins, Flank ${state.swarm.widths.flank} → ${liveW.flank} bins, same split.`);
           }
-          if (swarmOn && state.memory && !restoring && !quietOn && !sleepOn) {
+          if (vsK != null && !quietOn && !sleepOn) {
+            const ew = volLegs(mainLegs, vsK);
+            mainLegs = ew.legs; vsK = ew.k;
+            say(`Volatility shape: price moves about ${Math.round(state.volShape.vol * 100)}% a day, so the shape opens at ${ew.k}x the Swarm's width.`);
+          } else vsK = null;
+          if (swarmOn && state.memory && !restoring && !quietOn && !sleepOn && vsK == null) {
             const wl = widthLean(state.memory);
             lean = wl.k;
             if (lean !== 1) mainLegs = scaleLegs(mainLegs, lean);
@@ -1666,12 +1712,12 @@ async function main() {
             if (lean !== 1) say(`Memory: making the shape ${lean > 1 ? Math.round((lean - 1) * 100) + "% wider" : Math.round((1 - lean) * 100) + "% tighter"} (${wl.why}).`);
           }
           // Pool economics: the width this pool's fees and depth call for (not the sleep or quiet shapes, which are their own)
-          if (ecNow && ecNow.widthFactor !== 1 && !sleepOn && !quietOn) {
+          if (ecNow && ecNow.widthFactor !== 1 && !sleepOn && !quietOn && vsK == null) {
             const ew = econWidthLegs(mainLegs, ecNow.widthFactor);
             if (ew.k !== 1) { mainLegs = ew.legs; say(`Pool economics: shape ${ew.k > 1 ? Math.round((ew.k - 1) * 100) + "% wider" : Math.round((1 - ew.k) * 100) + "% tighter"} for this pool's fees and depth${ew.k !== ecNow.widthFactor ? ` (${ecNow.widthFactor}x asked, held to the shape limits)` : ""}.`); }
           }
           // Launch Armor: a wider shape for the pool's first hours, easing back to normal
-          const lk = state.launchPhase?.on && !sleepOn ? Number(state.launchPhase.k) || 1 : 1;
+          let lk = state.launchPhase?.on && !sleepOn ? Number(state.launchPhase.k) || 1 : 1;
           // Evolution 2 (wider in a pump) × re-morph cost control (wider while re-morphs cluster), after economics and held
           // to the same shape limits; while Launch Armor already widens, only what goes beyond it is added
           const rmWiden = remorphWiden(state.remorph, Date.now(), rmOpt, { next: true });
@@ -1680,11 +1726,12 @@ async function main() {
             const ew = econWidthLegs(mainLegs, lk > 1 ? Math.max(1, wantK / lk) : wantK);
             if (ew.k !== 1) { mainLegs = ew.legs; say(`Shape ${Math.round((ew.k - 1) * 100)}% wider: ${[pOpt.on && pol.widthMult > 1 && `${pol.widthMult}× for the ${state.regime?.name || ""} market (Evolution 2)`, rmWiden > 1 && `${rmWiden}× because re-morphs have been close together (cost control)`].filter(Boolean).join(", ")}${lk > 1 ? ", on top of Launch Armor" : ""}.`); }
           }
+          if (vsK != null) lk = Math.min(lk, Math.max(1, 199 / Math.max(1, ...mainLegs.map((l) => Math.max(Math.abs(l.fromOffset), Math.abs(l.toOffset)))))); // the site takes 200 bins at most
           if (lk > 1) { mainLegs = scaleLegs(mainLegs, lk); say(`Launch Armor: shape ${Math.round((lk - 1) * 100)}% wider (${state.launchPhase.hoursLeft}h of the launch window left).`); }
           // Minimum width (settings minWidthBins): last, so nothing above can take the shape under it. The site scales an
           // unscaled shape for volatility afterwards, so a tightening factor it used last time is allowed for.
           if (mwOpt) {
-            const fw = floorWidth(mainLegs, mwOpt, { serverFactor: eOpt.on && engineLive ? 1 : Math.min(1, Number(state.lastVolFactor) || 1) });
+            const fw = floorWidth(mainLegs, mwOpt, { serverFactor: (eOpt.on && engineLive) || vsK != null ? 1 : Math.min(1, Number(state.lastVolFactor) || 1) });
             if (fw.k !== 1) { mainLegs = fw.legs; say(`Minimum width: shape ${fw.from} → ${fw.to} bins (minWidthBins ${mwOpt}${fw.short ? ", as far as the position limits allow" : ""}).`); }
           }
           // Pump guard step (keeper-src/chase.mjs): in a trend up or pump with price above where the shape was centred, the
@@ -1754,10 +1801,10 @@ async function main() {
           if (state.solShort?.max > 0) {
             const xV = (s.amountX + s.feeX + funds.sendCoin) * (Number(pos.price) || 0), yV = s.amountY + s.feeY + funds.sendSol + (useFees && !llFees ? waiting : 0);
             if (!sbOpt.on) mainLegs = skipTinySide(mainLegs, xV, yV);
-            mainLegs = fewerLegs(mainLegs, state.solShort.max, { x: xV > 0, y: yV > 0, factor: eOpt.on && engineLive ? 1 : Number(state.lastVolFactor) || 1 });
+            mainLegs = fewerLegs(mainLegs, state.solShort.max, { x: xV > 0, y: yV > 0, factor: (eOpt.on && engineLive) || vsK != null ? 1 : Number(state.lastVolFactor) || 1 });
           }
           const ask = () => api("/api/rebalance", { pool: cfg.pool, owner: me, legs: mainLegs, positions: pos.positions.map((p) => p.address), slippagePct: slip, claimCreatorFees: useFees && !llFees, creatorFeesPct: useFees && !llFees && cfPct < 100 ? cfPct : undefined, addCoin: funds.sendCoin || undefined, addSol: funds.sendSol || undefined,
-            noScale: (eOpt.on && engineLive) || undefined, holdBack: migrate ? state.swarm.weights.backstop : ladderUp ? ladderUp.hold : undefined, feeKeep: split ? 1 - split.pool : undefined, ...mixArgs() });
+            noScale: (eOpt.on && engineLive) || vsK != null || undefined, holdBack: migrate ? state.swarm.weights.backstop : ladderUp ? ladderUp.hold : undefined, feeKeep: split ? 1 - split.pool : undefined, ...mixArgs() });
           let r = await ask();
           // Can the wallet pay for the opens (keeper-src/afford.mjs)? Everything the withdraws and the claim bring back is counted.
           const wallet = before ? Number(before.sol) + llClaimed + llKept : NaN;
@@ -1954,7 +2001,8 @@ async function main() {
               if (v > 0) say(`  fee split: ${(v * sx.pool).toFixed(4)} SOL back in, ${(v * sx.owner).toFixed(4)} SOL to you${sx.treasury ? `, ${(v * sx.treasury).toFixed(4)} SOL owed to the treasury` : ""}${sx.referral ? `, ${(v * sx.referral).toFixed(4)} SOL owed to your referrer` : ""} (worth, at today's price)${sx.holder ? " at the holder rate" : ""}.`);
               await payTreasury(px);
             }
-            if (r.volatility?.factor) { state = { ...state, lastVolFactor: r.volatility.factor }; saveState(state); }
+            if (vsK != null) { state = { ...state, lastVolFactor: vsK }; saveState(state); }
+            if (r.volatility?.factor) { state = { ...state, lastVolFactor: r.volatility.factor }; if (vsOn && state.volShape) { const { vol, at, ...rest } = state.volShape; state = { ...state, volShape: rest }; } saveState(state); } // (the site's reading is the newer one)
             if (swarmOn && state.swarm && !restoring) { state = { ...state, quietShape: quietOn, sleepShape: sleepOn, swarm: { ...state.swarm, liveWidths: liveW || undefined } }; saveState(state); }
             const feesIn = (r.creatorFees || 0) + llClaimed;
             if (llClaimed > 0) say(`  plus ${llClaimed.toFixed(4)} SOL of LaunchLab creator fees.`);
@@ -1977,7 +2025,7 @@ async function main() {
               const sol = readable(after) ? Math.max(0, Math.min(after.sol - before.sol - cfKeptMain - llKept, after.sol - 0.1)) : 0;
               const coin = readable(after) ? Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) : 0;
               try { await bpDeploy(r.activeBinId, after, sol, coin); }
-              catch (e) { legs = legsOf(state.swarm); if (state.mid) await settleNow(e); state = { ...state, bpFails: (state.bpFails || 0) + (e.routerAway ? 0 : 1) }; saveState(state); say(`Couldn't open the Backstop pool positions (${e.message}). Putting it back in the main pool next round.${state.bpFails >= 3 ? " Giving up on the Backstop pool after 3 tries." : ""}`); }
+              catch (e) { legs = swarmLegs(); if (state.mid) await settleNow(e); state = { ...state, bpFails: (state.bpFails || 0) + (e.routerAway ? 0 : 1) }; if (vsOn && !state.bpMigrated) legs = swarmLegs(); saveState(state); say(`Couldn't open the Backstop pool positions (${e.message}). Putting it back in the main pool next round.${state.bpFails >= 3 ? " Giving up on the Backstop pool after 3 tries." : ""}`); }
             }
             if (ladderUp && !migrate) {
               const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);

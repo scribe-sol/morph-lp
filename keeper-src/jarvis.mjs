@@ -135,7 +135,8 @@ function inherited(opt, id, old, widths, rand) {
  */
 export function review(g, jIn, opt = JARVIS_DEFAULTS, rand = Math.random) {
   let j = initJarvis(jIn);
-  const h = g.history || [];
+  // opt.sinceGen: only generations from there on count (the Swarm was given another split then, keeper-src/volshape.mjs)
+  const h = (g.history || []).filter((e) => !(e.generation < opt.sinceGen));
   if (!h.length) return { j, acts: [] };
   const last = h[h.length - 1];
   if (j.lastGen >= last.generation) return { j, acts: [] };
