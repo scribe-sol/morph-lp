@@ -4,6 +4,7 @@ import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./gen
 import { hookSettings, mergeChains, normalizeHookState, isAddr, shortAddr as shortHex, liveUrl } from "./evm-hook-lib.mjs";
 import { zip, launchers } from "./keeper-pack.mjs";
 // the SOL-only wall (beta): only on / off is chosen here; the settings it writes are fixed in netlify/lib/solwall.mjs
+import { VOL_SHAPE_LABEL, VOL_SHAPE_WHAT, VOL_SHAPE_TRADEOFF, volShapeSwarm } from "../netlify/lib/volswitch.mjs";
 import { solWallPolicy, SOL_WALL_LABEL, SOL_WALL_WHAT, SOL_WALL_TRADEOFF, SOL_WALL_NEEDS_SOL } from "../netlify/lib/solwall.mjs";
 // Run it on Morph's servers (a hosted keeper, the same steps as /app and /run) next to Download my keeper
 import { walletButton, flow, toast, canWalletSend, walletSendOne, walletMoved, fromWalletText } from "./wallet";
@@ -53,6 +54,8 @@ ARMOR (in settings.json, "armor")
 
 PHASE 2
 - Instinct ("swarm.netFitness"): agents are scored on fees minus what price moves took from their positions.
+- Volatility shape ("swarm.volShape", beta; off unless you ticked it): narrower when the price is calm, wider when
+  it's wild, with most of the liquidity on the outer bands. Set it to true or false, then restart the keeper.
 - Fee Ladder ("feeLadder"): with the Backstop's own pool on, more liquidity sits in the 2% pool when the market is
   wild and less when it's calm. It moves at most once an hour, at most half of a pool per move.
 - Launch Armor ("launchArmor"): for a pool's first 6 hours, a wider shape easing back to normal, 3 minutes between
@@ -218,6 +221,8 @@ ARMOR (in settings.json, "armor")
 
 PHASE 2
 - Instinct ("swarm.netFitness"): agents are scored on fees minus what price moves took from their positions.
+- Volatility shape ("swarm.volShape", beta; off unless you ticked it): narrower when the price is calm, wider when
+  it's wild, with most of the liquidity on the outer bands. Set it to true or false, then restart the keeper.
 - Fee Ladder ("feeLadder"): with the Backstop's own pool on, more liquidity sits in the 2% pool when the market is
   wild and less when it's calm. It moves at most once an hour, at most half of a pool per move.
 - Launch Armor ("launchArmor"): for a pool's first 6 hours, a wider shape easing back to normal, 3 minutes between
@@ -309,6 +314,8 @@ function renderKS() {
       <small>${QS.get("mix") ? "From the app. " : ""}The keeper re-deploys exactly this and never swaps.</small></div></div>` + h;
     h += chk({ id: "ks-engine", label: "Website engine instead of the Swarm", def: new URLSearchParams(location.search).get("engine") === "site",
       help: "The keeper runs the website's shape search itself, on your pool's own candles from Meteora. It keeps whichever shape scored best on the part of the history it didn't learn from (the evolved shape or a plain Meteora shape), re-morphs at that shape's own point, and searches again before a re-morph that price forces, at most every 12 hours. The Swarm, its quiet and sleep shapes and the Backstop are off in this mode." });
+    h += chk({ id: "ks-vol", label: `${VOL_SHAPE_LABEL} <span class="mute">(off unless you tick it)</span>`, def: false,
+      help: `${esc(VOL_SHAPE_WHAT)} ${esc(VOL_SHAPE_TRADEOFF)} For the keeper you download, with the Swarm on; on Morph's servers it's switched at <a href="/run">Run it here</a>. <a href="/docs#vol-shape">How it works</a>` });
     if (lp) h += `<div class="ksg">${num({ id: "ks-back", label: "Share of your LP fees put back into your shape", def: 50, min: 0, max: 95, step: 5, unit: "%", help: "The rest goes to your wallet. 5% always goes to the Morph treasury." })}
       ${num({ id: "ks-budget", label: "Wallet budget: extra SOL the keeper may ever add from your wallet", def: 0, min: 0, max: 1000, step: 0.1, unit: "SOL", help: "Re-morphs only put back what they took out of your position, plus fees. At 0 the keeper never adds new SOL from your wallet. Above 0 it may move spare wallet SOL into your shape, up to this total, ever." })}</div>`;
     else h += `${chk({ id: "ks-cfees", label: "Put creator fees into the pool", def: true })}<div class="ksg">${num({ id: "ks-topup", label: "…once this much is waiting", def: 0.05, min: 0.01, max: 5, step: 0.01, unit: "SOL" })}${num({ id: "ks-cfpct", label: "…this % of them", def: 100, min: 1, max: 100, step: 1, unit: "%", help: "The rest stays in your wallet." })}</div>`;
@@ -412,7 +419,7 @@ const kv = (id: string, d: number) => {
 const kc = (id: string, d: boolean) => { const el = document.getElementById(id) as HTMLInputElement | null; return el ? el.checked : d; };
 function kBase() {
   return { checkEverySeconds: 60, trigger: kv("ks-trigger", 60) / 100, maxReMorphsPerDay: Math.round(kv("ks-maxday", 24)), slippagePct: kv("ks-slip", 1),
-    swarm: { enabled: !kc("ks-engine", false), generationMinutes: Math.round(kv("ks-gen", 60)), netFitness: kc("ks-net", true) }, jarvis: { enabled: kc("ks-jarvis", true) },
+    swarm: { enabled: !kc("ks-engine", false), generationMinutes: Math.round(kv("ks-gen", 60)), netFitness: kc("ks-net", true), ...volShapeSwarm(kc("ks-vol", false)) }, jarvis: { enabled: kc("ks-jarvis", true) },
     ...(kc("ks-engine", false) ? { shape: { engine: "site" } } : {}) };
 }
 function kArmor() {
