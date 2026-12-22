@@ -294,7 +294,7 @@ test("/run: the box is off unless ticked, a running keeper's card changes it wit
   const run = src("site/run.ts"), live = src("site/live.ts"), docs = src("site/docs.html");
   assert.match(run, /<input type="checkbox" id="h-solwall">/, "unticked by default");
   assert.match(run, /if \(wallTouched && solWallReady\) \{\n\s+const want = !!wallBox\(\)\?\.checked;\n\s+if \(want !== \(!fresh && wallOf\(pool\)\)\) out\.solBelow = want;/);
-  assert.match(run, /cleanHostedOptions\(\{ solBelow: want \}\)/);
+  assert.match(run, /cleanHostedOptions\(\{ \.\.\.switchesOf\(pool\), solBelow: want \}\)/);
   // hidden until /api/hosted says the guardian knows it; cards get the button only then
   assert.match(run, /<label class="gopt" id="h-solwall-l" style="display:none">/);
   assert.match(run, /setSolWallReady\(j\.solWall\)/);

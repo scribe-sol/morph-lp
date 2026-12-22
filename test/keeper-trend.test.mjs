@@ -132,8 +132,8 @@ test("entry: the width floor is the last step before the batch is built, and hol
   assert.match(src, /const mwOpt = minWidthOpt\(cfg\);/);
   const launch = src.indexOf("if (lk > 1) { mainLegs = scaleLegs(mainLegs, lk);"), floor = src.indexOf("const fw = floorWidth(mainLegs, mwOpt"), build = src.indexOf("const ask = () => api(\"/api/rebalance\", { pool: cfg.pool");
   assert.ok(launch > 0 && floor > launch && build > floor, `${launch} < ${floor} < ${build}`);
-  assert.match(src, /if \(mwOpt\) \{\s*const fw = floorWidth\(mainLegs, mwOpt, \{ serverFactor: eOpt\.on && engineLive \? 1 : Math\.min\(1, Number\(state\.lastVolFactor\) \|\| 1\) \}\);/);
-  assert.match(src, /let put = lgs;\s*if \(mwOpt\) \{ const fw = floorWidth\(lgs, mwOpt\);/);
+  assert.match(src, /if \(mwOpt\) \{\s*const fw = floorWidth\(mainLegs, mwOpt, \{ serverFactor: \(eOpt\.on && engineLive\) \|\| vsK != null \? 1 : Math\.min\(1, Number\(state\.lastVolFactor\) \|\| 1\) \}\);/);
+  assert.match(src, /let put = lgs;[\s\S]{0,300}?if \(mwOpt\) \{ const fw = floorWidth\(put, mwOpt\);/);
   assert.match(src, /nudge\(state\.memory, state\.swarm, \{ minWidthBins: mwOpt \}\)/);
 });
 

@@ -69,7 +69,7 @@ test("guardian: archived record is renamed out of the way (never loaded, run or 
   const g = readFileSync(new URL("../guardian-src/guardian.mjs", import.meta.url), "utf8").match(/const VERSION = "([^"]+)";/)[1];
   assert.ok(versionAtLeast(g, NEW_WALLET_GUARDIAN), "the site waits for this guardian version");
   assert.ok(versionAtLeast(g, ROUTER_GUARDIAN), "the site's Router gate waits for this guardian version");
-  assert.equal(g, "1.4.3", "unfunded keepers stay ready (shown in its log and on the site's heartbeat)");
+  assert.equal(g, "1.5.0", "unfunded keepers stay ready (shown in its log and on the site's heartbeat)");
 });
 
 // ---------------- /api/hosted (Netlify blobs and the chain mocked) ----------------
@@ -204,7 +204,7 @@ test("/run: Start again with the Sniper / DLMM Pro ticked asks for a new keeper 
   assert.match(src, /if \(kind === "resume" && renewing\(pool\)\) \{\n    if \(!confirm\(RENEW_CONFIRM\)\) return;/);
   // the main Start button asks the same before a new keeper wallet is made
   assert.match(src, /async function enroll\(\) \{[^]*?if \(renewing\(pool\) && !confirm\(RENEW_CONFIRM\)\) return;\n  if \(btn\) btn\.disabled = true;/);
-  assert.match(src, /Router, SOL-only wall and genome settings don't carry over/);
+  assert.match(src, /Router, SOL-only wall, volatility shape and genome settings don't carry over/);
   // a new keeper wallet's Router / SOL-only wall are compared with "off", not with the old wallet's settings
   assert.match(src, /if \(want !== \(!fresh && routerOf\(pool\)\)\) out\.router = want;/);
   assert.match(src, /if \(want !== \(!fresh && wallOf\(pool\)\)\) out\.solBelow = want;/);

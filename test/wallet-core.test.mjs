@@ -246,6 +246,6 @@ test("which wallet: /run shows it in Start and the deposit confirm, follows a sw
   assert.ok(sign.indexOf("if (!wallet) throw") > 0 && sign.indexOf("if (!wallet) throw") < sign.indexOf("walletMoved("), "a disconnected wallet gets a plain message");
   // every signHosted call on /run (Start/Withdraw/Resume, SOL-only wall, Sniper, DLMM Pro) checks the account first
   const at = [...run.matchAll(/signHosted\(\{/g)].map((m) => m.index);
-  assert.equal(at.length, 4);
+  assert.equal(at.length, 5);
   for (const i of at) assert.match(run.slice(i - 400, i), /if \(walletMoved\(wallet\.provider, wallet\.address\)\) throw[^\n]*\n[^\n]*\n?[^\n]*\n?[^\n]*$/);
 });

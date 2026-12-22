@@ -25,9 +25,10 @@ const total = (a, f) => a.reduce((t, p) => t + f(p), 0);
  * | "late" (the answer is lost and it lands 24 seconds later) | "failed" (it failed on the chain: the final word). settings / state: files in the keeper's folder;
  * a function of { me, port, bp }. bp: positions in a second (2%) pool. "die": like "crash", but killed before it lands (it never does).
  * downtime: seconds (keeper clock) before a crashed keeper starts again, onDown(w, dir): what happens to the wallet or the folder meanwhile.
+ * candles: 30-minute closes Meteora would answer with (null: it can't be reached).
  * reads(token, n): what the n-th balance read answers for the coin (null: it couldn't be read). entry: the keeper source to run.
  */
-export async function runKeeper({ sol, token = 0, positions = [], opens = null, factor = 1, active = 100, price = 0.001, waiting = 0, bp = null, state = {}, settings = {}, send = () => null, reads = (t) => t, downtime = 0, onDown = () => {}, ms = 5000, entry = "keeper-src/entry.mjs" }) {
+export async function runKeeper({ sol, token = 0, positions = [], opens = null, factor = 1, active = 100, price = 0.001, waiting = 0, bp = null, state = {}, settings = {}, send = () => null, candles = null, reads = (t) => t, downtime = 0, onDown = () => {}, ms = 5000, entry = "keeper-src/entry.mjs" }) {
   const dir = join(tmp, `r${++runs}`); mkdirSync(dir);
   if (!built.has(entry)) {
     const f = join(tmp, `k${built.size}.mjs`);
@@ -66,6 +67,7 @@ export async function runKeeper({ sol, token = 0, positions = [], opens = null, 
     if (path === "/api/balance") { const t = reads(w.token, looks++); return out(t == null ? { sol: w.sol, token: 0, tokenUnread: true } : { sol: w.sol, token: t }); }
     if (path === "/api/creator-fees") return out({ claimable: w.waiting });
     if (path === "/api/rebalance") {
+      if (b.legs.length > 8 || b.legs.some((l) => l.toOffset < l.fromOffset || l.toOffset - l.fromOffset >= 70 || Math.abs(l.fromOffset) > 200 || Math.abs(l.toOffset) > 200)) return out({ error: "invalid shape segment" }, 400); // the real site's limits
       const s = summary(b.pool), claims = b.claimCreatorFees && w.waiting >= 0.001, claimed = claims ? w.waiting : 0, fees = claimed * 0.98 * (b.creatorFeesPct ?? 100) / 100;
       const X = s.amountX + s.feeX * (1 - (b.feeKeep || 0)) + (b.addCoin || 0), Y = s.amountY + s.feeY * (1 - (b.feeKeep || 0)) + (b.addSol || 0) + fees, legs = b.noScale ? b.legs : scaleLegs(b.legs, factor);
       const xs = total(legs, (l) => (l.toOffset >= 0 ? l.xValueShare : 0)), ys = total(legs, (l) => (l.fromOffset <= 0 ? l.yValueShare : 0));
@@ -76,7 +78,7 @@ export async function runKeeper({ sol, token = 0, positions = [], opens = null, 
       rebalance.push({ ...b, opens: plan.length });
       const x = X - total(plan, (p) => p.x), y = Y - total(plan, (p) => p.y);
       return out({ txs: [...(claims ? [make("claim", () => { w.sol += claimed - FEE; w.waiting = 0; return null; })] : []), ...b.positions.map(close), ...plan.map(({ at, ...p }) => open(p, at))], kinds: [...(claims ? ["claim"] : []), ...b.positions.map(() => "withdraw"), ...plan.map(() => "open")],
-        activeBinId: active, price, before: s, opened: plan.map((p) => ({ position: p.at, fromBinId: p.lo, toBinId: p.hi, amountX: p.x, amountY: p.y })), creatorFees: fees, creatorFeesKept: b.creatorFeesPct ? claimed - fees : 0, volatility: { factor },
+        activeBinId: active, price, before: s, opened: plan.map((p) => ({ position: p.at, fromBinId: p.lo, toBinId: p.hi, amountX: p.x, amountY: p.y })), creatorFees: fees, creatorFeesKept: b.creatorFeesPct ? claimed - fees : 0, volatility: b.noScale ? null : { factor },
         leftover: { x: String(Math.floor(x * 1e6)), y: String(Math.floor(y * 1e9)), decX: 6, decY: 9, xIsSol: false } });
     }
     if (path === "/api/build") {
@@ -104,7 +106,7 @@ export async function runKeeper({ sol, token = 0, positions = [], opens = null, 
   writeFileSync(join(dir, "settings.json"), JSON.stringify({ site: `http://127.0.0.1:${at.port}`, pool: pool.toBase58(), coin, devWallet: at.me, checkEverySeconds: 60, creatorFeesToPool: false,
     remorph: { outMinutes: 0 }, swarm: { enabled: false }, marketMaker: { enabled: false }, launchArmor: { enabled: false }, ...of(settings) }));
   // the keeper's clock runs 60 times faster, and only the mock site can be reached
-  writeFileSync(join(dir, "fast.mjs"), `const st = setTimeout; globalThis.setTimeout = (f, ms, ...a) => st(f, ms / 60, ...a); const now = Date.now, t0 = ${Date.now()}; Date.now = () => t0 + (now() - t0) * 60; const f = fetch; globalThis.fetch = (u, o) => String(u?.url ?? u).startsWith("http://127.0.0.1") ? f(u, o) : Promise.reject(new Error("offline test"));`);
+  writeFileSync(join(dir, "fast.mjs"), `const st = setTimeout; globalThis.setTimeout = (f, ms, ...a) => st(f, ms / 60, ...a); const now = Date.now, t0 = ${Date.now()}; Date.now = () => t0 + (now() - t0) * 60; const f = fetch; globalThis.fetch = (u, o) => String(u?.url ?? u).startsWith("http://127.0.0.1") ? f(u, o) : ${candles ? `String(u?.url ?? u).includes("timeframe=30m") ? Promise.resolve(new Response(JSON.stringify({ data: ${JSON.stringify(candles)}.map((close, i, a) => ({ timestamp: (Math.floor(Date.now() / 1.8e6) - a.length + 1 + i) * 1800, close })) }))) : ` : ""}Promise.reject(new Error("offline test"));`);
   let log = "", p;
   const start = () => { p = spawn(process.execPath, ["--no-deprecation", "--import", pathToFileURL(join(dir, "fast.mjs")).href, join(dir, "k.mjs")], { cwd: dir }); p.stdout.on("data", (d) => (log += d)); p.stderr.on("data", (d) => (log += d)); };
   const kill = async () => { const q = p; q.kill("SIGKILL"); if (q.exitCode == null && !q.signalCode) await new Promise((r) => q.on("exit", r)); };
