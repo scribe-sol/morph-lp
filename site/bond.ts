@@ -1,6 +1,6 @@
 // /bond: lock liquidity in a Morph Liquidity Bond (simple lock), see a bond, claim its fees, extend it,
 // and after unlock unwind and withdraw. The wallet only signs; this page sends to the cluster itself.
-import { connectWallet, toast, b64ToBytes, relay, signEachInOrder, userRejected, unwindEach, unwindResult, freshenTx, siteBlockhash } from "./wallet";
+import { walletButton, flow, toast, b64ToBytes, relay, signEachInOrder, userRejected, unwindEach, unwindResult, freshenTx, siteBlockhash } from "./wallet";
 
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)!;
@@ -84,15 +84,16 @@ const myBonds = (): string[] => { try { return JSON.parse(localStorage.getItem(`
 const remember = (b: string) => { try { localStorage.setItem(`morph_bonds_${CLUSTER}`, JSON.stringify([b, ...myBonds().filter((x) => x !== b)].slice(0, 20))); } catch {} };
 const forget = (a: string) => { try { localStorage.setItem(`morph_bonds_${CLUSTER}`, JSON.stringify(myBonds().filter((x) => x !== a))); } catch {} };
 
-async function connect() {
-  const w = await connectWallet();
-  if (!w) return;
-  wallet = w.provider; me = w.address;
-  $("who").textContent = `Connected: ${short(me)}`;
-  ($("lockbtn") as HTMLButtonElement).disabled = !PROGRAM;
+// the wallet (restored from another page) and the program's address can arrive in either order
+const lockReady = () => { ($("lockbtn") as HTMLButtonElement).disabled = !PROGRAM || !wallet; };
+const walletBtn = walletButton($("connect"), (w) => {
+  wallet = w?.provider ?? null; me = w?.address ?? "";
+  $("who").textContent = me ? `Connected: ${short(me)}` : "";
+  lockReady();
   listMine();
   if (current) view();
-}
+});
+async function connect() { await walletBtn.connect(); }
 
 function days() {
   const d = Number(($("days") as HTMLInputElement).value);
@@ -174,7 +175,7 @@ async function view() {
     document.getElementById("claim")?.addEventListener("click", () => act({ action: "claim", payer: me }, "Fees claimed to the dev"));
     document.getElementById("shape")?.addEventListener("click", () => act({ action: "shape", dev: me }, "Placed and sealed"));
     document.getElementById("extend")?.addEventListener("click", extend);
-    document.getElementById("unwind")?.addEventListener("click", unwind);
+    document.getElementById("unwind")?.addEventListener("click", flow(unwind));
     document.getElementById("withdraw")?.addEventListener("click", () => act({ action: "withdraw", dev: me }, "Withdrawn to your wallet"));
     document.getElementById("vaultonly")?.addEventListener("click", () => {
       if (confirm("Withdraw only what's in the vault? Anything still in the pool (liquidity and unclaimed fees) stays there until you pull it out.")) act({ action: "withdraw", dev: me, vaultOnly: true }, "The vault is in your wallet. Anything still in the pool stays there");
@@ -182,7 +183,7 @@ async function view() {
   } catch (e: any) { box.innerHTML = `<p class="warn">${esc(e?.message ?? e)}</p>`; }
 }
 
-async function act(body: any, label: string) {
+const act = flow(async (body: any, label: string) => {
   const out = $("bondout");
   try {
     out.textContent = "Building…";
@@ -195,7 +196,7 @@ async function act(body: any, label: string) {
     toast(`${label}.`);
     view();
   } catch (e: any) { out.textContent = ""; toast(esc(e?.message ?? e), "err", 15000); }
-}
+});
 // one position that won't come out must not hold up the others (unwindEach); pressing it again picks up what's left
 async function unwind() {
   const out = $("bondout");
@@ -221,15 +222,14 @@ async function init() {
   if (want === "devnet" || (!p.mainnet && p.devnet)) { CLUSTER = "devnet"; PROGRAM = p.devnet || ""; } else { CLUSTER = "mainnet-beta"; PROGRAM = p.mainnet || ""; }
   $("net").textContent = PROGRAM ? (CLUSTER === "devnet" ? "DEVNET (test network)" : "MAINNET") : "NOT DEPLOYED YET";
   $("prog").innerHTML = PROGRAM ? `program <a href="${explorer("address", PROGRAM)}" target="_blank" rel="noopener">${esc(short(PROGRAM))}</a> (immutable)` : "program not deployed yet";
-  if (!PROGRAM) ($("lockbtn") as HTMLButtonElement).disabled = true;
+  lockReady();
   showUnlock();
   listMine();
   const q = new URLSearchParams(location.search).get("bond");
   if (q) { ($("bondaddr") as HTMLInputElement).value = q; view(); }
 }
 
-$("connect").addEventListener("click", connect);
-$("lockbtn").addEventListener("click", lock);
+$("lockbtn").addEventListener("click", flow(lock));
 $("days").addEventListener("input", showUnlock);
 document.querySelectorAll("[data-days]").forEach((b) => b.addEventListener("click", () => { ($("days") as HTMLInputElement).value = (b as HTMLElement).dataset.days!; showUnlock(); }));
 $("viewbtn").addEventListener("click", view);

@@ -18,6 +18,81 @@ export const walletMoved = (provider, address) => { const a = liveAddress(provid
 /** "From wallet ABCD…WXYZ", shown before anything is built or signed. @param {string} a */
 export const fromWalletText = (a) => `From wallet ${String(a).slice(0, 4)}…${String(a).slice(-4)}`;
 
+// ---------- finding the wallet, and staying connected across pages ----------
+// Every page restores the same connection: "morph_wallet" holds the address (and "morph_wallet_name" which wallet it was)
+// once Connect wallet succeeded anywhere on the site. Disconnect removes both, so it sticks (Phantom stays "trusted"
+// after disconnect()).
+export const SAVED_KEY = "morph_wallet", NAME_KEY = "morph_wallet_name";
+const hasConnect = (p) => !!p && typeof p.connect === "function";
+/** The injected Solana provider: Phantom, Solflare, Backpack, then any window.solana; with a name, only that wallet.
+ *  @param {any} w @param {string} [name] */
+export const pickInjected = (w, name = "") => [w?.phantom?.solana, w?.solflare, w?.backpack?.solana, w?.backpack, w?.solana].find((p) => hasConnect(p) && (!name || walletName(p) === name)) ?? null;
+/** A wallet-standard wallet that can connect and sign Solana transactions; `prefer` (a name) first. @param {any[]} ws @param {string} [prefer] */
+export function pickStandard(ws, prefer = "") {
+  const ok = (ws || []).filter((w) => w?.features?.["standard:connect"] && w.features["solana:signTransaction"] && (w.chains || []).some((c) => String(c).startsWith("solana:")));
+  return ok.find((w) => prefer && w.name === prefer) ?? ok[0] ?? null;
+}
+/** @param {any} p */
+export const walletName = (p) => p?.isSolflare ? "Solflare" : p?.isBackpack ? "Backpack" : p?.isPhantom ? "Phantom" : p?.standardName || "";
+/** @param {any} r @param {any} p */
+const addressOf = (r, p) => { try { return (r?.publicKey ?? p?.publicKey)?.toString?.() || ""; } catch { return ""; } };
+
+/** A wallet-standard wallet behind the provider shape the pages already use (publicKey, connect, signTransaction,
+ *  signAllTransactions, signAndSendTransaction, signMessage, on("accountChanged"), disconnect). Signed transactions come
+ *  back as the same web3.js class they went in as. @param {any} wallet */
+export function fromStandard(wallet) {
+  const f = wallet.features, chains = wallet.chains || [];
+  const chain = chains.includes("solana:mainnet") ? "solana:mainnet" : chains.find((c) => String(c).startsWith("solana:"));
+  const key = (a) => ({ toString: () => a, toBase58: () => a });
+  // a wallet with accounts on several chains lists them all: only a Solana one will do
+  const use = (accounts) => { p.account = accounts?.find((a) => (a.chains || []).some((c) => String(c).startsWith("solana:"))) ?? null; p.publicKey = p.account ? key(p.account.address) : null; return p.publicKey; };
+  const raw = (t) => (t?.message?.staticAccountKeys ? t.serialize() : t.serialize({ requireAllSignatures: false, verifySignatures: false }));
+  const back = (t, bytes) => (t?.message?.staticAccountKeys ? t.constructor.deserialize(bytes) : t.constructor.from(bytes));
+  const need = () => { if (!p.account) throw new Error("the wallet isn't connected"); return p.account; };
+  const p = {
+    standardName: wallet.name, account: null, publicKey: null,
+    async connect(o) {
+      const r = await f["standard:connect"].connect(o?.onlyIfTrusted ? { silent: true } : undefined);
+      if (!use(r?.accounts?.length ? r.accounts : wallet.accounts)) throw new Error(o?.onlyIfTrusted ? "not trusted yet" : "the wallet didn't share an address");
+      return { publicKey: p.publicKey };
+    },
+    async disconnect() { use(null); await f["standard:disconnect"]?.disconnect(); },
+    async signAllTransactions(txs) {
+      const out = await f["solana:signTransaction"].signTransaction(...txs.map((t) => ({ account: need(), transaction: raw(t), chain })));
+      return out.map((o, i) => back(txs[i], o.signedTransaction));
+    },
+    async signTransaction(t) { return (await p.signAllTransactions([t]))[0]; },
+    async signMessage(message) { const [o] = await f["solana:signMessage"].signMessage({ account: need(), message }); return { signature: o.signature }; },
+    on(ev, cb) { if (ev === "accountChanged") f["standard:events"]?.on("change", (c) => { if (c?.accounts) cb(use(c.accounts)); }); },
+  };
+  if (f["solana:signAndSendTransaction"]) p.signAndSendTransaction = async (t) => {
+    const [o] = await f["solana:signAndSendTransaction"].signAndSendTransaction({ account: need(), transaction: raw(t), chain });
+    return { signature: o.signature };
+  };
+  return p;
+}
+
+/** Connects without any pop-up, only to a wallet this site is already trusted by, and only if the person connected here
+ *  before and hasn't pressed Disconnect since (`saved`, the address). Only the wallet they connected comes back: the one
+ *  called `name`, or with no name remembered, one that reports the saved address. Phantom and Backpack take
+ *  onlyIfTrusted; other injected wallets (Solflare...) count only if already connected, else their wallet-standard twin
+ *  is asked silently. Resolves with { provider, address } or null.
+ *  @param {{ injected: any, standards?: any[], saved: string, name?: string }} o */
+export async function restoreWallet({ injected, standards = [], saved, name = "" }) {
+  if (!saved || (name && injected && walletName(injected) !== name)) return null;
+  const same = (provider, address) => (address && (name || address === saved) ? { provider, address } : null);
+  if (injected) {
+    const silent = injected.isPhantom || injected.isBackpack;
+    const a = silent ? addressOf(await injected.connect({ onlyIfTrusted: true }).catch(() => null), injected)
+      : injected.isConnected || injected.connected ? addressOf(null, injected) : "";
+    if (a || silent || !walletName(injected)) return same(injected, a);
+  }
+  const want = name || walletName(injected), sw = pickStandard(standards, want);
+  if (!sw || (want && sw.name !== want)) return null;
+  const p = fromStandard(sw);
+  return same(p, addressOf(await p.connect({ onlyIfTrusted: true }).catch(() => null), p));
+}
+
 // ---------- Phantom's preferred signing ----------
 // A transaction that needs only the connected wallet's signature goes through the wallet's own signAndSendTransaction:
 // the wallet runs its own checks and broadcasts it itself (what Phantom asks dApps to do). Anything that needs, or

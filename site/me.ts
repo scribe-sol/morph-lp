@@ -1,5 +1,5 @@
 // /me: every DLMM position a wallet holds, with one-click claim / close and links to rebalance or run a keeper.
-import { connectWallet, findProvider, toast, canWalletSend, walletSendOne, b64ToBytes, relay, signEachInOrder, relayOne, SETTLE_MS } from "./wallet";
+import { walletButton, flow, toast, canWalletSend, walletSendOne, b64ToBytes, relay, signEachInOrder, relayOne, SETTLE_MS } from "./wallet";
 import { openPnl, pnlCss } from "./pnl-card";
 import bs58 from "bs58";
 import { settingsMessage, DROPS, WINDOWS } from "../netlify/lib/guardian.mjs";
@@ -299,6 +299,7 @@ async function show(addr: string, quiet = false) {
   if (!quiet) $("out").innerHTML = `<p class="mute">Finding your positions…</p>`;
   try {
     const r = await fetch(`/api/mine?owner=${addr}&t=${quiet ? Date.now() : 0}`); const j = await r.json();
+    if (shown !== addr) return; // another wallet was picked meanwhile
     if (!r.ok) throw new Error(j.error || "lookup failed");
     data = j;
     if (!j.pools.length) {
@@ -385,33 +386,32 @@ async function act(i: number, action: "claim" | "close", btn: HTMLButtonElement)
   } finally { btn.disabled = false; btn.textContent = label; }
 }
 
-async function connect() {
-  const c = await connectWallet(); if (!c) return;
-  wallet = c; try { localStorage.setItem(KEY, c.address); } catch {}
-  $("conn").textContent = short(c.address);
-  show(c.address);
-}
+// a wallet connected on any page shows here too (no pop-up); pressing the button connects, or offers Disconnect
+let booted = false;
+const walletBtn = walletButton($("conn"), (c, restored) => {
+  wallet = c;
+  if (!c) { if (shown) show(shown, true); }
+  else if (booted || !restored) show(c.address);
+});
 
 $("go").addEventListener("click", () => show($("w").value));
 mountAlertsPanel($("alerts"), () => wallet?.address || shown || "");
 $("w").addEventListener("keydown", (e: KeyboardEvent) => { if (e.key === "Enter") show($("w").value); });
-$("conn").addEventListener("click", connect);
 $("out").addEventListener("click", (e: Event) => {
   const g = (e.target as HTMLElement).closest("button[data-g]") as HTMLButtonElement | null;
-  if (g) { guardAct(g.dataset.g!, g); return; }
+  if (g) { flow(guardAct)(g.dataset.g!, g); return; }
   const b = (e.target as HTMLElement).closest("button[data-act]") as HTMLButtonElement | null; if (!b) return;
   const i = Number((b.closest("[data-i]") as HTMLElement).dataset.i);
   if (b.dataset.act === "pnl") { const p = data?.pools?.[i]; if (p) openPnl(p, shown); return; }
-  act(i, b.dataset.act as any, b);
+  flow(act)(i, b.dataset.act as any, b);
 });
 
 (async () => {
   const q = new URL(location.href).searchParams.get("wallet");
   let saved = ""; try { saved = localStorage.getItem(KEY) || ""; } catch {}
-  // reconnect silently if this site was already approved in the wallet
-  const p = await findProvider(1500);
-  if (p) { try { const r = await p.connect({ onlyIfTrusted: true }); const a = (r?.publicKey ?? p.publicKey)?.toString(); if (a) { wallet = { provider: p, address: a }; $("conn").textContent = short(a); try { localStorage.setItem(KEY, a); } catch {} } } catch {} }
-  const start = q || wallet?.address || saved;
+  const c = await walletBtn.ready; booted = true;
+  if (shown) return; // connected or looked up by hand while the wallet was still answering
+  const start = q || c?.address || saved;
   if (start) show(start);
   else $("out").innerHTML = `<div class="empty"><b>Connect your wallet to see your positions.</b><p class="mute" style="margin:6px 0 0">Or paste any wallet address above to look at it read-only.</p></div>`;
 })();

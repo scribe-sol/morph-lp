@@ -1,4 +1,4 @@
-import { connectWallet } from "./wallet";
+import { walletButton } from "./wallet";
 import { getRef } from "./ref";
 void getRef;
 const $ = (id: string) => document.getElementById(id) as any;
@@ -29,6 +29,7 @@ async function show(wallet: string) {
 }
 
 $("go").addEventListener("click", () => show($("w").value.trim()));
-$("conn").addEventListener("click", async () => { const c = await connectWallet(); if (c) { $("w").value = c.address; show(c.address); } });
 $("copy").addEventListener("click", async () => { try { await navigator.clipboard.writeText($("link").value); $("copy").textContent = "Copied"; } catch { $("link").select(); } });
 const q = new URL(location.href).searchParams.get("wallet"); if (q) { $("w").value = q; show(q); }
+// a wallet connected on any page fills in by itself (unless a ?wallet= link is open); pressing the button connects
+walletButton($("conn"), (c, restored) => { if (!c || (restored && q)) return; $("w").value = c.address; show(c.address); });

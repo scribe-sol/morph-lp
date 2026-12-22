@@ -1,7 +1,7 @@
 // /lock: the Morph Evolving Lock. Lock liquidity (1 to 3,650 days, or permanent) with an optional keeper that may only
 // reshape it in safer directions, see a lock, claim its fees, extend it, change its keeper, and after unlock unwind and
 // withdraw. Same wallet flow as /bond (bond.ts): the wallet only signs, one transaction at a time, in order.
-import { connectWallet, toast, b64ToBytes, relay, signEachInOrder, userRejected, unwindEach, unwindResult, freshenTx, siteBlockhash } from "./wallet";
+import { walletButton, flow, toast, b64ToBytes, relay, signEachInOrder, userRejected, unwindEach, unwindResult, freshenTx, siteBlockhash } from "./wallet";
 
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)!;
@@ -86,15 +86,16 @@ const myLocks = (): string[] => { try { return JSON.parse(localStorage.getItem(`
 const remember = (a: string) => { try { localStorage.setItem(`morph_locks_${CLUSTER}`, JSON.stringify([a, ...myLocks().filter((x) => x !== a)].slice(0, 20))); } catch {} };
 const forget = (a: string) => { try { localStorage.setItem(`morph_locks_${CLUSTER}`, JSON.stringify(myLocks().filter((x) => x !== a))); } catch {} };
 
-async function connect() {
-  const w = await connectWallet();
-  if (!w) return;
-  wallet = w.provider; me = w.address;
-  $("who").textContent = `Connected: ${short(me)}`;
-  ($("lockbtn") as HTMLButtonElement).disabled = !PROGRAM;
+// the wallet (restored from another page) and the program's address can arrive in either order
+const lockReady = () => { ($("lockbtn") as HTMLButtonElement).disabled = !PROGRAM || !wallet; };
+const walletBtn = walletButton($("connect"), (w) => {
+  wallet = w?.provider ?? null; me = w?.address ?? "";
+  $("who").textContent = me ? `Connected: ${short(me)}` : "";
+  lockReady();
   listMine();
   if (current) view();
-}
+});
+async function connect() { await walletBtn.connect(); }
 
 const permanent = () => ($("perm") as HTMLInputElement).checked;
 // 0 = permanent; null = not a valid length
@@ -199,7 +200,7 @@ async function view() {
       if (confirm("Make this lock permanent? It will never unlock, and this can't be undone.")) act({ action: "extend", dev: me, lockDays: 0 }, "The lock is now permanent");
     });
     document.getElementById("setkeeper")?.addEventListener("click", () => act({ action: "keeper", dev: me, keeper: val("newkeeper") || null }, "Keeper changed"));
-    document.getElementById("unwind")?.addEventListener("click", unwind);
+    document.getElementById("unwind")?.addEventListener("click", flow(unwind));
     document.getElementById("withdraw")?.addEventListener("click", () => act({ action: "withdraw", dev: me }, "Withdrawn to your wallet"));
     document.getElementById("vaultonly")?.addEventListener("click", () => {
       if (confirm("Withdraw only what's in the vault? Anything still in the pool (liquidity and unclaimed fees) stays there until you pull it out.")) act({ action: "withdraw", dev: me, vaultOnly: true }, "The vault is in your wallet. Anything still in the pool stays there");
@@ -210,7 +211,7 @@ async function view() {
   }
 }
 
-async function act(body: any, label: string) {
+const act = flow(async (body: any, label: string) => {
   const out = $("lockact");
   try {
     out.textContent = "Building…";
@@ -222,7 +223,7 @@ async function act(body: any, label: string) {
     toast(`${label}.`);
     view();
   } catch (e: any) { out.textContent = ""; toast(esc(e?.message ?? e), "err", 15000); }
-}
+});
 // one position that won't come out must not hold up the others (unwindEach); pressing it again picks up what's left
 async function unwind() {
   const out = $("lockact");
@@ -250,14 +251,14 @@ async function init() {
   $("prog").innerHTML = PROGRAM ? `<a href="${explorer("address", PROGRAM)}" target="_blank" rel="noopener">${esc(short(PROGRAM))}</a>` : "not deployed yet";
   if (PROGRAM) $("net").textContent = CLUSTER === "devnet" ? "DEVNET (test network)" : "MAINNET";
   else comingSoon();
+  lockReady();
   showUnlock();
   listMine();
   const a = qs.get("a");
   if (a) { ($("lockaddr") as HTMLInputElement).value = a; view(); }
 }
 
-$("connect").addEventListener("click", connect);
-$("lockbtn").addEventListener("click", lock);
+$("lockbtn").addEventListener("click", flow(lock));
 $("days").addEventListener("input", showUnlock);
 $("perm").addEventListener("change", showUnlock);
 document.querySelectorAll('input[name="keeper"]').forEach((r) => r.addEventListener("change", () => { ($("keeperaddr") as HTMLElement).hidden = keeperChoice() !== "other"; }));

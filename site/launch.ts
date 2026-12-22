@@ -1,22 +1,17 @@
-import { connectWallet, b64ToBytes, signEachInOrder, relayOne, freshenTx, siteBlockhash } from "./wallet";
+import { walletButton, flow, b64ToBytes, signEachInOrder, relayOne, freshenTx, siteBlockhash } from "./wallet";
 // Launch flow (pump.fun or Raydium LaunchLab): metadata + unsigned tx(s) from our server,
 // signatures from the new mint key and the user's wallet.
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id)! as any;
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const log = (html: string, cls = "") => { $("log").insertAdjacentHTML("beforeend", `<div class="${cls}">${html}</div>`); };
-let wallet: any = null;
+let wallet: any = null, me = "";
 let imageData = "";
 const venue = (): "pump" | "launchlab" | "stonkfun" => { const v = (document.querySelector('input[name="venue"]:checked') as any)?.value; return v === "launchlab" || v === "stonkfun" ? v : "pump"; };
 const VENUE = { pump: { label: "pump.fun", api: "/api/pump-create", page: (m: string) => `https://pump.fun/coin/${m}` }, launchlab: { label: "Raydium LaunchLab", api: "/api/launchlab-create", page: (m: string) => `https://raydium.io/launchpad/token/?mint=${m}` }, stonkfun: { label: "StonkFun", api: "/api/launchlab-create", page: (m: string) => `https://solscan.io/token/${m}` } } as const;
 
-async function connect() {
-  const c = await connectWallet();
-  if (!c) return null;
-  wallet = c.provider;
-  $("wallet").textContent = `${c.address.slice(0, 4)}…${c.address.slice(-4)}`;
-  return wallet;
-}
+const walletBtn = walletButton($("wallet"), (c) => { wallet = c?.provider ?? null; me = c?.address ?? ""; });
+async function connect() { return (await walletBtn.connect()) ? wallet : null; }
 
 
 async function launch(e: Event) {
@@ -37,7 +32,7 @@ async function launch(e: Event) {
     const r = await fetch(v.api, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        publicKey: wallet.publicKey.toString(), mint: mintKp.publicKey.toBase58(),
+        publicKey: me, mint: mintKp.publicKey.toBase58(),
         name, symbol, description: $("desc").value, twitter: $("twitter").value, telegram: $("telegram").value,
         website: $("website").value, image: imageData, devBuySol: devBuy,
         platform: venue() === "stonkfun" ? "stonkfun" : undefined, quote: venue() === "stonkfun" ? $("quote").value : undefined,
@@ -51,9 +46,8 @@ async function launch(e: Event) {
     // The wallet signs first (Phantom flags transactions that arrive already signed), then the new coin's key.
     // One approval per transaction, each after the one before has confirmed: a later one (a first buy) spends what the
     // create makes, and signed together the wallet couldn't test-run it ("This dApp could be malicious").
-    const owner = wallet.publicKey.toString();
     const sigs = await signEachInOrder({
-      provider: wallet, txs, keys: [mintKp], owner,
+      provider: wallet, txs, keys: [mintKp], owner: me,
       freshen: (t: any) => freshenTx(t, siteBlockhash),
       send: (t: any) => { log("Sending…"); return relayOne(t); },
       onStep: (i: number) => { if (txs.length > 1) log(`Approve ${i + 1} of ${txs.length} in your wallet…`); },
@@ -71,8 +65,8 @@ async function launch(e: Event) {
 }
 
 {
-  $("wallet").addEventListener("click", connect);
-  $("f").addEventListener("submit", launch);
+  // (preventDefault runs before the first await, so the form never submits itself)
+  $("f").addEventListener("submit", flow(launch));
   const sync = () => { const v = VENUE[venue()]; $("go").textContent = `Launch on ${v.label}`; $("venuenote").textContent = venue() === "launchlab" ? "Built with Raydium's own SDK. The coin trades on a SOL curve, then graduates into a Raydium pool with creator fees paid in SOL." : venue() === "stonkfun" ? "Launched on StonkFun's platform, which runs on Raydium LaunchLab. The coin trades on a SOL curve and graduates into a Raydium pool. Pairing with tokenized stocks like SPYx is coming next." : "Built through PumpPortal. The coin trades on pump.fun's curve, then moves to PumpSwap."; $("quoterow").hidden = venue() !== "stonkfun"; };
   document.querySelectorAll('input[name="venue"]').forEach((el) => el.addEventListener("change", sync));
   const q = new URLSearchParams(location.search).get("venue"); if (q === "launchlab") ($("v-ll") as any).checked = true; if (q === "stonkfun") ($("v-sf") as any).checked = true;

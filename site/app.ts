@@ -1,4 +1,4 @@
-import { connectWallet, findProvider, toast, canWalletSend, walletSendOne, b64ToBytes, signAll, addKeySigs, relay, SETTLE_MS } from "./wallet";
+import { walletButton, flow, toast, canWalletSend, walletSendOne, b64ToBytes, signAll, addKeySigs, relay, SETTLE_MS } from "./wallet";
 import { getRef } from "./ref";
 import { decode, encode, render, Genes, Shape } from "../src/core/genome.js";
 import { spot, SOL_DEPTHS, TOKEN_DEPTHS, ONE_SIDED_PREFIX } from "../src/core/presets.js";
@@ -80,7 +80,8 @@ const plain = (v: number) => {
 };
 let doneResolve: ((ok: boolean) => void) | null = null;
 let shortCap = 0;
-let wallet: any = null;
+// the connected wallet, and the account this page acts for (it only changes between transactions: wallet.ts flow)
+let wallet: any = null, me = "";
 // "Start from a genome" (phase 4, Species): when chosen, the deploy uses its Swarm shape instead of the shape search
 let genomeChoice: GenomeChoice | null = null;
 let genomeBox: ReturnType<typeof genomePicker> | null = null;
@@ -277,14 +278,14 @@ async function createPool() {
     note.textContent = "Building the transaction…";
     const r = await fetch("/api/create-pool", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ user: wallet.publicKey.toString(), mintX: createCtx.token, mintY: SOL, binStep, feeBps, price: createCtx.price }),
+      body: JSON.stringify({ user: me, mintX: createCtx.token, mintY: SOL, binStep, feeBps, price: createCtx.price }),
     });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || "could not build the pool");
     if (!j.exists) {
       const tx = solanaWeb3.Transaction.from(b64ToBytes(j.tx));
       note.textContent = "Waiting for your wallet…";
-      if (canWalletSend(wallet, wallet.publicKey.toString(), [tx])) await walletSendOne(wallet, tx, () => (note.textContent = "Confirming…"));
+      if (canWalletSend(wallet, me, [tx])) await walletSendOne(wallet, tx, () => (note.textContent = "Confirming…"));
       else {
         const signed = await wallet.signTransaction(tx);
         note.textContent = "Sending…";
@@ -471,14 +472,20 @@ function drawDeploy() {
 function drawAll() { drawHero(); drawChart(); drawPop(); drawBoard(); drawDeploy(); if (!champ) $("k-gen").textContent = "—"; }
 
 // ---------------- wallet & deploy ----------------
-async function connect() {
-  const c = await connectWallet();
-  if (!c) return;
-  wallet = c.provider;
-  $("wallet").textContent = `${c.address.slice(0, 4)}…${c.address.slice(-4)}`;
+// the header button: a wallet connected on any page shows here too (no pop-up); press it to connect or disconnect
+const walletBtn = walletButton($("wallet"), (c) => {
+  if (me && c?.address !== me) {
+    // another account, or none: what was read for the old one goes, and auto-morph never carries over to the new one
+    ($("auto") as HTMLInputElement).checked = false; setAuto(false);
+    strategy = null; posState = null; $("posinfo").textContent = "Your wallet changed. Press Check my liquidity to see this wallet's.";
+    ($("rebbtn") as HTMLButtonElement).disabled = true; ($("addbtn") as HTMLButtonElement).disabled = true;
+    if (ONE_BUTTON_247) { $("hsteps").innerHTML = ""; renderHosted([]); }
+  }
+  wallet = c?.provider ?? null; me = c?.address ?? "";
   refreshBalance();
   if (ONE_BUTTON_247) refreshHosted();
-}
+});
+async function connect() { await walletBtn.connect(); }
 
 
 // Guardian: offered on every deposit once it's set up. Normally it rides in the deposit transactions themselves;
@@ -514,7 +521,7 @@ async function deploy() {
   btn.disabled = true;
   try {
     log.innerHTML = "<div>Building transactions…</div>";
-    const user = wallet.publicKey.toString();
+    const user = me;
     log.innerHTML += "<div>Waiting for your wallet…</div>";
     let opened: string[] = [];
     try { opened = await openLegs(user, legs.map((l) => ({ fromOffset: l.fromOffset, toOffset: l.toOffset, amountX: l.amountX, amountY: l.amountY })), (h) => { log.innerHTML += `<div>${h}</div>`; }, liveLine(log)); }
@@ -607,7 +614,7 @@ async function checkPositions(quiet = false) {
   const info = $("posinfo");
   if (!pool) { info.textContent = "Load the pool you deployed to first."; return null; }
   if (!wallet) { if (quiet) return null; await connect(); if (!wallet) return null; }
-  const owner = wallet.publicKey.toString();
+  const owner = me;
   strategy = loadStrategy(pool.address, owner);
   if (!quiet) info.textContent = "Reading your positions…";
   const r = await fetch(`/api/positions?pool=${pool.address}&owner=${owner}`);
@@ -657,7 +664,7 @@ async function rebalance(auto = false, addCoin = 0, addSol = 0) {
   if (!state?.summary || !state.st) return;
   if (auto && !state.due) return;
   const st: Strategy = state.st;
-  const owner = wallet.publicKey.toString();
+  const owner = me;
   const log = $("reblog");
   if (!auto) {
     const tracked = strategy?.positions?.length ? "the positions Morph opened" : `all ${state.positions.length} of your positions in this pool`;
@@ -716,7 +723,7 @@ async function rebalance(auto = false, addCoin = 0, addSol = 0) {
 function setAuto(on: boolean) {
   if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
   if (!on) return;
-  const tick = () => { rebalance(true).catch(() => {}); };
+  const tick = () => { flow(rebalance)(true).catch(() => {}); };
   tick();
   autoTimer = window.setInterval(tick, 60_000);
 }
@@ -731,7 +738,7 @@ function downloadKeeper() {
     return;
   }
   if (!pool || !wallet) return;
-  const owner = wallet.publicKey.toString();
+  const owner = me;
   const coin = pool.mintX !== SOL ? pool.mintX : pool.mintY;
   // an evolved or Meteora shape: the keeper can keep running the same search (a SOL-only ladder is placed once, so not then)
   const engine = champ && !champ.shape && !genomeChoice ? "&engine=site" : "";
@@ -852,7 +859,7 @@ async function freshen(t: any) {
   if (r?.blockhash) { t.recentBlockhash = r.blockhash; t.lastValidBlockHeight = r.lastValidBlockHeight; }
 }
 async function sendBatch(txs: any[], keys: any[], landed: (i: number, sig: string) => void, progress: (s: string | null) => void = () => {}): Promise<BatchResult> {
-  const owner = wallet.publicKey.toString(), n = txs.length, sigs: string[] = [];
+  const owner = me, n = txs.length, sigs: string[] = [];
   const solo = (t: any) => canWalletSend(wallet, owner, [t]);
   const of = (a: number, b = a) => (n === 1 ? "" : a === b ? ` ${a} of ${n}` : ` ${a}–${b} of ${n}`);
   const ok = (i: number, sig: string) => { sigs.push(sig); progress(null); landed(i, sig); };
@@ -899,7 +906,7 @@ async function sendBatch(txs: any[], keys: any[], landed: (i: number, sig: strin
 
 async function signAndSend(txs: any[], label: (i: number) => string, log: (h: string) => void) {
   // only the wallet signs: let Phantom sign and send it itself (its preferred way), one at a time, each confirmed
-  if (canWalletSend(wallet, wallet.publicKey.toString(), txs)) {
+  if (canWalletSend(wallet, me, txs)) {
     const sigs: string[] = [];
     for (let i = 0; i < txs.length; i++) {
       try { sigs.push(await walletSendOne(wallet, txs[i])); }
@@ -1088,7 +1095,7 @@ async function morphIt() {
   if (!wallet) await connect();
   if (!wallet) return;
   morphing = true; ($("morphit") as HTMLButtonElement).disabled = true;
-  const S = stepper(); const owner = wallet.publicKey.toString();
+  const S = stepper(); const owner = me;
   try {
     // 1) find or create the Meteora pool
     S.step("Finding your coin's pool");
@@ -1428,7 +1435,7 @@ async function refreshBalance() {
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr)) { tokHeld = null; note.textContent = `Paste the coin's address to see how much of it your wallet holds.${solNote}`; return; }
   if (!wallet) { tokHeld = null; note.innerHTML = `Connect your wallet to see how much of the coin it holds.${esc(solNote)}`; return; }
   try {
-    const owner = wallet.publicKey.toString();
+    const owner = me;
     const get = async (mint: string) => (await fetch(`/api/balance?owner=${owner}&mint=${mint}`)).json();
     let mint = mintOf.get(addr) ?? addr, j = await get(mint);
     if (!mintOf.has(addr)) {
@@ -1555,7 +1562,7 @@ const hRejected = (e: any) => isRejection(e);
 function oneButtonSetup() {
   ($("run247") as HTMLElement).hidden = false;
   $("morphit").classList.remove("primary");
-  $("run247").addEventListener("click", () => runIt247());
+  $("run247").addEventListener("click", () => flow(runIt247)());
   ($("keeperbtn") as HTMLButtonElement).disabled = false;
   const hint = $("gohint"); hint.hidden = false;
   hint.innerHTML = `<b>Run it 24/7</b>: Morph runs it on its server, even with this page closed. <b>Deploy</b>: the positions sit in your wallet and Morph moves them while this page is open.`;
@@ -1567,11 +1574,6 @@ function oneButtonSetup() {
   $("keepnote").innerHTML = `Auto-morph checks every minute and asks your wallet to approve each change, while this page is open. "Run it 24/7" runs a deposit on Morph's server instead, with no page open and no pop-ups: you sign once and approve one deposit, and Stop &amp; withdraw sends everything back. Prefer your own computer? <a href="/keeper">Download the keeper</a>: its key stays on your computer.`;
   $("hhead").innerHTML = `<h3>Running 24/7</h3><p class="small mute" style="margin:0">Morph runs these on its server. Funds can only go back to your wallet.</p>`;
   $("hlist").addEventListener("click", onHostedClick);
-  // a wallet this site was already allowed to see: show its keepers straight away (no pop-up)
-  findProvider(1500).then(async (p) => {
-    if (!p || wallet) return;
-    try { const r = await p.connect({ onlyIfTrusted: true }); const a = (r?.publicKey ?? p.publicKey)?.toString(); if (a) { wallet = p; $("wallet").textContent = `${a.slice(0, 4)}…${a.slice(-4)}`; refreshBalance(); refreshHosted(); } } catch { /* not trusted yet */ }
-  });
 }
 
 /** The pool a hosted keeper would run for the pasted address, with its figures (GET /api/hosted?find=). */
@@ -1603,7 +1605,7 @@ async function runIt247(coinOverride?: string) {
   hostedBusy = true; btns.forEach((b) => { b.disabled = true; b.textContent = "Checking…"; });
   let S: ReturnType<typeof stepper> | null = null;
   try {
-    const owner = wallet.publicKey.toString();
+    const owner = me;
     const { coin, find } = await hostedTarget(addr);
     const av = hostedAvailable(find);
     if (!av.ok) {
@@ -1668,7 +1670,7 @@ async function hostedWithdraw(poolAddr: string) {
   const ok = await confirmBox("Stop Morph and send everything in your keeper wallet back to your wallet? Your wallet signs one message (free). It takes a few minutes.", { yes: "Stop & withdraw", no: "Keep running" });
   if (!ok) return;
   try {
-    await signHosted({ provider: wallet, owner: wallet.publicKey.toString(), action: "withdraw", pool: poolAddr });
+    await signHosted({ provider: wallet, owner: me, action: "withdraw", pool: poolAddr });
     toast("Stopping: everything comes back to your wallet in a few minutes.");
   } catch (e: any) { toast(hRejected(e) ? "Cancelled in your wallet. Nothing changed." : esc(e?.message ?? e), "err"); }
   refreshHosted();
@@ -1676,8 +1678,8 @@ async function hostedWithdraw(poolAddr: string) {
 
 function onHostedClick(e: Event) {
   const t = e.target as HTMLElement;
-  const stop = t.closest("button[data-hstop]") as HTMLButtonElement | null; if (stop) { hostedWithdraw(stop.dataset.hstop!); return; }
-  const go = t.closest("button[data-hgo]") as HTMLButtonElement | null; if (go) runIt247(go.dataset.hgo!);
+  const stop = t.closest("button[data-hstop]") as HTMLButtonElement | null; if (stop) { flow(hostedWithdraw)(stop.dataset.hstop!); return; }
+  const go = t.closest("button[data-hgo]") as HTMLButtonElement | null; if (go) flow(runIt247)(go.dataset.hgo!);
 }
 
 /** This wallet's hosted keepers: Running ✓, value now, fees earned, last action, Stop & withdraw. */
@@ -1685,13 +1687,18 @@ async function refreshHosted() {
   if (!ONE_BUTTON_247) return;
   clearTimeout(hostedTimer);
   if (!wallet) return;
-  const owner = wallet.publicKey.toString();
-  let list: any[] = [];
-  try { list = await listKeepers(owner); } catch { hostedTimer = window.setTimeout(refreshHosted, 30000); return; }
-  await renderHosted(list);
-  hostedTimer = window.setTimeout(refreshHosted, list.some((k) => ["creating", "withdrawing"].includes(k.status)) ? 10000 : 60000);
+  const owner = me;
+  let list: any[] | null = null;
+  try { list = await listKeepers(owner); } catch { /* a missed read: try again */ }
+  if (owner !== me) return; // the wallet switched accounts meanwhile: its own refresh shows its keepers
+  if (list) await renderHosted(list);
+  if (owner !== me) return;
+  clearTimeout(hostedTimer); // another refresh may have finished during this one
+  if (!list) hostedTimer = window.setTimeout(refreshHosted, 30000);
+  else hostedTimer = window.setTimeout(refreshHosted, list.some((k) => ["creating", "withdrawing"].includes(k.status)) ? 10000 : 60000);
 }
 async function renderHosted(list: any[]) {
+  const owner = me;
   const sec = $("hosted247"), box = $("hlist");
   const shown = list.filter((k) => k.status !== "withdrawn" || Date.now() - Number(k.updatedAt || 0) < 7 * 86_400_000);
   if (!shown.length) { box.innerHTML = ""; if (!$("hsteps").children.length) sec.hidden = true; return; }
@@ -1701,6 +1708,7 @@ async function renderHosted(list: any[]) {
     const pnl = k.keeper && !report?.armor?.truth ? await fetch(`/api/pnl?owner=${k.keeper}&pool=${k.pool}`).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
     return { k, v: statusView(k, report, pnl) };
   }));
+  if (owner !== me) return;
   box.innerHTML = rows.map(({ k, v }) => {
     const coin = k.mintX === SOL ? k.mintY : k.mintX;
     const name = hostedNames.get(k.pool) || `Pool ${k.pool.slice(0, 4)}…${k.pool.slice(-4)}`;
@@ -1730,10 +1738,9 @@ async function renderHosted(list: any[]) {
   rk.addEventListener("input", () => { $("riskv").textContent = Number(rk.value).toFixed(1); });
   $("budget").addEventListener("input", drawDeploy);
   $("buyon").addEventListener("change", () => { ($("buypct") as HTMLInputElement).disabled = !($("buyon") as HTMLInputElement).checked; });
-  $("wallet").addEventListener("click", connect);
-  $("deploybtn").addEventListener("click", deploy);
-  $("createbtn").addEventListener("click", createPool);
-  $("morphit").addEventListener("click", morphIt);
+  $("deploybtn").addEventListener("click", flow(deploy));
+  $("createbtn").addEventListener("click", flow(createPool));
+  $("morphit").addEventListener("click", flow(morphIt));
   // the deposit choice: last pick remembered (default SOL); the Tokens field prefills from the wallet, Max fills it all
   try { const v = localStorage.getItem(DEP_KEY); if (v === "sol" || v === "token" || v === "both") ($("depmix") as HTMLSelectElement).value = v; } catch { /* storage unavailable */ }
   $("depmix").addEventListener("change", () => syncDeposit());
@@ -1746,15 +1753,15 @@ async function renderHosted(list: any[]) {
     if (tokHeld === 0) toast("This wallet holds none of this coin.", "err");
   });
   syncDeposit(false);
-  $("posbtn").addEventListener("click", () => checkPositions());
-  $("rebbtn").addEventListener("click", () => rebalance(false));
+  $("posbtn").addEventListener("click", () => flow(checkPositions)());
+  $("rebbtn").addEventListener("click", () => flow(rebalance)(false));
   $("addbtn").addEventListener("click", () => {
     const n = Number(($("addcoin") as HTMLInputElement).value.replace(/[,\s_]/g, "")) || 0;
     const sol = Number(($("addsol") as HTMLInputElement).value.replace(/[,\s_]/g, "")) || 0;
     if (!(n > 0) && !(sol > 0)) { $("reblog").innerHTML = `<div class="status err">Type how much coin and/or SOL to add.</div>`; return; }
-    rebalance(false, n, sol);
+    flow(rebalance)(false, n, sol);
   });
-  $("keeperbtn").addEventListener("click", () => (keeperButtonAction(ONE_BUTTON_247) === "hosted" ? runIt247() : downloadKeeper()));
+  $("keeperbtn").addEventListener("click", () => (keeperButtonAction(ONE_BUTTON_247) === "hosted" ? flow(runIt247)() : downloadKeeper()));
   // the profit check: a small "Est. fees" line under the deposit row, before anything is deployed
   for (const id of ["solin", "tokin"]) $(id).addEventListener("input", () => { clearTimeout(profitTimer); profitTimer = window.setTimeout(updateProfitLine, 500); });
   $("depmix").addEventListener("change", () => updateProfitLine());

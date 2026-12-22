@@ -1,5 +1,5 @@
 // "Run it here": a keeper that runs on Morph Guardian, so nothing needs downloading. See netlify/lib/hosted.mjs.
-import { connectWallet, findProvider, toast, canWalletSend, walletSendOne, liveAddress, walletMoved, fromWalletText } from "./wallet";
+import { walletButton, flow, toast, canWalletSend, walletSendOne, walletMoved, fromWalletText } from "./wallet";
 import { cleanHostedOptions, renewsKeeper, ROUTER_MIN_SOL, ROUTER_MAX_POOLS } from "../netlify/lib/hosted.mjs";
 // the SOL-only wall (beta): only on / off is chosen here; its settings are fixed in netlify/lib/solwall.mjs
 import { SOL_WALL_LABEL, SOL_WALL_WHAT, SOL_WALL_TRADEOFF, SOL_WALL_NEEDS_SOL } from "../netlify/lib/solwall.mjs";
@@ -30,21 +30,21 @@ const confirmFor = new Map<string, { sol: number; coin: number; keeper: string; 
 const sending = new Set<string>();
 // The wallet this page acts for is the account the wallet has selected NOW. A switch in Phantom (accountChanged) closes
 // any open deposit confirm and reloads the keepers for the new account; "From wallet …" says which one is used.
-let watchedProvider: any = null;
-function setWallet(c: { provider: any; address: string }) {
-  wallet = { provider: c.provider, address: liveAddress(c.provider) || c.address };
-  $("conn").textContent = short(wallet.address); fromLine();
-  if (watchedProvider === c.provider || typeof c.provider?.on !== "function") return;
-  watchedProvider = c.provider;
-  c.provider.on("accountChanged", (pk: any) => {
-    const a = pk === undefined ? liveAddress(c.provider) : pk?.toString?.() || "";
-    if (wallet && a === wallet.address) return;
-    for (const pool of [...confirmFor.keys()]) cancelDeposit(pool);
-    if (a) { setWallet({ provider: c.provider, address: a }); refresh(); return; }
-    // an account this site isn't connected to: nothing is shown or signed until Connect wallet is pressed again
-    wallet = null; keepers = []; $("conn").textContent = "Connect wallet"; fromLine(); renderMine([]);
-  });
-}
+// (wallet.ts walletButton follows accountChanged, and waits with it while something is being signed or sent)
+const walletBtn = walletButton($("conn"), (c) => {
+  if (c?.address !== wallet?.address) {
+    // another account, or none: the old one's cards, open confirms and wait for a new keeper wallet all go
+    setup = null; keepers = []; renderMine([]);
+    const line = document.getElementById("h-setup"), btn = document.getElementById("enroll") as HTMLButtonElement | null;
+    if (line) line.hidden = true;
+    if (btn) btn.disabled = false;
+  }
+  if (c) { setWallet(c); refresh(); return; }
+  // an account this site isn't connected to: nothing is shown or signed until Connect wallet is pressed again
+  clearTimeout(timer); wallet = null; fromLine();
+});
+const connectWallet = () => walletBtn.connect();
+function setWallet(c: { provider: any; address: string }) { wallet = c; fromLine(); }
 /** "From wallet ABCD…WXYZ" under Start (the found card), once a wallet is connected. */
 function fromLine() { const el = document.getElementById("h-from"); if (el) el.textContent = wallet ? fromWalletText(wallet.address) : ""; }
 const cardHtml = new Map<string, string>();
@@ -221,7 +221,7 @@ async function find() {
       <div class="acts"><button class="btn primary" id="enroll">Start</button></div>
       <p class="small mute" id="h-from"></p>
       <p class="setup" id="h-setup" role="status" hidden></p></div>`;
-    document.getElementById("enroll")!.addEventListener("click", enroll);
+    document.getElementById("enroll")!.addEventListener("click", flow(enroll));
     document.getElementById("h-mix")!.addEventListener("change", () => { mixTouched = true; mixUI(); wallUI(); });
     document.getElementById("h-max")!.addEventListener("click", maxCoin);
     for (const id of ["h-sol", "h-coin", "h-mix"]) document.getElementById(id)!.addEventListener(id === "h-mix" ? "change" : "input", profitLine);
@@ -248,8 +248,10 @@ function profitLine() {
 // Max: the wallet's whole coin balance
 async function maxCoin() {
   if (!wallet) { const c = await connectWallet(); if (!c) return; setWallet(c); refresh(); }
+  const me = wallet.address;
   try {
-    const r = await fetch(`/api/balance?owner=${wallet.address}&mint=${encodeURIComponent($("coin").value.trim())}`); const j = await r.json();
+    const r = await fetch(`/api/balance?owner=${me}&mint=${encodeURIComponent($("coin").value.trim())}`); const j = await r.json();
+    if (wallet?.address !== me) return; // the wallet switched accounts meanwhile
     if (!r.ok) throw new Error(j.error || "couldn't read your balance");
     ($("h-coin") as HTMLInputElement).value = plain(Number(j.token) || 0);
     profitLine();
@@ -397,9 +399,9 @@ async function refresh() {
   let list: any[] | null = null;
   try {
     const r = await fetch(`/api/hosted?owner=${me}`); const j = await r.json();
-    if (wallet?.address !== me) return; // the wallet switched accounts meanwhile: its own refresh shows its keepers
-    if (r.ok) { list = (j.keepers || []) as any[]; setSolWallReady(j.solWall); setAtlasReady(j.atlas); }
+    if (r.ok && wallet?.address === me) { list = (j.keepers || []) as any[]; setSolWallReady(j.solWall); setAtlasReady(j.atlas); }
   } catch { /* a missed read: try again */ }
+  if (wallet?.address !== me) return; // the wallet switched accounts meanwhile (read or not): its own refresh shows its keepers
   if (list) {
     // a keeper wallet just asked for may not be in the list yet: show the record the request returned until it is
     if (setup && !list.some((k) => k.pool === setup!.pool)) list = [...list, setup.pending];
@@ -409,6 +411,7 @@ async function refresh() {
   }
   const waiting = setupTick(list);
   const busy = waiting || !!list?.some((k) => ["creating", "withdrawing"].includes(k.status));
+  clearTimeout(timer); // another refresh may have finished during this one
   if (busy) timer = window.setTimeout(refresh, SETUP_POLL_MS);
   else if (!list) timer = window.setTimeout(refresh, 15000);
 }
@@ -581,21 +584,20 @@ async function proAsk(pool: string, kind: "open" | "close") {
 
 $("findbtn").addEventListener("click", find);
 $("coin").addEventListener("keydown", (e: KeyboardEvent) => { if (e.key === "Enter") find(); });
-$("conn").addEventListener("click", async () => { const c = await connectWallet(); if (!c) return; setWallet(c); refresh(); });
 $("mine").addEventListener("click", (e: Event) => {
   const t = e.target as HTMLElement;
   const cp = t.closest("a[data-copy]") as HTMLAnchorElement | null;
   if (cp) { e.preventDefault(); navigator.clipboard?.writeText(cp.dataset.copy!).then(() => toast("Keeper wallet copied."), () => toast(esc(cp.dataset.copy!))); return; }
-  const d = t.closest("button[data-dep]") as HTMLButtonElement | null; if (d) { deposit(d.dataset.dep!); return; }
-  const cf = t.closest("button[data-confirm]") as HTMLButtonElement | null; if (cf) { cf.disabled = true; confirmDeposit(cf.dataset.confirm!); return; }
+  const d = t.closest("button[data-dep]") as HTMLButtonElement | null; if (d) { flow(deposit)(d.dataset.dep!); return; }
+  const cf = t.closest("button[data-confirm]") as HTMLButtonElement | null; if (cf) { cf.disabled = true; flow(confirmDeposit)(cf.dataset.confirm!); return; }
   const cn = t.closest("button[data-cancel]") as HTMLButtonElement | null; if (cn) { cancelDeposit(cn.dataset.cancel!); return; }
-  const a = t.closest("button[data-act]") as HTMLButtonElement | null; if (a) { act(a.dataset.act as any, a.dataset.pool!); return; }
-  const w = t.closest("button[data-wall]") as HTMLButtonElement | null; if (w) { setWall(w.dataset.wall!, w.dataset.on === "1"); return; }
-  const sn = t.closest("button[data-sniper]") as HTMLButtonElement | null; if (sn) { setSniper(sn.dataset.sniper!, sn.dataset.on === "1"); return; }
-  const po = t.closest("button[data-pro-open]") as HTMLButtonElement | null; if (po) { proAsk(po.dataset.proOpen!, "open"); return; }
-  const pc = t.closest("button[data-pro-close]") as HTMLButtonElement | null; if (pc) { proAsk(pc.dataset.proClose!, "close"); return; }
+  const a = t.closest("button[data-act]") as HTMLButtonElement | null; if (a) { flow(act)(a.dataset.act as any, a.dataset.pool!); return; }
+  const w = t.closest("button[data-wall]") as HTMLButtonElement | null; if (w) { flow(setWall)(w.dataset.wall!, w.dataset.on === "1"); return; }
+  const sn = t.closest("button[data-sniper]") as HTMLButtonElement | null; if (sn) { flow(setSniper)(sn.dataset.sniper!, sn.dataset.on === "1"); return; }
+  const po = t.closest("button[data-pro-open]") as HTMLButtonElement | null; if (po) { flow(proAsk)(po.dataset.proOpen!, "open"); return; }
+  const pc = t.closest("button[data-pro-close]") as HTMLButtonElement | null; if (pc) { flow(proAsk)(pc.dataset.proClose!, "close"); return; }
   const r = t.closest("button[data-retry]") as HTMLButtonElement | null;
-  if (r) { const pool = r.dataset.retry!; sign("enroll", pool).then((j: any) => watchSetup(pool, j?.keeper, j?.note))
+  if (r) { const pool = r.dataset.retry!; flow(sign)("enroll", pool).then((j: any) => watchSetup(pool, j?.keeper, j?.note))
     .catch((e: any) => toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err")); }
 });
 // back/forward can bring the page back as it was left: start the amount boxes empty again, with no confirm open
@@ -611,6 +613,4 @@ $("mine").addEventListener("input", (e: Event) => {
 });
 (async () => {
   const q = QS.get("coin") || QS.get("mint"); if (q) { $("coin").value = q; find(); }
-  const p = await findProvider(1500);
-  if (p) { try { const r = await p.connect({ onlyIfTrusted: true }); const a = (r?.publicKey ?? p.publicKey)?.toString(); if (a) { setWallet({ provider: p, address: a }); refresh(); } } catch {} }
 })();

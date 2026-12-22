@@ -1,4 +1,5 @@
 import { getRef } from "./ref";
+import { walletButton } from "./wallet";
 import { HOLDER_TEXT, HOLDER_CUT } from "../netlify/lib/holder.mjs";
 import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./genome-ui";
 import { hookSettings, mergeChains, normalizeHookState, isAddr, shortAddr as shortHex, liveUrl } from "./evm-hook-lib.mjs";
@@ -673,6 +674,8 @@ async function download() {
 }
 
 {
+  // the header button: shows a wallet connected on any page (lookups use it as "your wallet"); press to connect/disconnect
+  walletButton($("wallet"), () => {});
   $("f").addEventListener("submit", lookup);
   $("dl").addEventListener("click", download);
   const netUI = () => {
