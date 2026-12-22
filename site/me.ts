@@ -4,6 +4,8 @@ import { openPnl, pnlCss } from "./pnl-card";
 import bs58 from "bs58";
 import { settingsMessage, DROPS, WINDOWS } from "../netlify/lib/guardian.mjs";
 import { mountAlertsPanel } from "./alerts-panel";
+import { HOSTED_LABEL, DOWNLOAD_LABEL, hostedHelp, downloadHelp, wireHelp } from "./run-choice.mjs";
+import { listKeepers, keeperFunds } from "./hosted-flow.mjs";
 document.head.insertAdjacentHTML("beforeend", `<style>${pnlCss}</style>`);
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id) as any;
@@ -282,7 +284,7 @@ function card(p: any, i: number) {
     <div class="acts">
       <button class="btn" data-act="claim" ${mine && (p.feeX > 0 || p.feeY > 0) ? "" : "disabled"}>Claim fees</button>
       <a class="btn${p.inRange ? "" : " primary"}" href="/app?pool=${esc(p.pool)}#positions">Rebalance</a>
-      <a class="btn" href="/keeper?mint=${esc(p.coin)}&owner=${esc(shown)}">Run it 24/7</a>
+      <span class="runpick"><span><a class="btn${p.inRange ? " primary" : ""}" href="/keeper?mint=${esc(p.coin)}&owner=${esc(shown)}&pool=${esc(p.pool)}&how=hosted">${HOSTED_LABEL}</a>${hostedHelp()}</span><span><a class="btn" href="/keeper?mint=${esc(p.coin)}&owner=${esc(shown)}&pool=${esc(p.pool)}&how=download">${DOWNLOAD_LABEL}</a>${downloadHelp()}</span></span>
       <button class="btn" data-act="close" ${mine ? "" : "disabled"}>Close</button>
       <button class="btn" data-act="pnl">PNL card</button>
     </div>
@@ -291,9 +293,19 @@ function card(p: any, i: number) {
   </div>`;
 }
 
+/** One line to /run when this wallet has a keeper on Morph's servers ("Running" only when one really has liquidity in its pool). */
+async function loadHosted(addr: string) {
+  try {
+    const live = (await listKeepers(addr)).filter((k: any) => k.keeper && k.status !== "withdrawn");
+    const on = live.length && (await Promise.all(live.filter((k: any) => k.status === "running").map((k: any) => keeperFunds(k)))).some((f) => f.state === "pool");
+    if (shown !== addr) return;
+    $("hostedline").innerHTML = live.length ? `<a href="/run">${on ? "Running" : "Set up"} on Morph's servers: watch or Stop &amp; withdraw</a>` : "";
+  } catch { /* couldn't read them: no line */ }
+}
 async function show(addr: string, quiet = false) {
   addr = addr.trim();
   if (!B58.test(addr)) { $("out").innerHTML = `<p class="status err">That isn't a Solana wallet address.</p>`; return; }
+  if (shown !== addr) $("hostedline").innerHTML = "";
   shown = addr; $("w").value = addr;
   const u = new URL(location.href); u.searchParams.set("wallet", addr); history.replaceState(null, "", u);
   if (!quiet) $("out").innerHTML = `<p class="mute">Finding your positions…</p>`;
@@ -302,6 +314,7 @@ async function show(addr: string, quiet = false) {
     if (shown !== addr) return; // another wallet was picked meanwhile
     if (!r.ok) throw new Error(j.error || "lookup failed");
     data = j;
+    loadHosted(addr);
     if (!j.pools.length) {
       $("out").innerHTML = `<div class="empty"><b>No open positions for ${esc(short(addr))}.</b><p class="mute" style="margin:6px 0 14px">If you just added liquidity, give it a minute and press Show again. Otherwise, start one: pick a coin and Morph evolves the shape.</p><a class="btn primary" href="/app">Add liquidity</a></div>`;
       return;
@@ -394,6 +407,7 @@ const walletBtn = walletButton($("conn"), (c, restored) => {
   else if (booted || !restored) show(c.address);
 });
 
+wireHelp();
 $("go").addEventListener("click", () => show($("w").value));
 mountAlertsPanel($("alerts"), () => wallet?.address || shown || "");
 $("w").addEventListener("keydown", (e: KeyboardEvent) => { if (e.key === "Enter") show($("w").value); });

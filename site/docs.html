@@ -54,7 +54,7 @@
     <ol>
       <li><b>Launch a coin</b> (optional) at <a href="/launch">/launch</a>. Already have one? Skip this.</li>
       <li><b>Add liquidity</b> at <a href="/app">/app</a>: connect your wallet, paste the coin's address, pick how much SOL, press Deploy.</li>
-      <li><b>Run it 24/7</b> at <a href="/keeper">/keeper</a>: paste the coin, choose your settings, download the keeper and start it on your own computer. Or run it from the site at <a href="/run">/run</a>, with nothing to download (<a href="#hosted">Run it here</a>).</li>
+      <li><b>Run it 24/7</b> at <a href="/keeper">/keeper</a>: paste the coin, then pick one of two buttons side by side. <b>Run it on Morph's servers</b>: type how much SOL, sign one message (free) and approve one deposit; nothing to download (<a href="#hosted">Run it here</a>). <b>Download my keeper</b>: download the keeper and start it on your own computer.</li>
     </ol>
     <p>Then watch it at <code>morphliquidity.fun/live?coin=&lt;your coin&gt;</code>, your coin's own dashboard.</p>
 
@@ -77,7 +77,7 @@
       <li><b>Deploys your liquidity</b> as standard Meteora positions owned by your wallet. Your wallet approves each transaction.</li>
       <li><b>Turns on auto-morph</b> while the page is open.</li>
     </ol>
-    <p>Under <b>Your Morph liquidity</b>: <b>Check my liquidity</b> shows your positions, <b>Re-morph now</b> moves them back onto the price, and <b>Run it 24/7</b> downloads the keeper. <b>More options</b> has auto-morph, putting creator fees in, and adding coin above price or SOL below it on the next re-morph.</p>
+    <p>Under <b>Your Morph liquidity</b>: <b>Check my liquidity</b> shows your positions, <b>Re-morph now</b> moves them back onto the price, and two buttons sit side by side: <b>Run it on Morph's servers</b> runs a deposit on Morph's server with nothing to download (<a href="#hosted">Run it here</a>), and <b>Download my keeper</b> opens the keeper page to run it on your own computer. The small "?" next to each says the difference. <b>More options</b> has auto-morph, putting creator fees in, and adding coin above price or SOL below it on the next re-morph.</p>
     <p><b>Est. fees.</b> Once you paste a coin and type an amount, a small line under the row estimates what the deposit would earn in fees a day and calls it <b>looks good</b>, <b>thin</b> or <b>poor</b> (with a warning), or <b>can't tell yet</b> when Meteora's numbers for the pool are missing. It takes the pool's last 24 hours of fees, your share of its liquidity, and the cost of re-morphing (about 0.003 SOL each, 4 a day). It's an estimate, not a guarantee: trading can slow down, and it leaves out impermanent loss, which can be bigger than the fees. The same line shows in Deploy's "Does this pool pay" step and on <a href="/run">/run</a>. Next to it, <a href="#see-it">See it on your coin</a> replays Morph on the coin's last few days against holding. Links like <code>/app?ca=&lt;coin&gt;&amp;pool=&lt;pool&gt;</code> fill in the coin and use that pool.</p>
     <p>A <b>re-morph</b> pulls your liquidity, claims its fees, and rebuilds the same shape around the new price, in one approval. The shape comes out wider when the pool is wild and tighter when it's calm.</p>
     <p>Not the coin's dev? Any wallet can add Morph liquidity to a coin's pool here. See <a href="#lp">Anyone can LP</a>.</p>
@@ -111,10 +111,12 @@
     <ol>
       <li>Open <a href="/run">/run</a>, connect Phantom, paste your coin's address and press <b>Find my pool</b>. It finds the coin's biggest Meteora coin/SOL pool.</li>
       <li>Press <b>Start</b>. Your wallet signs a message, which costs nothing and moves nothing (the wallet needs at least 0.05 SOL in it). Morph Guardian then makes your keeper wallet, in about a minute.</li>
-      <li>Send SOL to the keeper wallet with <b>Send SOL</b>, 0.6 SOL or more to start. It goes into the pool within a few minutes.</li>
+      <li>Send SOL to the keeper wallet with <b>Send SOL</b>, 0.6 SOL or more to start. It goes into the pool within a few minutes. About 0.48 SOL is held back at the start: 0.29 comes back when positions close, up to 0.14 may be spent once on price storage (not refundable), the rest covers fees. 0.6 SOL puts about 0.12 in the pool.</li>
     </ol>
     <p>The keeper then runs on Morph's server 24/7. It's the same keeper program as the download, with the download's default settings: Auto, the Swarm, Jarvis and Armor on, the extras off. Closing the website doesn't stop it. Its positions show on <a href="/me">My positions</a> under the keeper wallet's address.</p>
     <ul>
+      <li><b>It's a new deposit</b>: liquidity already in your own wallet stays there and isn't moved. To move it, close it on <a href="/me">My positions</a> first.</li>
+      <li><b>Places</b>: Morph's servers run a limited number of keepers, and up to 2 per wallet. When they're full, you can still download the keeper. A keeper you already have is never affected; one you withdrew needs a free place to start again.</li>
       <li><b>Who controls the wallet</b>: the keeper wallet is in its own Turnkey sub-organization, whose root user is your Phantom wallet's key. Morph Guardian is only a limited user there. A Turnkey policy lets it sign only Morph keeper moves in your pool (opening, filling, emptying and closing positions owned by the keeper wallet) and send funds out only to your wallet. Turnkey checks every transaction against that policy before it signs.</li>
       <li><b>Checked before it's used</b>: before the wallet is used, the Guardian reads it back from Turnkey and refuses to use it unless it's exactly what was asked for. It also asks Turnkey to sign a 1-lamport transfer to a stranger and checks that Turnkey refuses. That transfer is never sent.</li>
       <li><b>Withdraw</b>: press <b>Withdraw</b> and sign one message. The keeper stops, its positions are closed, and the coin and SOL go back to your wallet. If a withdraw doesn't finish after 3 tries, ask again, or move everything yourself on Turnkey: your Phantom wallet is the keeper wallet's only owner.</li>

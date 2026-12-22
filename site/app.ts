@@ -1,4 +1,4 @@
-import { walletButton, flow, toast, canWalletSend, walletSendOne, b64ToBytes, signAll, addKeySigs, relay, SETTLE_MS } from "./wallet";
+import { walletButton, flow, walletMoved, toast, canWalletSend, walletSendOne, b64ToBytes, signAll, addKeySigs, relay, SETTLE_MS } from "./wallet";
 import { getRef } from "./ref";
 import { decode, encode, render, Genes, Shape } from "../src/core/genome.js";
 import { spot, SOL_DEPTHS, TOKEN_DEPTHS, ONE_SIDED_PREFIX } from "../src/core/presets.js";
@@ -7,12 +7,13 @@ import type { Score } from "../src/core/sim.js";
 import { amountsFor, planSegments, withCoinGap } from "../src/deploy/plan.js";
 import { poolEconomics } from "../netlify/lib/economics.mjs";
 import { genomePicker, genomeParam, genomeSetting, GenomeChoice } from "./genome-ui";
-// "Run it 24/7" as one button (a hosted keeper): parked behind ONE_BUTTON_247 in site/flags.mjs. While it's off, the
+// "Run it on Morph's servers" (a hosted keeper): behind ONE_BUTTON_247 in site/flags.mjs (on). While it's off, the
 // button opens the keeper download page as it always has. The steps are shared with /run (site/hosted-flow.mjs).
 import { ONE_BUTTON_247 } from "./flags.mjs";
-import { hostedAvailable, hostedPlan, hostedDeposit, startOptions, signHosted, listKeepers, keeperFor, waitForKeeper, sendDeposit, statusView,
-  profitCheck, profitInputs, profitSummary, keeperButtonAction, OWNER_MIN_SOL, TX_FEE_SOL, HOSTED_TOKENS_SOL, STATUS_TEXT } from "./hosted-flow.mjs";
+import { hostedFull, hostedAvailable, hostedPlan, hostedDeposit, hostedLiquiditySol, hostedDisclosure, hostedErrorText, keeperFunds, retryWarning, HOSTED_MIN_SOL, startOptions, signHosted, listKeepers, keeperFor, waitForKeeper, sendDeposit, statusView,
+  profitCheck, profitInputs, profitSummary, keeperButtonAction, OWNER_MIN_SOL, TX_FEE_SOL, STATUS_TEXT } from "./hosted-flow.mjs";
 import { estimateProfit } from "../netlify/lib/profit.mjs";
+import { HOSTED_LABEL, DOWNLOAD_LABEL, hostedHelp, downloadHelp, hostedAsks, wireHelp } from "./run-choice.mjs";
 import { mountSeeIt } from "./seeit-card";
 import { appLink, linkedPoolFor } from "./app-link.mjs";
 import { genomePlan, BUILD_MAX_LEGS } from "./genome-shape.mjs";
@@ -733,7 +734,7 @@ function downloadKeeper() {
   if (ONE_BUTTON_247 && (!pool || !wallet)) {
     // one-button mode: the "download it" link also works before anything was deployed from this page
     const c = ($("coin") as HTMLInputElement).value.replace(/[^1-9A-HJ-NP-Za-km-z]/g, "");
-    const qs = [/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(c) ? `mint=${encodeURIComponent(c)}` : "", genomeParam(genomeChoice).replace(/^&/, "")].filter(Boolean).join("&");
+    const qs = [/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(c) ? `mint=${encodeURIComponent(c)}` : "", genomeParam(genomeChoice).replace(/^&/, ""), "how=download"].filter(Boolean).join("&");
     location.href = `/keeper${qs ? `?${qs}` : ""}`;
     return;
   }
@@ -1396,7 +1397,7 @@ async function morphIt() {
     S.step("Auto-morph on");
     ($("auto") as HTMLInputElement).checked = true; setAuto(true);
     S.done(ONE_BUTTON_247
-      ? `Auto-morph is on while this page is open. Want it to keep going with the page closed? Press <b>Run it 24/7</b> above: Morph runs a deposit on its server (what you deployed here stays in your wallet). <a href="/me?wallet=${esc(owner)}">My positions</a>`
+      ? `Auto-morph is on while this page is open. Want it to keep going with the page closed? Press <b>${HOSTED_LABEL}</b> above: Morph runs a deposit on its server (what you deployed here stays in your wallet). <a href="/me?wallet=${esc(owner)}">My positions</a>`
       : notDev
       ? `Morph moves your liquidity while this page is open. To keep it evolving 24/7, <a href="/keeper?mint=${esc(token)}&owner=${esc(owner)}${champ && !champ.shape && !gsel ? "&engine=site" : ""}${esc(genomeParam(gsel))}${esc(keeperMixParams(meta))}">set up your keeper</a>${gsel ? ` (it starts its Swarm from the same genome)` : ""}. Find this any time under <a href="/me?wallet=${esc(owner)}">My positions</a>.`
       : `Morph moves your liquidity when the price moves. Next: press Run it 24/7 to keep it moving without this page open. <a href="/live?coin=${esc(token)}">Your coin's dashboard</a> · <a href="/me?wallet=${esc(owner)}">My positions</a>`);
@@ -1540,7 +1541,9 @@ async function updateProfitLine() {
   if (!f) { showProfit(box, null); return; } // no Meteora coin/SOL pool yet: Deploy makes one, and says so
   const depositSol = typedSol(Number(f.price) || null);
   if (!(depositSol > 0)) { showProfit(box, null); return; }
-  showProfit(box, profitCheck({ ...f, tvlUsd: f.tvl }, depositSol));
+  const est = profitCheck({ ...f, tvlUsd: f.tvl }, depositSol);
+  // this line is for Deploy; a hosted deposit holds SOL back first, and its own card gives its estimate
+  showProfit(box, est && ONE_BUTTON_247 ? { ...est, note: `For Deploy. ${est.note}` } : est);
 }
 /** The same check inside Deploy's "Does this pool pay" step, from the figures that step already read (USD). */
 function deployProfit(input: { vol24Usd: number | null; poolLiqUsd: number | null; feePct: number; solUsd: number | null; binStepBps: number }, depositSol: number, positions: number) {
@@ -1548,8 +1551,8 @@ function deployProfit(input: { vol24Usd: number | null; poolLiqUsd: number | nul
   return profitSummary(estimateProfit({ ...inp, rentSol: Math.max(1, positions) * RENT_POSITION }));
 }
 
-// ---------------- "Run it 24/7" in one button (parked: site/flags.mjs ONE_BUTTON_247) ----------------
-// The user presses Run it 24/7, reads one short card, signs ONE message (free) and approves ONE deposit in their own
+// ---------------- "Run it on Morph's servers" in one button (site/flags.mjs ONE_BUTTON_247) ----------------
+// The user presses it, reads one short card, signs ONE message (free) and approves ONE deposit in their own
 // wallet; Morph Guardian runs a hosted keeper with every automatic setting on (guardian-src/hosted.mjs settingsFor:
 // Auto, Swarm, Jarvis, Armor's auto-compound and Range Rescue, pool economics every 6 h, inherited newborns, the
 // Evolution 2 policy in "coin" mode, re-morph cost control). The page never holds a key.
@@ -1557,28 +1560,32 @@ let hostedBusy = false, hostedTimer = 0;
 const hostedNames = new Map<string, string>(); // pool → "COIN / SOL", from finds this session
 const solscan = (sig: string) => `<a href="https://solscan.io/tx/${esc(sig)}" target="_blank" rel="noopener">View</a>`;
 const fmtSol = (v: number | null) => (v == null ? "—" : `${fmt(Math.round(v * 1e4) / 1e4)} SOL`);
-const hRejected = (e: any) => isRejection(e);
 
 function oneButtonSetup() {
-  ($("run247") as HTMLElement).hidden = false;
-  $("morphit").classList.remove("primary");
-  $("run247").addEventListener("click", () => flow(runIt247)());
-  ($("keeperbtn") as HTMLButtonElement).disabled = false;
+  const run = $("run247") as HTMLButtonElement;
+  run.hidden = false; run.textContent = HOSTED_LABEL; run.classList.remove("primary");
+  // Deploy stays first and primary; this one sits next to it with its "?"
+  const pair = document.createElement("span"); pair.className = "hpair";
+  $("morphit").after(pair); pair.append(run); pair.insertAdjacentHTML("beforeend", hostedHelp());
+  run.addEventListener("click", () => flow(runIt247)());
+  // under Your Morph liquidity: the two ways side by side, each with its "?"
+  const kb = $("keeperbtn") as HTMLButtonElement;
+  kb.disabled = false; kb.textContent = HOSTED_LABEL; kb.classList.add("primary");
+  kb.insertAdjacentHTML("afterend", `${hostedHelp()}<button class="btn" id="dlkeeper">${DOWNLOAD_LABEL}</button>${downloadHelp()}`);
+  $("dlkeeper").addEventListener("click", () => downloadKeeper());
   const hint = $("gohint"); hint.hidden = false;
-  hint.innerHTML = `<b>Run it 24/7</b>: Morph runs it on its server, even with this page closed. <b>Deploy</b>: the positions sit in your wallet and Morph moves them while this page is open.`;
-  $("lead").innerHTML = `Paste a coin's address, choose what to put in and how much, then press <b>Run it 24/7</b>. Morph puts it in the coin's Meteora pool and keeps it working for you: it reads the chart, reshapes the liquidity, claims fees and puts them back in. You approve everything in your own wallet.`;
+  hint.innerHTML = `<b>Deploy</b>: the positions sit in your wallet and Morph moves them while this page is open. <b>${HOSTED_LABEL}</b> (at least ${HOSTED_MIN_SOL} SOL): Morph runs it on its server, even with this page closed.`;
+  $("lead").insertAdjacentHTML("beforeend", ` Or press <b>${HOSTED_LABEL}</b> to have Morph keep it running 24/7 for you.`);
+  wireHelp();
   ($("flow3") as HTMLAnchorElement).href = "#run247";
-  const dl = $("dlrow"); dl.hidden = false;
-  dl.innerHTML = `<a href="#" id="dlkeeper" class="mute">Advanced: download the keeper to run it yourself</a>`;
-  $("dlkeeper").addEventListener("click", (e) => { e.preventDefault(); downloadKeeper(); });
-  $("keepnote").innerHTML = `Auto-morph checks every minute and asks your wallet to approve each change, while this page is open. "Run it 24/7" runs a deposit on Morph's server instead, with no page open and no pop-ups: you sign once and approve one deposit, and Stop &amp; withdraw sends everything back. Prefer your own computer? <a href="/keeper">Download the keeper</a>: its key stays on your computer.`;
-  $("hhead").innerHTML = `<h3>Running 24/7</h3><p class="small mute" style="margin:0">Morph runs these on its server. Funds can only go back to your wallet.</p>`;
+  $("keepnote").innerHTML = `Auto-morph checks every minute and asks your wallet to approve each change, while this page is open. "${HOSTED_LABEL}" runs a deposit on Morph's server instead, with no page open and no pop-ups: you sign once and approve one deposit, and Stop &amp; withdraw sends everything back. Prefer your own computer? "${DOWNLOAD_LABEL}": its key stays on your computer.`;
+  $("hhead").innerHTML = `<h3>On Morph's servers</h3><p class="small mute" style="margin:0">Morph runs these on its server. Funds can only go back to your wallet.</p>`;
   $("hlist").addEventListener("click", onHostedClick);
 }
 
 /** The pool a hosted keeper would run for the pasted address, with its figures (GET /api/hosted?find=). */
-async function hostedTarget(addr: string) {
-  let { coin, poolHint } = await coinOf(addr);
+async function hostedTarget(addr: string, poolAddr?: string) {
+  let { coin, poolHint } = poolAddr ? { coin: addr, poolHint: poolAddr as string | null } : await coinOf(addr);
   let find = await poolFigures(coin, poolHint);
   if (!find && !poolHint && coin === addr) {
     // maybe a pool address nobody loaded yet: use its coin
@@ -1590,7 +1597,8 @@ async function hostedTarget(addr: string) {
   return { coin, find };
 }
 
-async function runIt247(coinOverride?: string) {
+/** coinOverride + poolOverride: a keeper card's own coin and pool (Send deposit / Start again). */
+async function runIt247(coinOverride?: string, poolOverride?: string) {
   if (hostedBusy) return;
   if (coinOverride) { ($("coin") as HTMLInputElement).value = coinOverride; refreshBalance(); }
   let addr = ($("coin") as HTMLInputElement).value.replace(/[^1-9A-HJ-NP-Za-km-z]/g, "");
@@ -1598,7 +1606,7 @@ async function runIt247(coinOverride?: string) {
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr)) { toast("Paste the coin's address first.", "err"); $("coin").focus(); return; }
   const mix = depMix();
   const dep = hostedDeposit({ mix, sol: ($("solin") as HTMLInputElement).value, coin: ($("tokin") as HTMLInputElement).value });
-  if (dep.error) { toast(esc(dep.error), "err"); return; }
+  if (dep.error) { toast(esc(dep.error), "err"); $(mix === "token" ? "tokin" : "solin").focus(); return; }
   if (!wallet) await connect();
   if (!wallet) return;
   const btns = [$("run247"), $("keeperbtn")] as HTMLButtonElement[], was = btns.map((b) => b.textContent);
@@ -1606,7 +1614,8 @@ async function runIt247(coinOverride?: string) {
   let S: ReturnType<typeof stepper> | null = null;
   try {
     const owner = me;
-    const { coin, find } = await hostedTarget(addr);
+    const { coin, find } = await hostedTarget(addr, poolOverride);
+    if (poolOverride && find?.pool !== poolOverride) throw new Error("Couldn't read this keeper's pool just now. Try again in a minute.");
     const av = hostedAvailable(find);
     if (!av.ok) {
       // the plain reason, and the way that does work here: Deploy from this page, or the keeper on your own computer
@@ -1614,26 +1623,31 @@ async function runIt247(coinOverride?: string) {
       return;
     }
     const poolAddr: string = find.pool;
-    const keepers = await listKeepers(owner).catch(() => [] as any[]);
+    const keepers = await listKeepers(owner); // (a failed read stops here: without it, money already sent could be missed)
     const rec = keeperFor(keepers, poolAddr), plan = hostedPlan(rec, mix);
     if (plan.blocked) { toast(esc(plan.blocked), "err"); renderHosted(keepers); return; }
+    // full: said before the card, and before anything is signed
+    const full = plan.sign ? await hostedFull(poolAddr, owner) : null;
+    if (full) throw new Error(full);
+    // money already in the keeper wallet, or a last deposit nobody could confirm: said in the card before the wallet opens
+    const warn = rec?.keeper ? retryWarning(rec.keeper, await keeperFunds(rec)) : null;
     // the wallet has to hold what it's about to send (and a little for the network fee)
     const bal = await (await fetch(`/api/balance?owner=${owner}&mint=${coin}`)).json().catch(() => ({}));
     const needSol = Math.max(dep.sol + TX_FEE_SOL, OWNER_MIN_SOL);
     if (!(Number(bal.sol) >= needSol)) throw new Error(`You need about ${needSol.toFixed(3)} SOL in this wallet for this; it has ${fmt(Number(bal.sol) || 0)}.`);
     if (dep.coin > (Number(bal.token) || 0) * (1 + 1e-9)) throw new Error(`You set ${fmt(dep.coin)} tokens, but this wallet holds ${fmt(Number(bal.token) || 0)}. Lower it (Max uses all of it).`);
     const price = Number(find.price) > 0 ? Number(find.price) : 0;
-    // what goes into the pool, in SOL (tokens only: the SOL sent along pays Meteora's deposits, it isn't liquidity)
-    const est = profitCheck({ ...find, tvlUsd: find.tvl }, (mix === "token" ? dep.sol - HOSTED_TOKENS_SOL : dep.sol) + dep.coin * price);
+    // what works in the pool, in SOL: the deposit less what the keeper holds back
+    const est = profitCheck({ ...find, tvlUsd: find.tvl }, hostedLiquiditySol({ mix, sol: dep.sol, coin: dep.coin, price }));
     const name = hostedNames.get(poolAddr) || `pool ${poolAddr.slice(0, 4)}…${poolAddr.slice(-4)}`;
     const sendTxt = [dep.coin > 0 ? `${esc(fmt(dep.coin))} tokens` : "", dep.sol > 0 ? `${esc(fmt(dep.sol))} SOL${mix === "token" ? " (for Meteora's refundable deposits and fees)" : ""}` : ""].filter(Boolean).join(" + ");
-    const deployedHere = pool?.address === poolAddr && !!loadStrategy(poolAddr, owner);
-    const asks = plan.sign ? "Your wallet asks twice: sign one message (free, it moves nothing), then approve the deposit." : "Your keeper is already set up: your wallet asks once, to approve the deposit.";
+    const asks = hostedAsks(plan.sign);
     const ok = await confirmBox([
-      `<b>Run it 24/7</b>`,
+      `<b>${HOSTED_LABEL}</b>`,
       `Morph runs your liquidity for you on our server, 24/7: it adapts the shape to the chart, claims fees and compounds. Your funds sit in a keeper wallet only you can withdraw from; Stop &amp; withdraw any time.`,
       `<b>You send:</b> ${sendTxt} to your keeper wallet for ${esc(name)}.${est ? `<br><span class="small">${esc(est.line)}. ${esc(est.note)}</span>` : ""}${est?.warn ? `<br><span class="small" style="color:#ff8a80">${esc(est.warn)}</span>` : ""}`,
-      deployedHere ? `<span class="small mute">The liquidity you deployed from this page stays in your wallet; this is a separate deposit.</span>` : "",
+      `<span class="small">${hostedDisclosure({ mix, sol: dep.sol, coin }).join("<br>")}</span>`,
+      warn ? `<b style="color:#ff8a80">${esc(warn)}</b>` : "",
       `<span class="small mute">${asks}</span>`,
     ].filter(Boolean).join("<br><br>"), { yes: plan.sign ? "Start" : "Send deposit", no: "Not now", focusYes: true });
     if (!ok) return;
@@ -1646,20 +1660,24 @@ async function runIt247(coinOverride?: string) {
       await signHosted({ provider: wallet, owner, action: plan.sign, pool: poolAddr, options });
       S.done("signed");
     }
-    if (!rec?.keeper) {
+    let keeper: string | null = rec?.keeper || null;
+    if (!keeper) {
       S.step("Making your keeper wallet (about a minute)");
-      await waitForKeeper({ owner, pool: poolAddr, onStatus: (k: any) => S!.live(STATUS_TEXT[k.status as keyof typeof STATUS_TEXT] || k.status) });
+      keeper = (await waitForKeeper({ owner, pool: poolAddr, onStatus: (k: any) => S!.live(STATUS_TEXT[k.status as keyof typeof STATUS_TEXT] || k.status) })).keeper;
       S.done("ready");
     }
     S.step("Approve the deposit in your wallet");
-    const sig = await sendDeposit({ provider: wallet, owner, pool: poolAddr, sol: dep.sol, coin: dep.coin, Transaction: solanaWeb3.Transaction, canWalletSend, walletSendOne });
+    // only to this keeper wallet, and exactly the amounts shown above (the same checks as /run)
+    const sig = await sendDeposit({ provider: wallet, owner, pool: poolAddr, sol: dep.sol, coin: dep.coin, Transaction: solanaWeb3.Transaction, canWalletSend, walletSendOne, expect: { keeper, exact: true } });
     S.done(`sent · ${solscan(sig)}`);
-    S.step("Running 24/7");
+    S.step("Morph's servers take it from here");
     S.done("It goes into the pool within a few minutes. You can close this page.");
     refreshHosted();
   } catch (e: any) {
-    const msg = hRejected(e) ? "Cancelled in your wallet. Nothing was sent." : esc(e?.message ?? e);
-    if (S) S.fail(msg); else toast(msg, "err");
+    const msg = `${esc(hostedErrorText(e))}${e?.sig ? ` ${solscan(e.sig)}` : ""}`;
+    if (S) S.fail(msg);
+    // a switch of account that waited for this clears the steps: say it where it stays
+    if (!S || walletMoved(wallet, me)) toast(msg, "err");
     refreshHosted();
   } finally { hostedBusy = false; btns.forEach((b, i) => { b.disabled = false; b.textContent = was[i]; }); }
 }
@@ -1672,17 +1690,17 @@ async function hostedWithdraw(poolAddr: string) {
   try {
     await signHosted({ provider: wallet, owner: me, action: "withdraw", pool: poolAddr });
     toast("Stopping: everything comes back to your wallet in a few minutes.");
-  } catch (e: any) { toast(hRejected(e) ? "Cancelled in your wallet. Nothing changed." : esc(e?.message ?? e), "err"); }
+  } catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e?.message ?? e), "err"); }
   refreshHosted();
 }
 
 function onHostedClick(e: Event) {
   const t = e.target as HTMLElement;
   const stop = t.closest("button[data-hstop]") as HTMLButtonElement | null; if (stop) { flow(hostedWithdraw)(stop.dataset.hstop!); return; }
-  const go = t.closest("button[data-hgo]") as HTMLButtonElement | null; if (go) flow(runIt247)(go.dataset.hgo!);
+  const go = t.closest("button[data-hgo]") as HTMLButtonElement | null; if (go) flow(runIt247)(go.dataset.hgo!, go.dataset.hpool);
 }
 
-/** This wallet's hosted keepers: Running ✓, value now, fees earned, last action, Stop & withdraw. */
+/** This wallet's hosted keepers: their real status (Running ✓ only with liquidity in the pool), value now, fees earned, last action, Stop & withdraw. */
 async function refreshHosted() {
   if (!ONE_BUTTON_247) return;
   clearTimeout(hostedTimer);
@@ -1706,7 +1724,8 @@ async function renderHosted(list: any[]) {
   const rows = await Promise.all(shown.map(async (k) => {
     const report = k.keeper ? await fetch(`/api/swarm?pool=${k.pool}&owner=${k.keeper}`).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
     const pnl = k.keeper && !report?.armor?.truth ? await fetch(`/api/pnl?owner=${k.keeper}&pool=${k.pool}`).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
-    return { k, v: statusView(k, report, pnl) };
+    const funds = k.keeper && ["ready", "running"].includes(k.status) ? await keeperFunds(k) : null;
+    return { k, v: statusView(k, report, pnl, Date.now(), funds) };
   }));
   if (owner !== me) return;
   box.innerHTML = rows.map(({ k, v }) => {
@@ -1715,11 +1734,11 @@ async function renderHosted(list: any[]) {
     return `<div class="hcard"><div class="hhead"><b>${esc(name)}</b><span class="hpill ${v.ok ? "ok" : k.status === "failed" ? "bad" : ""}">${esc(v.label)}</span></div>
       <div class="hstats"><div><small>Value now</small><strong>${esc(fmtSol(v.valueSol))}</strong></div><div><small>Fees earned</small><strong>${esc(fmtSol(v.feesSol))}</strong></div>
         <div class="lastc"><small>Last action</small><span class="last">${v.lastAction ? `${esc(v.lastAction)}${v.lastAgo ? ` <span class="mute">· ${esc(v.lastAgo)}</span>` : ""}` : `<span class="mute">Nothing yet</span>`}</span></div></div>
-      <div class="hacts">${v.canSend && k.status === "ready" ? `<button class="btn primary" data-hgo="${esc(coin)}">Send deposit</button>` : ""}
-        ${v.canResume ? `<button class="btn primary" data-hgo="${esc(coin)}">Start again</button>` : ""}
+      <div class="hacts">${v.canSend && v.waiting ? `<button class="btn primary" data-hgo="${esc(coin)}" data-hpool="${esc(k.pool)}">Send deposit</button>` : ""}
+        ${v.canResume ? `<button class="btn primary" data-hgo="${esc(coin)}" data-hpool="${esc(k.pool)}">Start again</button>` : ""}
         ${v.canWithdraw ? `<button class="btn" data-hstop="${esc(k.pool)}">${k.status === "withdrawing" ? "Ask again to withdraw" : "Stop &amp; withdraw"}</button>` : ""}
         ${k.keeper ? `<a href="/me?wallet=${esc(k.keeper)}">Positions</a>` : ""}</div>
-      ${k.status === "ready" ? `<p class="hnote">Your keeper wallet is ready. Send your deposit to start.</p>` : ""}</div>`;
+      ${v.waiting ? `<p class="hnote">Your keeper wallet is ready, but it has ${v.label === "Needs more SOL to start" ? "too little SOL to start" : "no deposit yet"}. Type the amount at the top (at least ${HOSTED_MIN_SOL} SOL) and press Send deposit.</p>` : ""}</div>`;
   }).join("");
 }
 

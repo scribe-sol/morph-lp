@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>One-click keeper · Morph</title>
-<meta name="description" content="Download a ready-to-run Morph keeper for your coin. It re-morphs your liquidity 24/7 from your own computer, and your key never leaves it.">
+<meta name="description" content="Run your Morph liquidity 24/7: on Morph's servers with nothing to download, or with a keeper on your own computer.">
 <meta property="og:site_name" content="Morph">
 <meta property="og:type" content="website">
 <meta property="og:title" content="One-click keeper · Morph">
@@ -50,6 +50,12 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
 #kset{display:grid;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
 #kset[hidden]{display:none}
 #kset #dl{justify-self:start}
+#hrun{display:grid;gap:12px}
+#hrun[hidden]{display:none}
+#hrun h3{margin:0}
+#hrun .hsolrow{max-width:260px}
+#hstat:empty{display:none}
+#hrun .hknow{margin:0;padding-left:18px;font-size:14px;line-height:1.45;color:var(--mute);display:grid;gap:4px}
 #ksf{display:grid;gap:14px}
 #kauto .ka{background:var(--bg);border:1px solid var(--acc);border-radius:12px;padding:14px 16px}
 #kauto .ka b{font:500 17px Geist,sans-serif}#kauto ul{margin:8px 0 0;padding-left:18px}#kauto li{margin:4px 0;font-size:14px}
@@ -78,17 +84,18 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
   <section>
     <ol class="flow" aria-label="Steps"><li><a href="/launch"><b>1</b>Launch a coin <span class="opt">optional</span></a></li><li><a href="/app"><b>2</b>Add liquidity</a></li><li><a href="/keeper" aria-current="step"><b>3</b>Run it 24/7</a></li></ol>
     <h1 style="font-size:clamp(28px,4vw,42px)">Run it 24/7</h1>
-    <p class="mute">The keeper moves your Morph liquidity when the price moves, from your own computer. Paste your coin, download the folder, double-click Start. Every setting is filled in for you.</p>
+    <p class="mute">The keeper moves your Morph liquidity when the price moves. Paste your coin, then pick how to run it: on Morph's servers (nothing to download) or on your own computer. Every setting is filled in for you.</p>
     <form class="form" id="f" autocomplete="off" novalidate>
       <div><label for="mint">Coin address</label><input id="mint" type="text" required placeholder="Paste your coin's address"></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn primary" type="submit">Find my pool</button></div>
       <div id="log"></div>
+      <div id="hrun" class="card" hidden></div>
       <div id="kset" hidden>
         <h3>Keeper settings</h3>
         <div id="kauto"></div>
         <div id="kwall"></div>
         <button class="btn primary" type="button" id="dl" hidden>Download my keeper</button>
-        <details id="kcust"><summary>Customize</summary>
+        <details id="kcust"><summary>Customize <span class="mute small">(download keeper)</span></summary>
           <p class="small mute" style="margin:8px 0 12px">Change anything here and it stays the way you set it. Everything you leave alone stays on Auto.</p>
           <div id="ksf"></div>
           <h4 id="kspecies-h" style="margin:14px 0 6px;font:500 16px Geist,sans-serif">Shape Genome and Router</h4>
@@ -115,27 +122,30 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
     <div class="card">
       <h3>How it works</h3>
       <ol class="steps">
-        <li>Morph finds your coin's Morph pool and builds a folder with your settings filled in.</li>
-        <li>On your computer, paste your wallet's key into the key file in that folder. It never leaves your computer.</li>
-        <li>Double-click Start Morph Keeper. It checks every minute and moves your liquidity when the price moves.</li>
+        <li>Paste your coin and press Find my pool.</li>
+        <li><b>Run it on Morph's servers</b>: type how much SOL to put in and press the button. Your wallet signs one message (free) and approves one deposit. That's it.</li>
+        <li><b>Download my keeper</b>: a folder with your settings filled in. Paste your wallet's key into its key file (it never leaves your computer) and double-click Start Morph Keeper.</li>
       </ol>
       <p class="small mute" style="margin:10px 0 0">No Morph liquidity yet? <a href="/app">Add it first</a>.</p>
     </div>
     <details class="more"><summary>Anyone can LP</summary><ol class="steps">
         <li>Not just devs: any wallet can add Morph liquidity to a coin's pool in the <a href="/app">Morph app</a> and run its own keeper and Swarm.</li>
-        <li>Community keepers split the LP fees they claim: <b>50%</b> back into your shape (your position grows and the pool gets deeper), <b>45%</b> to your wallet, <b>5%</b> to the Morph treasury, which adds liquidity to the main pool.</li>
+        <li>Community keepers you download split the LP fees they claim: <b>50%</b> back into your shape (your position grows and the pool gets deeper), <b>45%</b> to your wallet, <b>5%</b> to the Morph treasury, which adds liquidity to the main pool.</li>
         <li>You choose how much goes back into your shape in Keeper settings on this page. The open-source keeper shows exactly what it does with it.</li>
+        <li>On Morph's servers there is no split: the keeper claims the fees and puts them back into your liquidity.</li>
         <li><b>Risk:</b> LP can lose money compared with just holding, when the price moves a lot. Fees don't always make up for it. Only add what you can afford to lose.</li>
       </ol></details>
     <details class="more"><summary>Good to know</summary><ol class="steps">
         <li>Your key is only ever typed into a file on your own computer. This page never sees it, and Morph never holds it.</li>
-        <li>You need Morph liquidity for the coin first. Deploy it in the <a href="/app">Morph app</a>.</li>
+        <li>Morph's servers: your SOL goes to a keeper wallet that can only put it into this pool or send it back to your wallet. Stop &amp; withdraw any time on <a href="/run">Run it here</a>. Liquidity already in your own wallet stays there; it isn't moved.</li>
+        <li>The download keeper needs Morph liquidity in your wallet first. Deploy it in the <a href="/app">Morph app</a>.</li>
         <li>The market maker, the Backstop's 2% pool and Last Stand start off. Turn them on in Keeper settings on this page.</li>
         <li>EVM (Robinhood Chain, BNB Chain): the keeper puts your budget into the coin's Uniswap v3 / PancakeSwap v3 pool as the Swarm's shape and keeps it evolving. Four.meme coins trade in a PancakeSwap v2 pair; the keeper can open a v3 pool next to it at the v2 price, and never adds liquidity while the two prices are more than 2% apart.</li>
       </ol></details>
   </aside>
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice</span><span><a href="/app">App</a> · <a href="/docs">Docs</a></span></div></footer>
+<script src="https://unpkg.com/@solana/web3.js@1.99.0/lib/index.iife.min.js"></script>
 <script src="/keeper.js"></script>
 <script src="/menu.js" defer></script>
 </body>

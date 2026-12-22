@@ -1,10 +1,15 @@
 import { getRef } from "./ref";
-import { walletButton } from "./wallet";
 import { HOLDER_TEXT, HOLDER_CUT } from "../netlify/lib/holder.mjs";
 import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./genome-ui";
 import { hookSettings, mergeChains, normalizeHookState, isAddr, shortAddr as shortHex, liveUrl } from "./evm-hook-lib.mjs";
 // the SOL-only wall (beta): only on / off is chosen here; the settings it writes are fixed in netlify/lib/solwall.mjs
 import { solWallPolicy, SOL_WALL_LABEL, SOL_WALL_WHAT, SOL_WALL_TRADEOFF, SOL_WALL_NEEDS_SOL } from "../netlify/lib/solwall.mjs";
+// Run it on Morph's servers (a hosted keeper, the same steps as /app and /run) next to Download my keeper
+import { walletButton, flow, toast, canWalletSend, walletSendOne, walletMoved, fromWalletText } from "./wallet";
+import { hostedPlan, hostedDeposit, startOptions, signHosted, listKeepers, keeperFor, waitForKeeper, sendDeposit, parseAmount, keeperFunds, retryWarning,
+  hostedErrorText, hostedDisclosure, hostedFull, statusView, STATUS_TEXT, HOSTED_MIN_SOL, OWNER_MIN_SOL, TX_FEE_SOL } from "./hosted-flow.mjs";
+import { HOSTED_LABEL, DOWNLOAD_LABEL, hostedHelp, downloadHelp, hostedAsks, wireHelp } from "./run-choice.mjs";
+declare const solanaWeb3: any;
 // One-click keeper: paste a coin address, download a ready-to-run keeper folder for it.
 // The folder holds the keeper program, settings filled in for this coin, and an empty dev-key.txt.
 // The dev's private key is only ever typed into that file on their own PC; this page never sees it.
@@ -578,19 +583,27 @@ async function downloadEVM() {
 }
 
 const holderPct = (x: number) => `${Math.round(x * 1000) / 10}%`; // Morph cut shares, e.g. 2.5%
+/** The pool a link asked for (/me's cards: ?mint=&pool=), while the coin box still holds that link's coin; else "". */
+const linkPool = (mint: string) => { const p = QS.get("pool") || ""; return mint === QS.get("mint") && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(p) ? p : ""; };
 let lookupSeq = 0; // bumped on every lookup, so a slow holder check can't add a line to a newer one
 async function lookup(e?: Event) {
   e?.preventDefault();
-  lookupSeq++;
-  $("log").innerHTML = ""; setup = null; showDl(false);
+  const seq = ++lookupSeq;
+  $("log").innerHTML = ""; setup = null; showDl(false); hideChoice();
   if (hookMode) return lookupHook();
   if (isEVM()) return lookupEVM();
   const mint = $("mint").value.trim(), owner = $("owner").value.trim();
   if (!mint) return log("Paste your coin's address.", "err");
+  await lookupSol(mint, owner);
+  // a newer lookup (e.g. the saved-wallet retry below) shows its own
+  if (seq === lookupSeq) await showChoice(mint);
+}
+async function lookupSol(mint: string, owner: string) {
+  noDownloadWhy = "";
   log(owner ? "Looking up the coin and your Morph liquidity in its pool…" : "Looking up the coin, its dev wallet and its Morph pool…");
   try {
     const ref = getRef(owner || undefined);
-    const r = await fetch(`/api/keeper-setup?mint=${encodeURIComponent(mint)}${owner ? `&owner=${encodeURIComponent(owner)}` : ""}${owner && ref ? `&ref=${ref}` : ""}`);
+    const r = await fetch(`/api/keeper-setup?mint=${encodeURIComponent(mint)}${owner ? `&owner=${encodeURIComponent(owner)}` : ""}${owner && ref ? `&ref=${ref}` : ""}${linkPool(mint) ? `&pool=${linkPool(mint)}` : ""}`);
     const j = await r.json();
     // No wallet typed: if this browser has connected a wallet that isn't the coin's dev, it's an LP's own liquidity
     if (!owner) {
@@ -599,11 +612,11 @@ async function lookup(e?: Event) {
         $("owner").value = saved; ($("more") as HTMLDetailsElement).open = true;
         return lookup();
       }
-      if (!r.ok || !j.ready) throw new Error(`${j.error || j.next || "lookup failed"} If you added liquidity yourself, paste your wallet address under "Not the dev" (or connect it on My positions) and try again.`);
+      if (!r.ok || !j.ready) { noDownloadWhy = `${esc(j.error || j.next || "lookup failed")} If you added liquidity yourself, paste your wallet address under "Not the dev" (or connect it on My positions) and try again.`; return; }
     }
-    if (!r.ok) throw new Error(j.error || "lookup failed");
+    if (!r.ok) { noDownloadWhy = esc(j.error || "lookup failed"); return; }
     $("log").innerHTML = "";
-    if (j.community) log(`Community LP keeper for your wallet <code>${esc(short(j.wallet))}</code>. Fee split: 50% back into your shape, 45% to you, 5% to Morph${j.referrer ? ` (3% to the treasury, 2% to <code>${esc(short(j.referrer))}</code>, who referred you)` : " (the treasury)"}.`);
+    if (j.community) log(`Community LP keeper for your wallet <code>${esc(short(j.wallet))}</code>. Download keeper fee split: 50% back into your shape, 45% to you, 5% to Morph${j.referrer ? ` (3% to the treasury, 2% to <code>${esc(short(j.referrer))}</code>, who referred you)` : " (the treasury)"}.`);
     else log(`Dev wallet: <code>${esc(short(j.devWallet))}</code> (the wallet that launched the coin).`);
     // Holder rate (Phase 9): a community LP whose wallet holds 2,000,000+ Morph pays half of Morph's cut. Best effort,
     // 4 s at most, and never holds up the rest of setup (a line from an older lookup is dropped).
@@ -614,18 +627,133 @@ async function lookup(e?: Event) {
         log(`Holder rate: this wallet holds ${esc(Math.floor(Number(h.balance) || 0).toLocaleString("en-US"))} Morph, so Morph's cut is ${HOLDER_TEXT.holder} instead of ${HOLDER_TEXT.normal}${j.referrer ? ` (${holderPct(Math.min(Number(j.referralShare) || 0.02, HOLDER_CUT))} to your referrer, ${holderPct(Math.max(0, HOLDER_CUT - (Number(j.referralShare) || 0.02)))} to the treasury)` : ""}. The keeper starts it once it has seen the Morph held on two checks 6 hours apart.`, "ok");
       }).catch(() => { /* no holder line: the normal cut is shown above */ });
     }
-    if (!j.ready) { log(esc(j.next), "err"); log(`<a href="/app?pool=${esc(j.mint)}">Open it in the Morph app</a> to deploy Morph liquidity first.`); return; }
+    // no Morph liquidity in this wallet yet: only the download keeper needs it (Morph's servers put a new deposit in)
+    if (!j.ready) { noDownloadWhy = `${esc(j.next)} <a href="/app?pool=${esc(j.mint)}">Open it in the Morph app</a>.`; return; }
     const p = j.pools.find((x: any) => x.pool === j.pool) || j.pools[0];
     const v = p.valueSol != null ? `worth about ${p.valueSol} SOL` : `${p.sol} SOL`;
     log(`Morph pool: <code>${esc(short(j.pool))}</code> · ${p.positions} positions · ${v}.`, "ok");
     if (j.pools.some((x: any) => x.role === "backstop")) log("The Backstop's 2% pool is run by this same keeper, so there's nothing extra to set up for it.");
     setup = j;
     showDl(true);
-  } catch (err: any) { log(esc(err?.message ?? err), "err"); }
+  } catch (err: any) { noDownloadWhy = esc(err?.message ?? err); }
+}
+
+// ---- the two ways side by side: Run it on Morph's servers (primary) and Download my keeper, each with a "?" ----
+let noDownloadWhy = ""; // why Download my keeper can't be built for this lookup (HTML), shown when it's pressed
+let hosted: { pool: string; coin: string; price: number; solWall: boolean } | null = null;
+let hBusy = false, statusSeq = 0;
+// the connected wallet (set only by the header button's callback below; it doesn't change while a hosted press is running)
+let wallet: { provider: any; address: string } | null = null, walletBtn: ReturnType<typeof walletButton>;
+const kset = () => $("kset") as HTMLElement;
+/** Put Download my keeper back in Keeper settings (EVM and the Hook use it there) and hide the choice card. */
+function hideChoice() {
+  hosted = null;
+  const dl = $("dl") as HTMLButtonElement;
+  if (dl.parentElement !== kset()) { kset().insertBefore(dl, $("kcust")); dl.className = "btn primary"; dl.textContent = DOWNLOAD_LABEL; }
+  $("hrun").hidden = true; $("hrun").innerHTML = "";
+}
+const hSay = (html: string, cls = "") => { const el = document.getElementById("hstat"); if (el) el.innerHTML = `<div class="${cls}">${html}</div>`; };
+async function showChoice(mint: string) {
+  const seq = lookupSeq;
+  let find: any = null, why = "";
+  const want = setup?.pool || linkPool(mint); // the pool shown above, or the one the link named
+  try {
+    const r = await fetch(`/api/hosted?find=${encodeURIComponent(mint)}${want ? `&pool=${encodeURIComponent(want)}` : ""}`);
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.pool) find = j; else why = j.error || "Couldn't find a Meteora coin/SOL pool for this coin.";
+  } catch { why = "Couldn't reach Morph just now. Press Find my pool again."; }
+  if (seq !== lookupSeq) return;
+  if (!setup) $("log").innerHTML = ""; // the "Looking up…" line: the card below says what's possible
+  if (find && find.hosted?.ok === false) why = `Morph's servers can't run this pool: ${find.hosted.why || "it isn't supported yet."}`;
+  // never another pool than the one asked for (the site falls back to the coin's biggest one)
+  if (find && want && find.pool !== want) why = find.poolNotSol ? "Morph's servers run coin/SOL pools only, and this pool isn't one." : "Couldn't confirm this pool on Meteora just now. Press Find my pool again.";
+  hosted = find && !why ? { pool: find.pool, coin: mint, price: Number(find.price) > 0 ? Number(find.price) : 0, solWall: find.solWall === true } : null;
+  let known = wallet?.address || ""; if (!known) try { known = localStorage.getItem("morph_wallet") || ""; } catch {}
+  // full: said on the card and on the button, before anything is pressed (asked for this browser's wallet, which may have its place already)
+  const full = hosted ? await hostedFull(hosted.pool, known) : null;
+  if (seq !== lookupSeq) return;
+  const box = $("hrun") as HTMLElement;
+  kset().insertBefore($("dl"), $("kcust")); // out of the old card first: replacing the card deletes what's in it
+  box.innerHTML = `<h3>Run it 24/7</h3>
+    ${hosted ? `<p class="small mute" style="margin:0">Pool <code>${esc(short(hosted.pool))}</code>${find.symbol ? ` · ${esc(find.symbol)} / SOL` : ""}. Both run with Jarvis on Auto.</p>
+      <div class="hsolrow"><label for="hsol">SOL to put in <span class="mute">(Morph's servers, at least ${HOSTED_MIN_SOL})</span></label><input id="hsol" type="text" inputmode="decimal" autocomplete="off" placeholder="SOL amount"></div>`
+      : `<p class="small err" style="margin:0">${esc(why)}</p>`}
+    <div class="runpick"><span><button class="btn primary" type="button" id="hgo"${hosted && !full ? "" : " disabled"}>${full ? "Full right now" : esc(HOSTED_LABEL)}</button>${hostedHelp()}</span><span id="hdlslot"></span></div>
+    ${hosted ? `<ul class="hknow">${hostedDisclosure({ coin: mint }).map((x) => `<li>${x}</li>`).join("")}<li>${esc(hostedAsks("enroll"))}</li></ul>` : ""}
+    ${full ? `<p class="small err" id="hfull" style="margin:0">${esc(full)}</p>` : ""}
+    <div id="hstat" role="status"></div>`;
+  // the same Download my keeper button as before (its click still builds the folder), moved next to the hosted one
+  const dl = $("dl") as HTMLButtonElement, slot = $("hdlslot");
+  dl.className = "btn"; dl.textContent = DOWNLOAD_LABEL; dl.hidden = false; slot.appendChild(dl); slot.insertAdjacentHTML("beforeend", downloadHelp());
+  $("hgo").addEventListener("click", () => flow(runHosted)());
+  box.hidden = false;
+  if (!hosted && noDownloadWhy) log(noDownloadWhy, "err");
+  // a wallet this site already knows: say if it has a keeper here on Morph's servers
+  if (hosted && known) hostedStatus(known, hosted.pool, mint);
+  const how = QS.get("how");
+  if (how === "hosted") document.getElementById("hsol")?.focus(); else if (how === "download") dl.focus();
+}
+
+/** This wallet's keeper for the pool, as its funds on chain say (an unfunded one is "Waiting for your deposit", never "Running"). */
+async function hostedStatus(owner: string, pool: string, mint: string) {
+  const seq = ++statusSeq, look = lookupSeq;
+  try {
+    const rec = keeperFor(await listKeepers(owner), pool); if (!rec) return;
+    const v = statusView(rec, null, null, Date.now(), rec.keeper && ["ready", "running"].includes(rec.status) ? await keeperFunds(rec) : null);
+    if (seq !== statusSeq || look !== lookupSeq || hBusy) return; // another account, coin or press meanwhile
+    hSay(`Your keeper here on Morph's servers: <b>${esc(v.label)}</b>. ${v.waiting ? `Type the SOL above and press ${esc(HOSTED_LABEL)} to send it: nothing new to sign first. ` : ""}Watch it or Stop &amp; withdraw on <a href="/run?coin=${esc(mint)}">Run it here</a>.`);
+  } catch { /* no status line: the button still checks everything itself */ }
+}
+
+/** Run it on Morph's servers: sign one message (free) when a keeper wallet has to be made or started, then approve one deposit. */
+async function runHosted() {
+  if (hBusy || !hosted) return;
+  const h = hosted;
+  const amt = parseAmount(($("hsol") as HTMLInputElement).value, { maxDecimals: 9, what: "SOL" });
+  const dep = amt.error ? { sol: 0, error: amt.error } : hostedDeposit({ mix: "sol", sol: amt.value });
+  if (dep.error) return hSay(esc(dep.error), "err");
+  // the SOL-only wall box applies here too, but only while it's on screen (a hidden box is an older lookup's)
+  const boxOn = !$("kset").hidden, wall = boxOn && kc("ks-solwall", false);
+  if (wall && !h.solWall) return hSay("The SOL-only wall isn't available on Morph's servers yet. Untick it, or download the keeper.", "err");
+  const c = await walletBtn.connect(); if (!c) return;
+  const owner = c.address;
+  // how it ended; when a switch of account waited for it (which then clears this card), also where it stays
+  const end = (html: string, cls: string) => { hSay(html, cls); if (walletMoved(c.provider, owner)) toast(html, cls === "err" ? "err" : "info"); };
+  const btn = $("hgo") as HTMLButtonElement; hBusy = true; statusSeq++; btn.disabled = true;
+  let keeper: string | null = null;
+  try {
+    const rec = keeperFor(await listKeepers(owner), h.pool), plan = hostedPlan(rec, "sol");
+    if (plan.blocked) throw new Error(plan.blocked);
+    // a keeper that's already set up keeps its own wall setting: it's switched on /run, not by a deposit
+    if (!plan.sign && wall && rec?.settings?.solBelow !== true) return hSay(`Your keeper for this pool has the SOL-only wall off. Turn it on at <a href="/run?coin=${esc(h.coin)}">Run it here</a>, or untick it to just send the deposit.`, "err");
+    // money already there, or a last deposit nobody could confirm: say so before the wallet opens again
+    if (rec?.keeper) { const warn = retryWarning(rec.keeper, await keeperFunds(rec)); if (warn && !confirm(`${warn}\n\nSend ${amt.value} SOL?`)) return hSay("Not sent."); }
+    const bal = await fetch(`/api/balance?owner=${owner}&mint=${encodeURIComponent(h.coin)}`).then((r) => r.json()).catch(() => ({}));
+    const need = Math.max(dep.sol + TX_FEE_SOL, OWNER_MIN_SOL);
+    if (bal?.sol != null && !(Number(bal.sol) >= need)) throw new Error(`Wallet ${short(owner)} has ${Math.floor(Number(bal.sol) * 1e4) / 1e4} SOL. It needs about ${need.toFixed(3)} SOL for this.`);
+    if (plan.sign) {
+      hSay(`${esc(fromWalletText(owner))}. Step 1 of 2: sign in your wallet (free, it moves nothing). ${plan.sign === "enroll" ? "It asks Morph to make your keeper wallet." : "It starts your keeper again."}`);
+      const options = startOptions({ mix: "sol", deposit: { sol: dep.sol, coin: 0, price: h.price, at: Date.now() },
+        // said either way when it can be: a started-again keeper keeps its own setting while the box isn't on screen
+        ...(h.solWall ? { solBelow: boxOn ? wall : plan.sign === "resume" && rec?.settings?.solBelow === true } : {}) });
+      await signHosted({ provider: c.provider, owner, action: plan.sign, pool: h.pool, options });
+    }
+    keeper = rec?.keeper || null;
+    if (!keeper) {
+      hSay("Making your keeper wallet (about a minute)…");
+      keeper = (await waitForKeeper({ owner, pool: h.pool, onStatus: (k: any) => hSay(`${esc(STATUS_TEXT[k.status as keyof typeof STATUS_TEXT] || k.status)}`) })).keeper;
+    }
+    hSay(`${plan.sign ? "Step 2 of 2: a" : "A"}pprove sending exactly ${esc(String(amt.value))} SOL to your keeper wallet <code>${esc(short(keeper!))}</code> in your wallet.`);
+    const sig = await sendDeposit({ provider: c.provider, owner, pool: h.pool, sol: dep.sol, coin: 0, Transaction: solanaWeb3.Transaction, canWalletSend, walletSendOne, expect: { keeper, exact: true } });
+    end(`Deposit sent. Morph's servers put it into the pool within a few minutes and run it 24/7; you can close this page. <a href="https://solscan.io/tx/${esc(sig)}" target="_blank" rel="noopener">Deposit</a> · watch it or Stop &amp; withdraw on <a href="/run?coin=${esc(h.coin)}">Run it here</a>.`, "ok");
+  } catch (e: any) {
+    const again = keeper && e?.deposit === "cancelled" ? ` Your keeper wallet is ready and waiting: press ${esc(HOSTED_LABEL)} again to send the deposit.` : "";
+    end(`${esc(hostedErrorText(e))}${again}${e?.sig ? ` <a href="https://solscan.io/tx/${esc(e.sig)}" target="_blank" rel="noopener">See the transaction</a>` : ""}`, "err");
+  } finally { hBusy = false; btn.disabled = false; }
 }
 
 async function download() {
-  if (!setup) return;
+  if (!setup) { if (noDownloadWhy) log(noDownloadWhy, "err"); return; }
   if (setup.evm) return downloadEVM();
   // the SOL-only wall is built from SOL: a tokens-only keeper would have nothing to build it with
   if (kc("ks-solwall", false) && kMix() === "token") { log(esc(SOL_WALL_NEEDS_SOL), "err"); return; }
@@ -675,15 +803,29 @@ async function download() {
 
 {
   // the header button: shows a wallet connected on any page (lookups use it as "your wallet"); press to connect/disconnect
-  walletButton($("wallet"), () => {});
+  walletBtn = walletButton($("wallet"), (c) => {
+    const old = wallet?.address; wallet = c;
+    if (c?.address === old) return;
+    // another account, or none: the old one's keeper status and any late answer about it go
+    statusSeq++; hSay("");
+    if (!c) return;
+    // a lookup made for the old account is made again for this one; else just this one's status
+    if (old && ["", old].includes($("owner").value.trim())) {
+      if ($("owner").value.trim()) $("owner").value = c.address;
+      if ($("mint").value.trim() && !isEVM() && !hookMode) { lookup(); return; }
+    }
+    // a full card is asked again for this wallet: it may have its place already
+    if (hosted && document.getElementById("hfull")) showChoice(hosted.coin); else if (hosted) hostedStatus(c.address, hosted.pool, hosted.coin);
+  });
   $("f").addEventListener("submit", lookup);
   $("dl").addEventListener("click", download);
+  wireHelp();
   const netUI = () => {
     const evm = isEVM();
     $("evmrow").hidden = !evm; if (evm) ($("more") as HTMLDetailsElement).open = true;
     $("mint").placeholder = evm ? "The coin's 0x address" : "Your coin's mint address";
     $("owner").placeholder = evm ? "Your 0x wallet address (required on EVM)" : "Your wallet address, to run a keeper for your own liquidity";
-    $("log").innerHTML = ""; setup = null; showDl(false); hookMode = false;
+    $("log").innerHTML = ""; setup = null; showDl(false); hideChoice(); hookMode = false;
   };
   $("net").addEventListener("change", netUI);
   const qs = QS, q = qs.get("mint");

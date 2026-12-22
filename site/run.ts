@@ -4,7 +4,7 @@ import { cleanHostedOptions, renewsKeeper, ROUTER_MIN_SOL, ROUTER_MAX_POOLS } fr
 // the SOL-only wall (beta): only on / off is chosen here; its settings are fixed in netlify/lib/solwall.mjs
 import { SOL_WALL_LABEL, SOL_WALL_WHAT, SOL_WALL_TRADEOFF, SOL_WALL_NEEDS_SOL } from "../netlify/lib/solwall.mjs";
 // the enroll / deposit / withdraw steps, shared with /app's one-button "Run it 24/7"
-import { signHosted, sendDeposit, STATUS_TEXT, profitCheck } from "./hosted-flow.mjs";
+import { signHosted, sendDeposit, STATUS_TEXT, profitCheck, hostedErrorText, hostedLiquiditySol, hostedDisclosure, hostedFull, wasUnsure, DEPOSIT_UNSURE, keeperFunds, statusView } from "./hosted-flow.mjs";
 // typed amounts are read strictly and confirmed in the card before any deposit is built; a new keeper wallet is waited for
 import { parseAmount, depositReview, setupStep, SETUP_POLL_MS, SETUP_WAIT_TEXT } from "./hosted-flow.mjs";
 // what this page has always treated as "cancelled in the wallet"
@@ -217,7 +217,7 @@ async function find() {
         <label id="h-coin-l"><span>Tokens</span> <input id="h-coin" type="number" min="0" step="any" placeholder="0" autocomplete="off" value="${esc(coin0)}"></label>
         <button class="btn" type="button" id="h-max">Max</button></div>
       <p class="profit" id="h-profit" hidden></p>
-      <p class="small mute">Exactly what you send goes into the pool; nothing is swapped. Amounts are optional here: you send them once your keeper wallet is ready.</p>
+      <p class="small mute">Nothing is swapped. Amounts are optional here: you send them once your keeper wallet is ready.<br>${hostedDisclosure().slice(0, 2).join("<br>")}</p>
       <div class="acts"><button class="btn primary" id="enroll">Start</button></div>
       <p class="small mute" id="h-from"></p>
       <p class="setup" id="h-setup" role="status" hidden></p></div>`;
@@ -228,6 +228,9 @@ async function find() {
     mixUI();
     profitLine();
     fromLine();
+    // full: said under Start before anything is signed
+    const pool = found!.pool, full = await hostedFull(pool, wallet?.address || "");
+    if (full && found?.pool === pool && !setup) { const el = document.getElementById("h-setup")!; el.hidden = false; el.className = "setup failed"; el.textContent = full; }
   } catch (e: any) { $("found").innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
   finally { $("findbtn").disabled = false; }
 }
@@ -237,7 +240,7 @@ async function find() {
 function profitLine() {
   const box = document.getElementById("h-profit"); if (!box || !found) return;
   const m = chosenMix(), price = Number(found.price) > 0 ? Number(found.price) : 0;
-  const depSol = (m === "token" ? 0 : numIn("h-sol")) + (m === "sol" ? 0 : numIn("h-coin")) * price;
+  const depSol = hostedLiquiditySol({ mix: m, sol: numIn("h-sol"), coin: numIn("h-coin"), price }); // less the SOL held back
   const p = depSol > 0 ? profitCheck({ ...(found as any), tvlUsd: found.tvl }, depSol) : null;
   box.hidden = !p;
   if (!p) { box.innerHTML = ""; return; }
@@ -345,6 +348,7 @@ async function deposit(pool: string) {
   if (cardEl(pool) !== card0 || sending.has(pool)) return;
   const rv = depositReview({ sol: sol.value, coin: coin.value, keeper, mix: k.settings?.mix ?? null, status: k.status, balance });
   if (!rv.ok) { lockCard(pool, false); cardMsg(pool, { error: rv.error! }); return; }
+  if (wasUnsure(keeper)) rv.warns.unshift(DEPOSIT_UNSURE);
   confirmFor.set(pool, { sol: sol.value, coin: coin.value, keeper, from });
   cardMsg(pool, { text: rv.text!, warns: rv.warns, from });
 }
@@ -369,7 +373,7 @@ async function confirmDeposit(pool: string) {
   } catch (e: any) {
     sending.delete(pool);
     lockCard(pool, false); cardMsg(pool, null);
-    toast(isRejection(e) ? "Cancelled in your wallet. Nothing was sent." : esc(e.message), "err");
+    toast(`${esc(hostedErrorText(e))}${e?.sig ? ` <a href="https://solscan.io/tx/${esc(e.sig)}" target="_blank" rel="noopener">View</a>` : ""}`, "err");
   }
 }
 
@@ -392,6 +396,13 @@ async function act(kind: "withdraw" | "resume", pool: string) {
   catch (e: any) { toast(isRejection(e) ? "Cancelled in your wallet. Nothing changed." : esc(e.message), "err"); }
 }
 
+const FUNDS_POLL_MS = 30_000;
+/** A keeper with what its wallet holds. A read that fails keeps the last answer (unread: true, so it's looked at again): the
+ *  card isn't rebuilt over a hiccup, which would wipe an amount being typed. */
+async function withFunds(k: any) {
+  const funds = await keeperFunds(k), last = keepers.find((x) => x.pool === k.pool && x.keeper === k.keeper)?.funds;
+  return funds.state === "unknown" && last ? { ...k, funds: last, unread: true } : { ...k, funds };
+}
 async function refresh() {
   clearTimeout(timer);
   if (!wallet) return;
@@ -405,6 +416,9 @@ async function refresh() {
   if (list) {
     // a keeper wallet just asked for may not be in the list yet: show the record the request returned until it is
     if (setup && !list.some((k) => k.pool === setup!.pool)) list = [...list, setup.pending];
+    // what each keeper wallet really holds, so an unfunded one never reads "Running"
+    list = await Promise.all(list.map(async (k) => (k.keeper && ["ready", "running"].includes(k.status) ? await withFunds(k) : k)));
+    if (wallet?.address !== me) return;
     keepers = list;
     syncRouterBox();
     renderMine(list);
@@ -414,6 +428,8 @@ async function refresh() {
   clearTimeout(timer); // another refresh may have finished during this one
   if (busy) timer = window.setTimeout(refresh, SETUP_POLL_MS);
   else if (!list) timer = window.setTimeout(refresh, 15000);
+  // waiting for a deposit, for it to go in, or for a read that failed: look again now and then, so the card catches up
+  else if (list.some((k) => k.funds && !(!k.unread && k.status === "running" && k.funds.state === "pool"))) timer = window.setTimeout(refresh, FUNDS_POLL_MS);
 }
 
 // The keeper cards, one per pool. A card is only rebuilt when what it shows changed, so polling never clears an
@@ -441,7 +457,8 @@ function renderMine(list: any[]) {
   for (const [p, el] of old) { el.remove(); cardHtml.delete(p); confirmFor.delete(p); }
 }
 function keeperCard(k: any) {
-      return `<div class="card" data-pool="${esc(k.pool)}"><div class="row"><b>Pool ${esc(short(k.pool))}</b><span class="tag ${k.status === "failed" ? "warn" : k.status === "running" ? "ok" : ""}">${esc(STATUS[k.status] || k.status)}</span></div>
+      const v = k.funds ? statusView(k, null, null, Date.now(), k.funds) : null;
+      return `<div class="card" data-pool="${esc(k.pool)}"><div class="row"><b>Pool ${esc(short(k.pool))}</b><span class="tag ${k.status === "failed" ? "warn" : (v ? v.ok : k.status === "running") ? "ok" : ""}">${esc(v ? v.label : STATUS[k.status] || k.status)}</span></div>
         ${k.keeper ? `<p class="small">Keeper wallet <a href="https://solscan.io/account/${esc(k.keeper)}" target="_blank" rel="noopener">${esc(short(k.keeper))}</a> · <a href="/me?wallet=${esc(k.keeper)}">positions</a> · <a href="#" data-copy="${esc(k.keeper)}">copy</a></p>
         <p class="small mute">Creator fees: on pump.fun, add this keeper wallet as your coin's fee recipient (pump.fun allows one change after launch). Fees then go into the pool automatically.</p>` : ""}
         ${(Array.isArray(k.old) ? k.old : []).filter((o: any) => o?.keeper).map((o: any) => `<p class="small mute">Earlier keeper wallet <a href="https://solscan.io/account/${esc(o.keeper)}" target="_blank" rel="noopener">${esc(short(o.keeper))}</a> · <a href="/me?wallet=${esc(o.keeper)}">positions</a> (stopped, everything was sent back; not run again)</p>`).join("")}
