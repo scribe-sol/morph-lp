@@ -8,6 +8,7 @@
 // (the program refuses that). Once sealed, nothing can be added or removed until the unlock date.
 import { createHash } from "node:crypto";
 import { ComputeBudgetProgram, PublicKey, SystemProgram, SYSVAR_RENT_PUBKEY, Transaction, TransactionInstruction, Keypair } from "@solana/web3.js";
+import { createAssociatedTokenAccountIdempotentInstruction } from "@solana/spl-token";
 import BN from "bn.js";
 import dlmmPkg from "./dlmm-sdk.cjs";
 import { HttpError, oneComputeBudget, snapLimitUp } from "./dlmm.mjs";
@@ -237,7 +238,27 @@ export function asPositionKeys(keys, dev) {
   return out;
 }
 
-/** After unlock: every bond position back into the vault (fees to the dev), then closed. */
+const hasLiquidity = (p) => Number(p.positionData.totalXAmount) > 0 || Number(p.positionData.totalYAmount) > 0;
+/** Withdraw only moves the vault: refuse it while the pool still holds liquidity or unclaimed fees. */
+export async function mustBeUnwound(dlmm, owner) {
+  const { userPositions } = await dlmm.getPositionsByUserAndLbPair(new PublicKey(owner));
+  const left = userPositions.filter((p) => hasLiquidity(p) || Number(p.positionData.feeX) > 0 || Number(p.positionData.feeY) > 0);
+  if (left.length) throw new HttpError(400, `Nothing was withdrawn: ${left.length} position${left.length === 1 ? " still has" : "s still have"} liquidity or fees in the pool. Press "Pull everything into the vault" first, then Withdraw.`);
+}
+/** The token programs of a bond's (or lock's) two coins, read from the mints: works when the pool itself can't be read. */
+export async function tokenPrograms(conn, b) {
+  const mints = await conn.getMultipleAccountsInfo([b.mintX, b.mintY]);
+  if (mints.some((a) => !a)) throw new HttpError(502, "couldn't read the coin's mint right now; try again in a moment");
+  return mints.map((a) => a.owner);
+}
+/** Fees go to the dev's own token accounts, which must exist; the wrapped-SOL one is often closed (unwrapping closes it). */
+const devAccountIxs = ({ b, payer, devX, devY, tokenXProgram, tokenYProgram }) => [
+  createAssociatedTokenAccountIdempotentInstruction(payer, devX, b.dev, b.mintX, tokenXProgram),
+  createAssociatedTokenAccountIdempotentInstruction(payer, devY, b.dev, b.mintY, tokenYProgram),
+];
+
+/** After unlock: every bond position back into the vault (fees to the dev), then closed. All the removes come before any
+ *  close, so a position that can't close never holds up another's liquidity. positions[i]: the position txs[i] is about. */
 export async function buildUnwind({ conn, dlmm, b, dev, devX, devY, api = BOND_API }) {
   dev = new PublicKey(dev);
   await dlmm.refetchStates();
@@ -245,18 +266,19 @@ export async function buildUnwind({ conn, dlmm, b, dev, devX, devY, api = BOND_A
   const tokenXProgram = dlmm.tokenX.owner ?? TOKEN_ID, tokenYProgram = dlmm.tokenY.owner ?? TOKEN_ID;
   const bitmapExt = dlmm.binArrayBitmapExtension?.publicKey ?? null;
   const { userPositions } = await dlmm.getPositionsByUserAndLbPair(b.address);
-  const txs = [], kinds = [];
+  const txs = [], kinds = [], positions = [];
+  const add = (p, kind, tx) => { txs.push(tx); kinds.push(kind); positions.push(p.publicKey.toBase58()); };
   for (const p of userPositions) {
     const d = p.positionData, lo = d.lowerBinId, hi = d.upperBinId;
-    const ixs = [];
-    if (big(d.totalXAmount) > 0n || big(d.totalYAmount) > 0n) ixs.push(api.removeLiquidityIx({ b, pair, dev, position: p.publicKey, lo, hi, bitmapExt, tokenXProgram, tokenYProgram }));
+    const ixs = devAccountIxs({ b, payer: dev, devX, devY, tokenXProgram, tokenYProgram });
+    if (hasLiquidity(p)) ixs.push(api.removeLiquidityIx({ b, pair, dev, position: p.publicKey, lo, hi, bitmapExt, tokenXProgram, tokenYProgram }));
     ixs.push(api.claimFeesIx({ b, pair, position: p.publicKey, lo, hi, devX, devY, tokenXProgram, tokenYProgram }));
-    txs.push(newTx(ixs, 700_000)); kinds.push("remove");
-    txs.push(newTx([api.closePositionIx({ b, dev, position: p.publicKey })], 100_000)); kinds.push("close");
+    add(p, "remove", newTx(ixs, 700_000));
   }
+  for (const p of userPositions) add(p, "close", newTx([api.closePositionIx({ b, dev, position: p.publicKey })], 100_000));
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
   txs.forEach((t) => { t.feePayer = dev; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight; });
-  return { txs, kinds };
+  return { txs, kinds, positions };
 }
 
 /** Claim fees on every bond position; anyone can send these (payer pays the fee), fees go to the dev. */
@@ -266,7 +288,7 @@ export async function buildClaim({ conn, dlmm, b, payer, devX, devY, api = BOND_
   const pair = dlmm.lbPair;
   const tokenXProgram = dlmm.tokenX.owner ?? TOKEN_ID, tokenYProgram = dlmm.tokenY.owner ?? TOKEN_ID;
   const { userPositions } = await dlmm.getPositionsByUserAndLbPair(b.address);
-  const txs = userPositions.map((p) => newTx([api.claimFeesIx({ b, pair, position: p.publicKey, lo: p.positionData.lowerBinId, hi: p.positionData.upperBinId, devX, devY, tokenXProgram, tokenYProgram })], 400_000));
+  const txs = userPositions.map((p) => newTx([...devAccountIxs({ b, payer, devX, devY, tokenXProgram, tokenYProgram }), api.claimFeesIx({ b, pair, position: p.publicKey, lo: p.positionData.lowerBinId, hi: p.positionData.upperBinId, devX, devY, tokenXProgram, tokenYProgram })], 400_000));
   const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
   txs.forEach((t) => { t.feePayer = payer; t.recentBlockhash = blockhash; t.lastValidBlockHeight = lastValidBlockHeight; });
   return { txs, kinds: txs.map(() => "claim") };
