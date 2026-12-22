@@ -18,9 +18,9 @@ export const SIGN_WINDOW_MS = 10 * 60_000; // a signed request is good for 10 mi
  * What the owner signs. genome / router / mix / deposit / solBelow: the options chosen with the request (lines only when
  * given; pass them through cleanHostedOptions first, so both sides print exactly the same numbers).
  * @param {string} action
- * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean, mix?: string, deposit?: { sol: number, coin: number, price: number, at: number }, solBelow?: boolean }} p
+ * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean, mix?: string, deposit?: { sol: number, coin: number, price: number, at: number }, solBelow?: boolean, volShape?: boolean }} p
  */
-export function hostedMessage(action, { owner, pool, at, genome, router, routerPools, mix, deposit, solBelow, sniper, dlmmPro, dlmmProOpen, dlmmProClose }) {
+export function hostedMessage(action, { owner, pool, at, genome, router, routerPools, mix, deposit, solBelow, volShape, sniper, dlmmPro, dlmmProOpen, dlmmProClose }) {
   const rp = Array.isArray(routerPools) && routerPools.length > 0;
   const what = {
     // (with Router pools it names them too, so the signed text says exactly where the keeper may move)
@@ -36,6 +36,8 @@ export function hostedMessage(action, { owner, pool, at, genome, router, routerP
     + (MIXES.includes(mix) ? `deposit mix: ${MIX_NAMES[mix]}\n` : "")
     + (deposit && typeof deposit === "object" ? `deposit: ${plainNumber(deposit.sol)} SOL + ${plainNumber(deposit.coin)} coins at ${plainNumber(deposit.price)} SOL per coin, time ${plainNumber(deposit.at)}\n` : "")
     + (typeof solBelow === "boolean" ? `SOL-only wall: ${solBelow ? "on (SOL below price only; coin I already hold is never put above price)" : "off"}\n` : "")
+    // (Morph Guardian 1.5.0 and later)
+    + (typeof volShape === "boolean" ? `Volatility shape: ${volShape ? "on (narrower liquidity when calm, wider when wild)" : "off"}\n` : "")
     // Phase 8 (beta, Morph Guardian 1.4.0 and later): lines only when given, so older requests sign what they always did
     + (typeof sniper === "boolean" ? `Sniper (beta): ${sniper ? "on (limit orders in this pool: dip buys and take-profits, paid from and back into my keeper wallet)" : "off (open limit orders are cancelled back into my keeper wallet)"}\n` : "")
     + (typeof dlmmPro === "string" && dlmmPro ? `DLMM Pro (beta) pool: ${dlmmPro} (my keeper wallet may also hold a DLMM Pro position in that pool; money out only to my wallet)\n` : "")
@@ -135,6 +137,11 @@ export function cleanHostedOptions(b = {}) {
   if (b?.solBelow != null) {
     if (typeof b.solBelow !== "boolean") return { options: {}, error: "solBelow must be true or false" };
     options.solBelow = b.solBelow;
+  }
+  // the volatility shape: only the switch is taken (netlify/lib/volswitch.mjs)
+  if (b?.volShape != null) {
+    if (typeof b.volShape !== "boolean") return { options: {}, error: "volShape must be true or false" };
+    options.volShape = b.volShape;
   }
   // Phase 8 (beta): the Sniper (true / false), a DLMM Pro pool (enroll only: it is written into the keeper wallet's
   // policy), and one-off DLMM Pro open / close requests for a keeper made with DLMM Pro
@@ -339,6 +346,7 @@ export function hostedSettingsSummary(s = {}) {
   const d = s.deposit != null ? cleanDeposit(s.deposit) : null;
   if (d) out.deposit = d;
   if (typeof s.solBelow === "boolean") out.solBelow = s.solBelow;
+  if (typeof s.volShape === "boolean") out.volShape = s.volShape;
   if (typeof s.sniper === "boolean") out.sniper = s.sniper;
   if (s.sniperWallet === true) out.sniperWallet = true;
   if (typeof s.dlmmPro === "string" && B58.test(s.dlmmPro)) out.dlmmPro = s.dlmmPro;
