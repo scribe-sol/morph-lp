@@ -1,13 +1,14 @@
 // Morph Keeper: re-morphs your Morph liquidity 24/7 from your own PC.
 // Your private key stays on this computer: Morph's site only reads the pool and builds the
 // transactions; this program signs them here and hands them back to send.
-import { readFileSync, writeFileSync, existsSync, appendFileSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, existsSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { readKey } from "./keyfile.mjs";
 import { takeLock } from "./lock.mjs";
 import { affordOpens, skipTinySide, fewerLegs, fitPutBack, putBackLeft, putBackFailed, putBackWaits, shortHolds } from "./afford.mjs";
+import { startBatch, step, settles, seenLanded, withdrawn, opensLanded, openMaybe, triedOpen, cameOut, readable } from "./midbatch.mjs";
 import { checkTx, txCostSol, priorityLamports, guardPools } from "./txguard.mjs";
 import bs58 from "bs58";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -49,8 +50,16 @@ const SITE = (cfg.site || "https://morphliquidity.fun").replace(/\/$/, "");
 const LOG = join(DIR, "keeper-log.txt");
 const STATE = join(DIR, "state.json");
 const IDLE = join(DIR, "idle.json"); // written while the keeper waits between rounds (see the end of the main loop)
-const loadState = () => { try { return JSON.parse(readFileSync(STATE, "utf8")); } catch { return {}; } };
-const saveState = (st) => { try { writeFileSync(STATE, JSON.stringify(st, null, 2)); } catch {} };
+// written to a second file and swapped in, so a keeper killed while saving never leaves half a state.json behind
+const readState = (f) => { try { const s = JSON.parse(readFileSync(f, "utf8")); return s && typeof s === "object" ? s : null; } catch { return null; } };
+const loadState = () => readState(STATE) || readState(`${STATE}.new`) || {};
+let holdSaves = false; // several steps that belong together: saved in one write, at the end
+const saveState = (st) => { // true once it's on disk
+  if (holdSaves) return true;
+  const s = JSON.stringify(st, null, 2);
+  try { writeFileSync(`${STATE}.new`, s); renameSync(`${STATE}.new`, STATE); return true; }
+  catch { try { writeFileSync(STATE, s); return true; } catch { return false; } } // (the swap can be refused while another program reads the file)
+};
 const BUILD = "__MORPH_KEEPER_BUILD__"; // site/build.ts puts the program's own hash here
 const COIN = "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe";
 const SOL_MINT = "So11111111111111111111111111111111111111112";
@@ -112,11 +121,13 @@ let FEES_PAID = 0;
 // transactions the network accepted (never reset): a batch that sent nothing (refused by checkTx, or its first send
 // rejected) can tell from this, whatever FEES_PAID did meanwhile
 let SENT = 0;
+// An error with `unsure`: the transaction may have gone out and can still land (no answer, no final word from the chain).
+const unsure = (e) => Object.assign(e, { unsure: true });
 async function sendSigned(b64) {
-  const r = await api("/api/send", { txs: [b64] });
+  const r = await api("/api/send", { txs: [b64] }).catch((e) => { throw unsure(e); });
   if (r.results?.[0]?.ok) { FEES_PAID += txCostSol(b64); SENT++; }
   const x = r.results?.[0];
-  if (!x?.ok) throw new Error(x?.err ? String(typeof x.err === "string" ? x.err : JSON.stringify(x.err)) : "send failed");
+  if (!x?.ok) { const e = new Error(x?.err ? String(typeof x.err === "string" ? x.err : JSON.stringify(x.err)) : "send failed"); throw x?.sig && x.err ? e : unsure(e); }
   if (x.pending) {
     for (let i = 0; i < 40; i++) {
       await sleep(1500);
@@ -124,7 +135,7 @@ async function sendSigned(b64) {
       if (s.state === "confirmed") return taped(x.sig);
       if (s.state === "failed") throw new Error("failed on-chain: " + JSON.stringify(s.err));
     }
-    throw new Error("not confirmed after 60s: " + x.sig);
+    throw unsure(new Error("not confirmed after 60s: " + x.sig));
   }
   return taped(x.sig);
 }
@@ -443,6 +454,13 @@ async function main() {
     if (note) { say(`  ${note}`); state = { ...state, holderOn: on }; saveState(state); }
     return holderSplit(split, on);
   }
+  // the LP fees a re-morph claimed (fy SOL, fx coin), shared out by the split sx: what is owed is sent by payTreasury
+  const bookSplit = (sx, fy, fx, px) => {
+    const sp = state.split || {}, v = fy + fx * px;
+    state = { ...state, split: { ...sp, toPool: (sp.toPool || 0) + v * sx.pool, toOwner: (sp.toOwner || 0) + v * sx.owner,
+      owedSol: (sp.owedSol || 0) + fy * sx.treasury, owedCoin: (sp.owedCoin || 0) + fx * sx.treasury,
+      owedRefSol: (sp.owedRefSol || 0) + fy * (sx.referral || 0), owedRefCoin: (sp.owedRefCoin || 0) + fx * (sx.referral || 0) } };
+  };
   async function payTreasury(price) {
     if (split?.treasuryWallet) await payOne(price, split.treasuryWallet, "", "treasury");
     if (split?.referrer) await payOne(price, split.referrer, "Ref", "referrer");
@@ -711,12 +729,125 @@ async function main() {
   const bpCfg = cfg.backstopPool || {};
   const bpOn = () => bpCfg.enabled === true;
   const bpPoolAddr = () => state.bpPool || bpCfg.pool || null;
+  // A batch that stopped partway, at a failed transaction or because the keeper was closed (keeper-src/midbatch.mjs): the
+  // pool's money it left in the wallet goes back in next round. Booked in one write, which also clears the note.
+  // after: the wallet now. fresh: something landed, so an older put-back's back-off isn't this money's.
+  const settleBatch = (after, sx) => {
+    const undo = structuredClone(state); // (truthAdd and truthOut change the card in place)
+    const m = state.mid, main = m.pool === "main", first = m.landed === 0, fresh = !first;
+    holdSaves = true;
+    try {
+      const out = cameOut(m, after);
+      state = { ...state, mid: null };
+      if (main && !m.held) {
+        // no open was tried: the dust taken off before sending never left the wallet, so it counts again
+        if (!triedOpen(m) && (m.dustIn?.sol > 0 || m.dustIn?.coin > 0)) state = { ...state, dust: addDust(state.dust, m.dustIn) };
+        // (creator fees kept in the wallet by creatorFeesPct aren't pool money: the claim is the batch's first
+        // transaction; one whose send failed may still have landed, so the wallet's gain shows it)
+        if (first && m.kinds[0] === "claim" && m.kept > 0) { const got = Math.min(m.kept, Math.max(0, after.sol - m.before.sol - (m.llKept || 0))); if (got > 0) state = { ...state, cfKept: (Number(state.cfKept) || 0) + got }; }
+      }
+      // (funds already waiting there, not part of this re-morph, are added to what came out)
+      const waits = m.restoring ? null : state.restore, waitSol = Number(waits?.sol) || 0, waitCoin = Number(waits?.coin) || 0;
+      // (SOL-only wall: the coin is the ledger's or parked, below; it never goes back as a restore)
+      const rs = out.sol + waitSol, rcn = (sbOpt.on ? 0 : out.coin) + waitCoin;
+      if (rs > 0.01 || rcn >= 10_000) state = { ...state, restore: { sol: rs, coin: rcn }, ...(!m.restoring && fresh ? { putBack: null } : {}), ...(waits && main ? { sol: state.sol + waitSol, coin: (state.coin || 0) + waitCoin } : {}) };
+      else if (m.restoring) state = { ...state, restore: null };
+      // SOL-only wall: where the coin is now depends on which withdraws and opens landed (keeper-src/solbelow.mjs commitFailed)
+      if (sbOpt.on && !main) { if (out.coin > 0) sbSet(park(state.solBelow, out.coin)); }
+      else if (sbOpt.on && !m.held && m.sb) {
+        // nothing reported landed, but the first transaction (the withdraw) may have landed anyway ("not confirmed
+        // after 60s"): the reading this batch was built on is taken in now (what the wall bought is real either way),
+        // so coin that came out is still counted (ledger or parked) instead of vanishing from the Truth Card; the snap
+        // goes stale below, so nothing is measured twice and nothing is offered until an open lands in full
+        if (sbOpt.on && first) sbAbsorb(m.sb);
+        const w = m.kinds.map((k, i) => (k === "withdraw" ? i : -1)).filter((i) => i >= 0);
+        sbSet(commitFailed(state.solBelow, { anyWithdrawn: w.some((i) => i < m.landed), allWithdrawn: w.length > 0 && w.every((i) => i < m.landed), openedLanded: opensLanded(m), openedMaybe: openMaybe(m) }));
+        // the wallet re-read: coin that came in is proven the wall's only once the next reading shows ledger coin gone
+        // from the pool that wasn't sold; none of it is offered before then
+        if (sbOpt.on) sbSet(proveWallet(state.solBelow, { delta: sbTok(after) - m.before.token, prevWal: m.sb.wal, other: m.sb.other, full: false }));
+      }
+      // Truth Card: creator fees that came in are put in, wherever they are now; new wallet money only once it's all in the pool
+      if (main && !m.held && aOpt.enabled && state.truth) {
+        const full = m.landed >= m.kinds.length, put = { sol: full ? m.putIn?.sol || 0 : 0, coin: full ? m.putIn?.coin || 0 : 0, creatorFees: out.feesIn, price: m.price };
+        if (put.sol > 0 || put.coin > 0 || put.creatorFees > 0) state.truth = truthAdd(state.truth, put);
+        if (m.keep) state.truth = truthOut(state.truth, m.keep.sol + m.keep.coin * m.price);
+      }
+      // LP fees that came out with it are shared out as after any re-morph (the part that isn't the pool's was never in out)
+      // (nor in what should be in the pool, which is what an empty pool gets back)
+      if (m.keep) state = { ...state, sol: Math.max(0, (Number(state.sol) || 0) - m.keep.sol), coin: Math.max(0, (Number(state.coin) || 0) - m.keep.coin) };
+      if (m.keep && sx) bookSplit(sx, m.keep.feeSol, m.keep.feeCoin, m.price);
+      // the 2% pool's first positions: some are in, so it is followed from here on
+      if (m.centre != null && opensLanded(m).length) { state = { ...state, bpMigrated: true, bpCenter: m.centre }; legs = legs && legs.filter((l) => l.agent !== "backstop"); }
+      return out;
+    } catch (e) { state = undo; throw e; } // all of it or nothing: the note stays until it is settled whole
+    finally { holdSaves = false; saveState(state); }
+  };
+  // SOL-only wall: once a batch has started, the ledger takes in what the wall bought or sold since its last open
+  const sbAbsorb = (sb) => {
+    const a = absorb(state.solBelow, sb.read, { price: sb.price, feeKeep: sb.feeKeep });
+    sbSet(a.L);
+    if (a.odd) say(sbSay.odd(a)); else if (a.bought.coin > 0) say(sbSay.bought(a, a.L)); else if (a.sold.coin > 0) say(sbSay.sold(a, a.L)); else if (a.L.coin > 0) say(sbSay.holding(a.L));
+  };
+  // what should be in the pool, once a batch's first transaction has landed
+  const countIn = (c) => { state = { ...state, sol: (Number(state.sol) || 0) + c.sol, coin: (Number(state.coin) || 0) + c.coin, ...(c.kept > 0 ? { cfKept: (Number(state.cfKept) || 0) + c.kept } : {}),
+    ...(c.mm > 0 ? { coinAdds: [...(state.coinAdds || []), [Date.now(), c.mm]], coinAddedTotal: (state.coinAddedTotal || 0) + c.mm } : {}) }; };
+  // what landed and what came out, read from the pool and the wallet; then settled. null: the wallet can't be read
+  const settleRead = async () => {
+    const there = await api(`/api/positions?pool=${state.mid.addr}&owner=${me}`);
+    const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+    if (!readable(after)) return null;
+    const sx = state.mid.feeKeep > 0 ? await splitNow() : null;
+    // a creator-fee claim nobody saw landing: it did only if the fees aren't waiting any more
+    if (state.mid.landed === 0 && state.mid.kinds[0] === "claim") {
+      const c = await api(`/api/creator-fees?creator=${me}`).catch(() => null);
+      if (!Number.isFinite(c?.claimable)) return null;
+      const m = state.mid; state = { ...state, mid: { ...m, ...(c.claimable < m.claim / 2 ? { claimed: true } : { feesIn: 0, kept: 0 }) } };
+    }
+    const m = state.mid, n = withdrawn(seenLanded(m, (there.positions || []).map((p) => p.address)), there.positions || []);
+    holdSaves = true;
+    try { state = { ...state, mid: n }; if (m.landed === 0 && n.landed > 0) { if (n.count) countIn(n.count); if (sbOpt.on && n.sb) sbAbsorb(n.sb); } }
+    finally { holdSaves = false; }
+    return settleBatch(after, sx);
+  };
+  // a batch that stopped at an error. If its last transaction can still land, or nothing can be read now, the note stays:
+  // the next rounds settle it before anything else moves money
+  const settleNow = async (e) => {
+    const out = e?.unsure ? null : await settleRead().catch(() => null);
+    if (out) return;
+    say(e?.unsure ? "  That transaction may still land, so the keeper waits up to 90 seconds before it counts what's in the wallet."
+      : "  The wallet can't be read right now. What this step took out of the pool is noted and goes back in once it can be.");
+    if (state.mid) { state = { ...state, mid: { ...state.mid, said: true } }; saveState(state); }
+  };
+  // a round that starts with a note: the keeper was closed, crashed or stopped partway. true once it's settled
+  const recoverBatch = async () => {
+    if (!Array.isArray(state.mid.kinds) || !Array.isArray(state.mid.was) || !state.mid.before) { say("The note of an earlier re-morph is damaged, so it is dropped. The keeper goes on with what is in the pool."); state = { ...state, mid: null }; saveState(state); return true; }
+    if (!settles(state.mid)) {
+      if (!state.mid.said) { say("The last re-morph was cut off partway. Its last transaction can still land, so the keeper waits up to 90 seconds before it counts what's in the wallet."); state = { ...state, mid: { ...state.mid, said: true } }; saveState(state); }
+      return false;
+    }
+    const was = state.mid, out = await settleRead();
+    if (!out) { say("A cut-off re-morph's money can't be counted yet: the wallet can't be read right now. Looking again next round."); return false; }
+    if (was.landed === 0 && !(out.sol > 0) && !(out.coin > 0)) { say("Nothing of the last re-morph went through, so nothing has to go back."); return true; }
+    say(`Picked up a re-morph that was cut off (the keeper was closed or stopped partway): ${out.sol.toFixed(4)} SOL + ${Math.round(out.coin).toLocaleString()} coin of the pool's money ${out.sol > 0.01 || out.coin >= 10_000 ? "was found in the wallet and is counted again" : "was left in the wallet, so it had finished"}.`);
+    return true;
+  };
+  // the note of a batch about to be sent; without it on disk, nothing is sent
+  const note = (m) => {
+    const old = state.mid;
+    if (old && !old.held) throw new Error("an earlier move isn't settled yet, so nothing was sent");
+    state = { ...state, mid: startBatch(m) };
+    if (!saveState(state)) { state = { ...state, mid: old }; throw new Error("couldn't save state.json (disk full, or the file is locked), so nothing was sent"); }
+  };
+  // ends the round: with a note still open, nothing else may move money
+  const waits = () => Object.assign(new Error("a move isn't settled yet"), { waits: true });
   const signAndSend = async (b64s, kinds) => {
     // every transaction is checked before any is sent (a Backstop re-centre withdraws first, then reopens)
     const txs = b64s.map((t) => Transaction.from(Buffer.from(t, "base64")));
     for (const tx of txs) { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
     for (let i = 0; i < txs.length; i++) {
+      if (state.mid) { state = { ...state, mid: step(state.mid) }; saveState(state); }
       const sig = await sendSigned(await signTx(txs[i]));
+      if (state.mid) { state = { ...state, mid: step(state.mid, 1) }; saveState(state); }
       say(`  ${kinds?.[i] || "tx"} done  https://solscan.io/tx/${sig}`);
     }
   };
@@ -730,6 +861,11 @@ async function main() {
   };
   // send a Backstop-pool batch and count it (cost, LP fees claimed) toward the daily re-morph limit, but only if
   // something was actually sent: a batch checkTx refused (or whose first send was rejected) cost nothing and moved nothing
+  const bpNote = async (r, p, price) => {
+    const before = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null), s = p.summary;
+    if (!readable(before)) throw new Error("couldn't read the wallet, so nothing was sent");
+    note({ pool: "backstop", addr: bpPoolAddr(), before, was: p.positions, kinds: r.kinds, opened: r.opened, out: { sol: s.amountY + s.feeY, coin: s.amountX + s.feeX }, price });
+  };
   const bpSendCounted = async (r, reason) => {
     const f0 = FEES_PAID, s0 = SENT, txs = r.txs.map((t) => Transaction.from(Buffer.from(t, "base64"))), rent = costOf(txs).rentSol;
     const fees = (Number(r.before?.feeY) || 0) + (Number(r.before?.feeX) || 0) * (Number(r.price) || 0);
@@ -777,7 +913,8 @@ async function main() {
     return n > 0;
   };
   // put what the main re-morph held back into the Backstop pool, centred on the main pool's price
-  async function bpDeploy(mainActive, sol, coin, why = "move") {
+  async function bpDeploy(mainActive, before, sol, coin, why = "move") {
+    if (!readable(before)) throw new Error("couldn't read the wallet");
     const pool = bpPoolAddr();
     const p2 = await api(`/api/positions?pool=${pool}&owner=${me}`);
     const a2 = p2.activeBinId;
@@ -793,10 +930,13 @@ async function main() {
     if (!legsAmt.length) throw new Error("nothing to put in the Backstop pool");
     say(why === "ladder" ? `Adding ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin to the 2% pool in ${legsAmt.length} pieces...` : `Moving the Backstop into its pool: ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin in ${legsAmt.length} pieces...`);
     const b = await api("/api/build", { pool, user: me, slippagePct: 2.5, legs: legsAmt });
+    // from here on the note is about this money: which of these opens landed decides what is still in the wallet
+    note({ pool: "backstop", addr: pool, before, kinds: b.txs.map(() => "open"), opened: b.txs.map((_, i) => { const l = legsAmt[b.legIndex?.[i] ?? i]; return { position: b.positions?.[i], amountX: l?.amountX, amountY: l?.amountY }; }),
+      sent: { sol, coin }, back: { sol, coin }, restoring: true, centre: mainActive });
     await signAndSend(b.txs, b.txs.map(() => "open"));
     FEES_PAID += costOf(b.txs.map((t) => Transaction.from(Buffer.from(t, "base64")))).rentSol;
-    keepDust(buildLeftover(sol, coin, legsAmt));
-    state = { ...state, bpMigrated: true, bpCenter: mainActive }; saveState(state);
+    state = { ...state, mid: null, bpMigrated: true, bpCenter: mainActive };
+    keepDust(buildLeftover(sol, coin, legsAmt)); saveState(state);
     if (why !== "ladder") say("The Backstop now lives in its own higher-fee pool.");
   }
   // Atlas: one Sniper or DLMM Pro step at the end of a round, only when nothing else in that round sent a transaction
@@ -863,6 +1003,7 @@ async function main() {
   for (;;) {
     if (lock.lost()) { say("Another copy of Morph Keeper was started in this folder, so this one stops."); process.exitCode = 1; return; }
     let puttingBack = false; // this round is putting back what a stopped re-morph left in the wallet
+    let booking = null; // the state before several steps saved in one write: what to go back to if one of them throws
     const sent0 = SENT; // Atlas: did anything else send a transaction this round?
     let cfCtx = null; // creator fees into the wall: what this round saw (set only with the mode on)
     try {
@@ -872,7 +1013,8 @@ async function main() {
       const pos = await api(`/api/positions?pool=${cfg.pool}&owner=${me}`);
       const s = pos.summary;
       if (wsOpt.on) wsRound(pos);
-      if (!s && key.hosted && !(state.legs?.length && (state.sol > 0 || state.coin > 0))) await hostedFirstDeploy(pos);
+      if (state.mid && !(await recoverBatch())) { /* a cut-off re-morph isn't settled yet: nothing else moves money before it is */ }
+      else if (!s && key.hosted && !(state.legs?.length && (state.sol > 0 || state.coin > 0))) await hostedFirstDeploy(pos);
       else if (!s) await redeploy(pos);
       else {
         // a put-back that stopped partway: what it still has to put back, before anything below counts it
@@ -1001,8 +1143,9 @@ async function main() {
               say(state.bpReshape ? `Rebuilding the Backstop pool at its new width (${bw} bins)...` : `Price moved ${off} bins since the Backstop was placed. Re-centring the Backstop pool${bpCentre !== pos.activeBinId ? ` part of the way, on bin ${bpCentre} (pump guard: ${Math.round(pgOpt.step * 100)}% of the way to price)` : ""}...`);
               try {
                 const r2 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: sbOpt.on ? solOnlyLegs(backstopLegs()) : backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: bpCentre, noScale: true, ...mixArgs() });
+                await bpNote(r2, bpPos, pos.price);
                 await bpSendCounted(r2, "backstop"); done.push(Date.now());
-                state = { ...state, bpCenter: bpCentre, bpReshape: false }; saveState(state);
+                state = { ...state, bpCenter: bpCentre, bpReshape: false, mid: null }; saveState(state);
                 // a part-way move leaves price above the new centre: restart the pump guard's clock, so the next step up
                 // waits the lag again instead of following at the cost control's pace
                 if (bpCentre !== pos.activeBinId) { state = { ...state, pumpGuardBp: { ...(state.pumpGuardBp || {}), since: null } }; saveState(state); }
@@ -1018,7 +1161,7 @@ async function main() {
                 }
                 say("Backstop pool re-centred.");
                 recentred = true;
-              } catch (e) { say(`  Backstop re-centre stopped: ${e.message}. Will try again next round.`); }
+              } catch (e) { say(`  Backstop re-centre stopped: ${e.message}. Will try again next round.`); if (state.mid) { await settleNow(e); if (state.mid) throw waits(); } }
             }
           }
           // Multi-pool Router (keeper-src/router.mjs, only with router.enabled): every everyMinutes, read the 24h volume of
@@ -1060,22 +1203,23 @@ async function main() {
               return g.ok;
             })()) {
               say(plan.line || `Fee Ladder: market is ${t.rung}. ${Math.round(plan.share * 100)}% of the liquidity is in the 2% pool, target ${Math.round(t.target * 100)}%. Moving ${Math.round(plan.hold * 100)}% of it back to the main pool...`);
-              const b0 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
               try {
                 const r3 = await api("/api/rebalance", { pool: bpPoolAddr(), owner: me, legs: backstopLegs(), positions: bpPos.positions.map((p) => p.address), slippagePct: 2.5, centerBinId: pos.activeBinId, noScale: true, holdBack: plan.hold, ...mixArgs() });
+                await bpNote(r3, bpPos, px);
+                const b0 = state.mid.before;
                 await bpSendCounted(r3, "ladder"); done.push(Date.now());
                 const b1 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
-                const sol = b0 && b1 ? Math.max(0, Math.min(b1.sol - b0.sol, b1.sol - 0.1)) : 0;
-                const coin = b0 && b1 ? Math.max(0, (Number(b1.token) || 0) - (Number(b0.token) || 0)) : 0;
-                state = { ...state, bpCenter: pos.activeBinId, restore: { sol, coin, why: "ladder" }, ladder: recordLadder(state.ladder, "down", plan.share, t.target, t.rung) }; saveState(state);
+                if (!readable(b1)) throw new Error("couldn't read the wallet after it");
+                const sol = Math.max(0, Math.min(b1.sol - b0.sol, b1.sol - 0.1));
+                const coin = Math.max(0, (Number(b1.token) || 0) - (Number(b0.token) || 0));
+                state = { ...state, mid: null, bpCenter: pos.activeBinId, restore: { sol, coin, why: "ladder" }, ladder: recordLadder(state.ladder, "down", plan.share, t.target, t.rung) }; saveState(state);
                 alert("ladder", `Fee Ladder: moved ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin from the 2% pool toward the main pool (${t.rung === "router" ? "Multi-pool Router, by volume" : `market ${t.rung}`}). It goes into the main shape on the next re-morph.`);
               } catch (e) {
                 // anything that came out is in the wallet: hand it to the main pool's restore path
-                const b1 = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
-                const sol = b0 && b1 ? Math.max(0, b1.sol - b0.sol) : 0, coin = b0 && b1 ? Math.max(0, (Number(b1.token) || 0) - (Number(b0.token) || 0)) : 0;
-                if (sol > 0.01 || coin >= 10_000) state = { ...state, restore: { sol, coin } };
+                if (state.mid) await settleNow(e);
                 state = { ...state, ladder: { ...state.ladder, lastAt: Date.now() } }; saveState(state);
                 say(`  Fee Ladder move stopped: ${e.message}. Will look again in ${rl ? rtOpt.everyMinutes : ldOpt.everyMin} min.`);
+                if (state.mid) throw waits();
               }
             }
           }
@@ -1485,7 +1629,8 @@ async function main() {
           else if (restoring) say(`Putting back what a stopped re-morph left in the wallet: ${addSol.toFixed(4)} SOL${addCoin > 0 ? ` + ${addCoin.toLocaleString()} coin` : ""}...`);
           else if (sweep && !drifted && !addCoin) say(`Moving ${addSol.toFixed(4)} idle SOL from the wallet into the pool (keeping ${cfg.walletSolReserve} SOL for gas)...`);
           else if (drifted || topUp || addCoin > 0) say(drifted ? `Price drifted ${geo.drift} bins. Re-morphing...` : addCoin > 0 ? `Market maker top-up: adding ${addCoin.toLocaleString()} coin above price to match the SOL side...` : `${waiting.toFixed(4)} SOL of creator fees waiting. Adding them to the pool...`);
-          const before = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
+          const readBal = () => api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).then((b) => (readable(b) ? b : null)).catch(() => null);
+          const before = (await readBal()) ?? (await readBal()); // (a coin side that couldn't be read is no reading)
           if (ladderUp && !drifted && !swarmDue && !topUp && !addCoin && !sweep) say(ladderUp.line || `Fee Ladder: market is ${ladderUp.rung}. ${Math.round(ladderUp.share * 100)}% of the liquidity is in the 2% pool, target ${Math.round(ladderUp.target * 100)}%. Moving ${Math.round(ladderUp.hold * 100)}% of the main pool there...`);
           if (migrate) say(`Moving the Backstop (${Math.round(state.swarm.weights.backstop * 100)}% of the shape) to its own pool: re-morphing the main pool without it...`);
           // Site engine: a re-morph that price forces is the moment to look again, at most every refreshHours
@@ -1579,7 +1724,8 @@ async function main() {
               ({ into: llClaimed, kept: llKept } = launchLabSplit(got, cfPct));
               if (llKept > 0) { state = { ...state, cfKept: (Number(state.cfKept) || 0) + llKept }; say(`  ${llKept.toFixed(4)} SOL of it stays in your wallet (creatorFeesPct ${cfPct}%).`); }
               // already in the wallet, so counted now: it must not depend on the re-morph batch landing
-              if (llClaimed > 0) { addSol += llClaimed; state = { ...state, sol: state.sol + llClaimed }; saveState(state); }
+              // (and noted as money waiting to go in until it does: moved into the batch's own note right before that is sent)
+              if (llClaimed > 0) { addSol += llClaimed; state = { ...state, sol: state.sol + llClaimed, restore: { ...(state.restore || {}), sol: (Number(state.restore?.sol) || 0) + llClaimed, coin: Number(state.restore?.coin) || 0 } }; if (aOpt.enabled && state.truth) state.truth = truthAdd(state.truth, { creatorFees: llClaimed, price: pos.price }); saveState(state); }
               else if (llKept > 0) saveState(state);
             } catch (e) { say(`  LaunchLab creator-fee claim stopped: ${e.message}`); }
           }
@@ -1614,7 +1760,7 @@ async function main() {
             noScale: (eOpt.on && engineLive) || undefined, holdBack: migrate ? state.swarm.weights.backstop : ladderUp ? ladderUp.hold : undefined, feeKeep: split ? 1 - split.pool : undefined, ...mixArgs() });
           let r = await ask();
           // Can the wallet pay for the opens (keeper-src/afford.mjs)? Everything the withdraws and the claim bring back is counted.
-          const wallet = before ? Number(before.sol) + llClaimed + llKept : Number((await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null))?.sol ?? NaN);
+          const wallet = before ? Number(before.sol) + llClaimed + llKept : NaN;
           const affords = (kept = 0) => {
             const txs = r.txs.map((t) => Transaction.from(Buffer.from(t, "base64"))), side = r.leftover?.xIsSol ? "X" : "Y", out = r.before || s;
             return affordOpens({ wallet, solIn: (Number(out[`amount${side}`]) || 0) + (Number(out[`fee${side}`]) || 0) + (Number(r.creatorFees) || 0) + kept, closes: pos.positions.length,
@@ -1645,7 +1791,6 @@ async function main() {
           // mode is refused from here on (as if off); nothing of this batch is signed, it rebuilds next round.
           if (sbOpt.on && r.leftover?.xIsSol === true) {
             sbOpt.on = false; sbOpt.reoffer = false; sbOpt.refused = "this pool's token X is SOL (the wall needs the coin as token X)";
-            if (llClaimed > 0) { state = { ...state, restore: { ...(state.restore || {}), sol: (Number(state.restore?.sol) || 0) + llClaimed, coin: Number(state.restore?.coin) || 0 } }; saveState(state); }
             say(`SOL-only wall (policy.solBelow): not used, ${sbOpt.refused}. Running as if it were off; nothing sent, it rebuilds next round.`);
             break remorphRun;
           }
@@ -1655,8 +1800,6 @@ async function main() {
             const rpx = Number(r.price) || 0;
             const chk = offerPlan(absorb(state.solBelow, r.before, { price: rpx, feeKeep: split ? 1 - split.pool : 0 }).L, { price: rpx, reoffer: sbOpt.reoffer, walletCoin: sbCoin });
             if (!chk.offer) {
-              // LaunchLab creator fees already claimed this round are in the wallet: they go back as a restore next round
-              if (llClaimed > 0) { state = { ...state, restore: { ...(state.restore || {}), sol: (Number(state.restore?.sol) || 0) + llClaimed, coin: Number(state.restore?.coin) || 0 } }; saveState(state); }
               say(`SOL-only wall: price moved while the re-morph was built (${chk.why}), so bought coin isn't offered. Nothing sent; it rebuilds next round.`);
               break remorphRun;
             }
@@ -1679,8 +1822,7 @@ async function main() {
           const af = affords(cfKeptMain);
           if (!af.ok) {
             puttingBack = false;
-            if (llClaimed > 0) state = { ...state, restore: { ...(state.restore || {}), sol: (Number(state.restore?.sol) || 0) + llClaimed, coin: Number(state.restore?.coin) || 0 } };
-            if (!Number.isFinite(wallet)) { saveState(state); say("Re-morph waits: couldn't read the wallet's SOL, so nothing was sent. Trying again next round."); break remorphRun; }
+            if (!Number.isFinite(wallet)) { saveState(state); say("Re-morph waits: couldn't read the wallet, so nothing was sent. Trying again next round."); break remorphRun; }
             const opens = r.kinds.filter((k) => k === "open").length, was = state.solShort || {}, max = Math.max(0, Math.min(af.fits, (was.max > 0 ? was.max : opens) - 1)), add = af.add;
             if (max > 0) {
               if (!was.max) say(`The wallet is about ${add.toFixed(2)} SOL short of the deposits for ${opens} new positions (refunded when they close). Nothing was sent; trying fewer positions next round.`);
@@ -1701,33 +1843,36 @@ async function main() {
           // What should be in the pool counts the creator fees and what's being added once the first transaction has
           // landed (saved before the next one goes): a batch that was refused, or whose first step failed, moved nothing
           // (the fees weren't claimed), so counting them then would make the keeper put back SOL that isn't there.
-          const countIn = () => {
-            state = { ...state, sol: state.sol + (r.creatorFees || 0) + addSol - llClaimed, coin: (state.coin || 0) + addCoin, ...(cfKeptMain > 0 ? { cfKept: (Number(state.cfKept) || 0) + cfKeptMain } : {}),
-              coinAdds: isMM ? [...(state.coinAdds || []), [Date.now(), addCoin]] : state.coinAdds,
-              coinAddedTotal: (state.coinAddedTotal || 0) + (isMM ? addCoin : 0) }; saveState(state);
-          };
+          const counts = { sol: (r.creatorFees || 0) + addSol - llClaimed, coin: addCoin, kept: cfKeptMain, mm: isMM ? addCoin : 0 };
           // Wallet dust going back in is taken off the count before anything is sent: if this batch stops after an open
           // (or the keeper is stopped mid-batch) the dust may already be in the pool, and counting it on would make the next
           // re-morph put the same amount in again from the owner's own SOL. Given back below only if no open was tried.
-          if (dustIn.sol > 0 || dustIn.coin > 0) { state = { ...state, dust: subDust(state.dust, dustIn) }; saveState(state); }
+          // (in one write with the note of this batch, below: a keeper closed partway finds the money again)
+          if (state.mid) throw waits();
+          booking = structuredClone(state); holdSaves = true;
+          if (llClaimed > 0) { const w = { ...state.restore, sol: Math.max(0, state.restore.sol - llClaimed) }; state = { ...state, restore: restoring || w.sol > 1e-9 || w.coin > 0 ? w : null }; }
+          if (dustIn.sol > 0 || dustIn.coin > 0) state = { ...state, dust: subDust(state.dust, dustIn) };
           // SOL cut from the funds going back (above): from the restore to the dust, before anything is sent
           if (trimmed > 0) { state = { ...state, restore: { ...state.restore, sol: Math.max(0, (Number(state.restore?.sol) || 0) - trimmed) } }; keepDust({ sol: trimmed, coin: 0 }); }
-          let openTried = false, landed = 0;
-          // SOL-only wall: once the batch has started, the ledger takes in what the wall bought or sold since its last open
-          const sbAbsorb = () => {
-            const a = absorb(state.solBelow, r.before, { price: Number(r.price) || pos.price, feeKeep: split ? 1 - split.pool : 0 });
-            sbSet(a.L);
-            if (a.odd) say(sbSay.odd(a)); else if (a.bought.coin > 0) say(sbSay.bought(a, a.L)); else if (a.sold.coin > 0) say(sbSay.sold(a, a.L)); else if (a.L.coin > 0) say(sbSay.holding(a.L));
-          };
           // SOL-only wall: this batch's reading taken in (what sbAbsorb saves) and the coin that could come out of the pool
           // without being the wall's (the reading's other coin, coin fees kept out of the pool): for the wallet re-read
           const sbRead = sbOpt.on ? absorb(state.solBelow, r.before, { price: Number(r.price) || pos.price, feeKeep: split ? 1 - split.pool : 0 }).L : null;
           const sbOther = sbRead ? Math.max(0, (Number(r.before?.amountX) || 0) + (Number(r.before?.feeX) || 0) - (sbRead.snap?.ledger || 0)) : 0;
-          let ok = true; const fees0 = FEES_PAID, sent0 = SENT;
+          state = { ...state, mid: startBatch({ pool: "main", addr: cfg.pool, before, was: pos.positions, feeKeep: split ? 1 - split.pool : 0, kinds: r.kinds, opened: r.opened, price: Number(r.price) || pos.price,
+            out: { sol: Math.max(s.amountY + s.feeY, (Number(r.before?.amountY) || 0) + (Number(r.before?.feeY) || 0)), coin: Math.max(s.amountX + s.feeX, (Number(r.before?.amountX) || 0) + (Number(r.before?.feeX) || 0)) },
+            sent: { sol: funds.sendSol, coin: funds.sendCoin }, back: restoring ? { sol: addSol - llClaimed, coin: addCoin } : null, restoring, dustIn, putIn: { sol: funds.putInSol, coin: funds.putInCoin },
+            claim: waiting, feesIn: r.creatorFees || 0, kept: cfKeptMain, llIn: llClaimed, llKept, count: counts,
+            sb: sbRead ? { read: r.before, price: Number(r.price) || pos.price, feeKeep: split ? 1 - split.pool : 0, wal: sbRead.wal, other: sbOther } : null }) };
+          holdSaves = false;
+          if (!saveState(state)) { state = booking; throw new Error("couldn't save state.json (disk full, or the file is locked), so nothing was sent"); }
+          let failed = null; let ok = true; const fees0 = FEES_PAID, sent0 = SENT;
           for (let i = 0; i < batch.length; i++) {
-            if (r.kinds[i] === "open") openTried = true;
-            try { const sig = await sendSigned(await signTx(batch[i])); landed++; if (i === 0) { countIn(); if (sbOpt.on) sbAbsorb(); } say(`  ${r.kinds[i]} done  https://solscan.io/tx/${sig}`); }
-            catch (e) { say(`  ${r.kinds[i]} failed: ${e.message}`); ok = false; break; }
+            try {
+              if (i > 0) { state = { ...state, mid: step(state.mid) }; saveState(state); }
+              const sig = await sendSigned(await signTx(batch[i]));
+              holdSaves = true; state = { ...state, mid: step(state.mid, 1) }; if (i === 0) { countIn(counts); if (sbOpt.on) sbAbsorb(state.mid.sb); } holdSaves = false; saveState(state);
+              say(`  ${r.kinds[i]} done  https://solscan.io/tx/${sig}`);
+            } catch (e) { holdSaves = false; say(`  ${r.kinds[i]} failed: ${e.message}`); ok = false; failed = e; break; }
           }
           // the daily limit and Range Rescue count an attempt only if something was actually sent: a first send that was
           // rejected moved nothing and cost nothing (it backs off instead, below)
@@ -1735,6 +1880,9 @@ async function main() {
           if (sentAny) done.push(Date.now());
           if (sentAny && rescue) { state = { ...state, range: recordRescue(state.range) }; saveState(state); }
           if (ok) {
+            // everything landed: booked in one write, further down, which also clears the note
+            const sx = split && r.before ? await splitNow() : null; // the holder rate, when it applies; else the same split
+            booking = structuredClone(state); holdSaves = true;
             // Wallet dust: what went back in is settled; this batch's own leftover is the new dust. With migrate / Fee Ladder up
             // the leftover isn't added here: the Backstop move below takes it from the wallet (and counts its own leftover).
             // The dust that went in was already taken off before sending. The server's leftover is an untrusted number: it is
@@ -1771,7 +1919,7 @@ async function main() {
               const px = Number(r.price) || pos.price;
               const fv = (Number(r.before?.feeY) || 0) + (Number(r.before?.feeX) || 0) * px;
               const back = split ? split.pool : 1;
-              state.truth = truthAdd(state.truth, { sol: funds.putInSol, coin: funds.putInCoin, creatorFees: (r.creatorFees || 0) + llClaimed, price: px });
+              state.truth = truthAdd(state.truth, { sol: funds.putInSol, coin: funds.putInCoin, creatorFees: r.creatorFees || 0, price: px });
               if (split) state.truth = truthOut(state.truth, fv * (1 - back));
               if (fv > 0) state.truth = truthCompound(state.truth, fv * back);
               if (compound && fv > 0) say(`  auto-compound: ${(fv * back).toFixed(4)} SOL of LP fees back in the shape.`);
@@ -1792,16 +1940,17 @@ async function main() {
               const rr = remorphReport(state.remorph, Date.now(), rmOpt);
               say(`  re-morph cost about ${(cost + bc.rentSol).toFixed(4)} SOL (LP fees claimed ${claimed.toFixed(4)} SOL). Last 24h: ${rr.last24h} re-morph${rr.last24h === 1 ? "" : "s"}, ${rr.costSol24h.toFixed(4)} SOL in costs, ${rr.feesSol24h.toFixed(4)} SOL of LP fees claimed.`);
             }
+            // (what was put back is in the pool now)
+            let wasBack = null;
+            if (restoring) { wasBack = state.restore?.why === "ladder" ? "Fee Ladder move done." : "Wallet funds are back in the pool."; if (sbOpt.on && state.restore?.coin > 0) sbSet(park(state.solBelow, state.restore.coin)); state = { ...state, restore: null, putBack: null, restoreHold: null }; }
+            if (sx) bookSplit(sx, Number(r.before.feeY) || 0, Number(r.before.feeX) || 0, Number(r.price) || pos.price);
+            // what this batch held back for the 2% pool is still in the wallet: the note stays until it's there
+            state = { ...state, mid: migrate || ladderUp ? { ...step(state.mid), held: true, restoring: true, back: { sol: 0, coin: 0 }, dustIn: null, feeKeep: 0 } : null };
+            holdSaves = false; saveState(state);
             const pct = r.volatility ? Math.round((r.volatility.factor - 1) * 100) : 0;
             say(`Re-morphed. New shape around bin ${r.activeBinId}${pct ? ` (${pct > 0 ? pct + "% wider" : -pct + "% tighter"} for current volatility)` : ""}, ${split ? pctS(split.pool) + " of" : ""} LP fees put back in${r.creatorFees > 0 ? `, plus ${r.creatorFees.toFixed(4)} SOL of creator fees${cfKeptMain > 0 ? ` (${cfKeptMain.toFixed(4)} SOL more stays in your wallet)` : ""}` : ""}.`);
             if (split && r.before) {
               const fx = Number(r.before.feeX) || 0, fy = Number(r.before.feeY) || 0, px = Number(r.price) || pos.price, v = fy + fx * px;
-              const sx = await splitNow(); // the holder rate, when it applies; else the same split
-              const sp = state.split || {};
-              state.split = { ...sp, toPool: (sp.toPool || 0) + v * sx.pool, toOwner: (sp.toOwner || 0) + v * sx.owner,
-                owedSol: (sp.owedSol || 0) + fy * sx.treasury, owedCoin: (sp.owedCoin || 0) + fx * sx.treasury,
-                owedRefSol: (sp.owedRefSol || 0) + fy * (sx.referral || 0), owedRefCoin: (sp.owedRefCoin || 0) + fx * (sx.referral || 0) };
-              saveState(state);
               if (v > 0) say(`  fee split: ${(v * sx.pool).toFixed(4)} SOL back in, ${(v * sx.owner).toFixed(4)} SOL to you${sx.treasury ? `, ${(v * sx.treasury).toFixed(4)} SOL owed to the treasury` : ""}${sx.referral ? `, ${(v * sx.referral).toFixed(4)} SOL owed to your referrer` : ""} (worth, at today's price)${sx.holder ? " at the holder rate" : ""}.`);
               await payTreasury(px);
             }
@@ -1825,60 +1974,33 @@ async function main() {
             if (migrate) {
               legs = legs.filter((l) => l.agent !== "backstop");
               const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
-              const sol = before && after ? Math.max(0, Math.min(after.sol - before.sol - cfKeptMain - llKept, after.sol - 0.1)) : 0;
-              const coin = before && after ? Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) : 0;
-              try { await bpDeploy(r.activeBinId, sol, coin); }
-              catch (e) { legs = legsOf(state.swarm); state = { ...state, restore: { sol, coin }, bpFails: (state.bpFails || 0) + (e.routerAway ? 0 : 1) }; saveState(state); say(`Couldn't open the Backstop pool positions (${e.message}). Putting it back in the main pool next round.${state.bpFails >= 3 ? " Giving up on the Backstop pool after 3 tries." : ""}`); }
+              const sol = readable(after) ? Math.max(0, Math.min(after.sol - before.sol - cfKeptMain - llKept, after.sol - 0.1)) : 0;
+              const coin = readable(after) ? Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) : 0;
+              try { await bpDeploy(r.activeBinId, after, sol, coin); }
+              catch (e) { legs = legsOf(state.swarm); if (state.mid) await settleNow(e); state = { ...state, bpFails: (state.bpFails || 0) + (e.routerAway ? 0 : 1) }; saveState(state); say(`Couldn't open the Backstop pool positions (${e.message}). Putting it back in the main pool next round.${state.bpFails >= 3 ? " Giving up on the Backstop pool after 3 tries." : ""}`); }
             }
             if (ladderUp && !migrate) {
               const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
-              const sol = before && after ? Math.max(0, Math.min(after.sol - before.sol - cfKeptMain - llKept, after.sol - 0.1)) : 0;
-              const coin = before && after ? Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) : 0;
+              const sol = readable(after) ? Math.max(0, Math.min(after.sol - before.sol - cfKeptMain - llKept, after.sol - 0.1)) : 0;
+              const coin = readable(after) ? Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) : 0;
               try {
-                await bpDeploy(r.activeBinId, sol, coin, "ladder");
+                await bpDeploy(r.activeBinId, after, sol, coin, "ladder");
                 state = { ...state, ladder: recordLadder(initLadder(state.ladder), "up", ladderUp.share, ladderUp.target, ladderUp.rung) }; saveState(state);
                 alert("ladder", `Fee Ladder: moved ${sol.toFixed(4)} SOL + ${Math.round(coin).toLocaleString()} coin into the 2% pool (${ladderUp.rung === "router" ? "Multi-pool Router, by volume" : `market ${ladderUp.rung}`}).`);
               } catch (e) {
-                state = { ...state, restore: { sol, coin }, ladder: { ...initLadder(state.ladder), lastAt: Date.now() } }; saveState(state);
+                if (state.mid) await settleNow(e);
+                state = { ...state, ladder: { ...initLadder(state.ladder), lastAt: Date.now() } }; saveState(state);
                 say(`  Fee Ladder: couldn't open the 2% pool positions (${e.message}). Putting it back in the main pool next round.`);
               }
             }
             if (state.solShort) { state = { ...state, solShort: null }; saveState(state); }
             puttingBack = false;
-            if (restoring) { const lad = state.restore?.why === "ladder"; if (sbOpt.on && state.restore?.coin > 0) sbSet(park(state.solBelow, state.restore.coin)); state = { ...state, restore: null, putBack: null, restoreHold: null }; saveState(state); say(lad ? "Fee Ladder move done." : "Wallet funds are back in the pool."); }
+            if (wasBack) say(wasBack);
             if (state.swarmPending) { state = { ...state, swarmPending: false }; saveState(state); }
             if (swarmOn || eOpt.on) await publish();
           } else {
-            // no open was tried: the dust taken off before sending never left the wallet, so it counts again
-            if (!openTried && (dustIn.sol > 0 || dustIn.coin > 0)) { state = { ...state, dust: addDust(state.dust, dustIn) }; saveState(state); }
-            // remember exactly what came out into the wallet, so the next round puts it back
-            const after = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`).catch(() => null);
-            if (before && after) {
-              // (creator fees kept in the wallet by creatorFeesPct aren't pool money: the claim is the batch's first
-              // transaction; one whose send failed may still have landed, so the wallet's gain shows it)
-              const claimFirst = r.kinds[0] === "claim";
-              if (claimFirst && landed === 0 && cfKeptMain > 0) { const got = Math.min(cfKeptMain, Math.max(0, after.sol - before.sol - llKept)); if (got > 0) { state = { ...state, cfKept: (Number(state.cfKept) || 0) + got }; saveState(state); } }
-              // (funds already waiting there, not part of this re-morph, are added to what came out; their back-off isn't the new money's)
-              const waits = restoring ? null : state.restore, waitSol = Number(waits?.sol) || 0, waitCoin = Number(waits?.coin) || 0;
-              const rs = Math.max(0, after.sol - before.sol - llKept - (claimFirst ? cfKeptMain : 0)) + (restoring ? addSol : waitSol);
-              // (SOL-only wall: the coin is the ledger's or parked, below; it never goes back as a restore)
-              const rcn = sbOpt.on ? 0 : Math.max(0, (Number(after.token) || 0) - (Number(before.token) || 0)) + (restoring ? addCoin : waitCoin);
-              if (rs > 0.01 || rcn >= 10_000) { state = { ...state, restore: { sol: rs, coin: rcn }, ...(!restoring && sentAny ? { putBack: null } : {}), ...(waits ? { sol: state.sol + waitSol, coin: (state.coin || 0) + waitCoin } : {}) }; saveState(state); }
-            }
-            // SOL-only wall: where the coin is now depends on which withdraws and opens landed (keeper-src/solbelow.mjs commitFailed)
-            if (sbOpt.on) {
-              // nothing reported landed, but the first transaction (the withdraw) may have landed anyway ("not confirmed
-              // after 60s"): the reading this batch was built on is taken in now (what the wall bought is real either way),
-              // so coin that came out is still counted (ledger or parked) instead of vanishing from the Truth Card; the snap
-              // goes stale below, so nothing is measured twice and nothing is offered until an open lands in full
-              if (landed === 0) sbAbsorb();
-              const w = r.kinds.map((k, i) => (k === "withdraw" ? i : -1)).filter((i) => i >= 0);
-              const opensLanded = r.kinds.slice(0, landed).filter((k) => k === "open").length;
-              sbSet(commitFailed(state.solBelow, { anyWithdrawn: w.some((i) => i < landed), allWithdrawn: w.length > 0 && w.every((i) => i < landed), openedLanded: (r.opened || []).slice(0, opensLanded), openedMaybe: r.kinds[landed] === "open" ? (r.opened || [])[opensLanded] : null }));
-              // the wallet re-read (above): coin that came in is proven the wall's only once the next reading shows ledger
-              // coin gone from the pool that wasn't sold; none of it is offered before then
-              if (sbOpt.on) sbSet(proveWallet(state.solBelow, { delta: sbTok(after) - sbTok(before), prevWal: sbRead.wal, other: sbOther, full: false }));
-            }
+            // what came out into the wallet is worked out and goes back in next round
+            await settleNow(failed);
             // if anything was sent, the attempt cost what landed and counts toward the daily limit, and the shape isn't the
             // one planned any more; either way the next attempt backs off (5 min, doubling to 30 while it keeps failing).
             // Putting withdrawn funds back is never held by the backoff.
@@ -1891,12 +2013,16 @@ async function main() {
           }
         }
       }
-    } catch (e) { if (puttingBack) backOff(); say(`Problem: ${e.message}. Trying again ${puttingBack ? backOffIn() : "next round"}.`); }
+    } catch (e) {
+      // (stopped while booking a batch that landed whole: its note is still there, so the next round settles it)
+      if (holdSaves) { holdSaves = false; if (booking) state = booking; saveState(state); }
+      if (!e.waits) { if (puttingBack) backOff(); say(`Problem: ${e.message}. Trying again ${puttingBack ? backOffIn() : "next round"}.`); }
+    }
     // Creator fees into the wall: one step at the end of a round in which nothing else sent a transaction (never a re-morph)
-    if (cfOpt.on && cfCtx && SENT === sent0) { try { await cfAddRound(cfCtx, cfIo()); } catch (e) { try { say(`Creator fees into the wall: step error (skipped this round): ${e?.message || e}`); } catch {} } }
-    if (snOpt.on || dpOpt.on) { try { await atlasRound(SENT > sent0); } catch (e) { try { say(`Atlas step error (skipped this round): ${e?.message || e}`); } catch {} } }
-    if (venOpt.on && SENT === sent0) { try { await venuesStep(); } catch (e) { try { say(`Raydium / Orca step error (skipped this round): ${e?.message || e}`); } catch {} } }
-    if (elOpt.on) { try { await elockStep(); } catch (e) { try { say(`Evolving Lock step error (skipped this round): ${e?.message || e}`); } catch {} } }
+    if (cfOpt.on && cfCtx && SENT === sent0 && !state.mid) { try { await cfAddRound(cfCtx, cfIo()); } catch (e) { try { say(`Creator fees into the wall: step error (skipped this round): ${e?.message || e}`); } catch {} } }
+    if ((snOpt.on || dpOpt.on) && !state.mid) { try { await atlasRound(SENT > sent0); } catch (e) { try { say(`Atlas step error (skipped this round): ${e?.message || e}`); } catch {} } }
+    if (venOpt.on && SENT === sent0 && !state.mid) { try { await venuesStep(); } catch (e) { try { say(`Raydium / Orca step error (skipped this round): ${e?.message || e}`); } catch {} } }
+    if (elOpt.on && !state.mid) { try { await elockStep(); } catch (e) { try { say(`Evolving Lock step error (skipped this round): ${e?.message || e}`); } catch {} } }
     const waitMs = (state.sleepShape ? Math.max(every, Number(qOpt.sleepCheckEverySeconds) || 180) : every) * 1000;
     // between rounds nothing is in flight: say so (with when the wait ends), so a host (Morph Guardian) that needs to
     // restart this keeper does it here and never in the middle of a re-morph
