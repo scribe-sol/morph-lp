@@ -101,7 +101,7 @@
       <li>Open <a href="/keeper">/keeper</a>, paste your coin's address and press <b>Find my pool</b>. Morph finds the coin's dev wallet (the wallet that signed the launch) and its main Morph pool.</li>
       <li>Choose your <a href="#settings">keeper settings</a> and press <b>Download my keeper</b>. You get a folder with the keeper program, your settings, an empty <code>dev-key.txt</code>, start files for Windows and Mac/Linux, and a README.</li>
       <li>Paste your wallet's private key into <code>dev-key.txt</code> on your computer. It never leaves that computer.</li>
-      <li>Double-click <b>Start Morph Keeper</b> (Windows) or run <code>./start-morph-keeper.sh</code> (Mac/Linux, needs Node.js 20+). The first run on Windows may install Node.js.</li>
+      <li>Extract the zip, then double-click <b>Start Morph Keeper</b> (Windows) or <b>Start Morph Keeper.command</b> (Mac). On Linux, or if macOS blocks it, open a terminal in the folder and run <code>sh start-morph-keeper.sh</code>. Mac and Linux need Node.js 20+. The first run on Windows may install Node.js.</li>
     </ol>
     <p>Leave the window open and the computer awake. Every minute it checks your pool. When the price has drifted far enough toward the edge of your shape, it re-morphs. Every hour the Swarm evolves the shape. Everything is written to <code>keeper-log.txt</code>. To stop, close the window. To change settings later, download a new folder and keep your key file.</p>
     <p>If your coin was launched with pump.fun's creator-fee sharing on, Morph still finds the real dev wallet from the launch transaction. Fee-shared creator fees go to the fee-sharing account, so the keeper can't claim them.</p>

@@ -51,6 +51,9 @@ if (existsSync("site/policy")) for (const f of readdirSync("site/policy")) if (f
 mkdirSync(`${out}/keeper`, { recursive: true });
 buildSync({ entryPoints: ["keeper-src/entry.mjs"], bundle: true, platform: "node", format: "esm", target: "node20", outfile: `${out}/keeper/morph-keeper.mjs`, logLevel: "error",
   banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" } });
+// the build id the keeper logs at start: a hash of the program itself, so a log says exactly which one was running
+const keeperJs = readFileSync(`${out}/keeper/morph-keeper.mjs`, "utf8");
+writeFileSync(`${out}/keeper/morph-keeper.mjs`, keeperJs.replace("__MORPH_KEEPER_BUILD__", hashOf(keeperJs)));
 // the EVM keeper (keeper-evm/): BNB Chain + Robinhood Chain, bundled into EVM keeper folders by /keeper
 buildSync({ entryPoints: ["keeper-evm/entry.mjs"], bundle: true, platform: "node", format: "esm", target: "node20", outfile: `${out}/keeper/morph-evm-keeper.mjs`, logLevel: "error",
   banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" } });

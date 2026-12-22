@@ -2,6 +2,7 @@ import { getRef } from "./ref";
 import { HOLDER_TEXT, HOLDER_CUT } from "../netlify/lib/holder.mjs";
 import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./genome-ui";
 import { hookSettings, mergeChains, normalizeHookState, isAddr, shortAddr as shortHex, liveUrl } from "./evm-hook-lib.mjs";
+import { zip, launchers } from "./keeper-pack.mjs";
 // the SOL-only wall (beta): only on / off is chosen here; the settings it writes are fixed in netlify/lib/solwall.mjs
 import { solWallPolicy, SOL_WALL_LABEL, SOL_WALL_WHAT, SOL_WALL_TRADEOFF, SOL_WALL_NEEDS_SOL } from "../netlify/lib/solwall.mjs";
 // Run it on Morph's servers (a hosted keeper, the same steps as /app and /run) next to Download my keeper
@@ -18,37 +19,15 @@ const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCode
 const log = (html: string, cls = "") => { $("log").insertAdjacentHTML("beforeend", `<div class="${cls}">${html}</div>`); };
 const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 
-const BAT = `@echo off\r
-title Morph Keeper\r
-cd /d "%~dp0"\r
-where node >nul 2>nul\r
-if errorlevel 1 (\r
-  echo Morph Keeper needs Node.js, a free program. Installing it now...\r
-  winget install -e --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements\r
-  echo.\r
-  echo Done. Close this window and double-click "Start Morph Keeper" again.\r
-  pause\r
-  exit /b\r
-)\r
-node --no-deprecation PROGRAM\r
-echo.\r
-echo Morph Keeper stopped.\r
-pause\r
-`;
-const SH = `#!/bin/sh
-cd "$(dirname "$0")"
-command -v node >/dev/null 2>&1 || { echo "Morph Keeper needs Node.js 20 or newer: https://nodejs.org"; exit 1; }
-node --no-deprecation PROGRAM
-`;
-const run = (t: string, prog: string) => t.replace("PROGRAM", prog);
 const readmeLP = (sym: string, wallet: string, split: any) => `MORPH KEEPER (community LP) - re-morphs YOUR ${sym} Morph liquidity 24/7 from your own computer
 
-SETUP (one time)
+SETUP (one time; extract the zip first)
 1. In your wallet app, open the wallet you added Morph liquidity with (${short(wallet)}) and export its private key.
 2. Open dev-key.txt in this folder, replace the line with the key, save, close. (The file name is the same for
    everyone; it holds YOUR wallet's key.)
 3. Windows: double-click "Start Morph Keeper". (The first time it may install Node.js; then run it again.)
-   Mac/Linux: run ./start-morph-keeper.sh in a terminal (needs Node.js 20+).
+   Mac: double-click "Start Morph Keeper.command". If macOS blocks it, or on Linux: open a terminal in this folder and
+   run: sh start-morph-keeper.sh (needs Node.js 20+, from https://nodejs.org).
 
 WHAT IT DOES
 - Every minute it checks your positions. When price drifts far enough it re-morphs: pulls your liquidity,
@@ -129,12 +108,13 @@ const NET: Record<string, { name: string; dex: string; dexName: string; native: 
 };
 const readmeEVM = (sym: string, net: string, wallet: string, create: boolean) => { const n = NET[net]; return `MORPH EVM KEEPER - keeps your ${sym} Morph liquidity evolving 24/7 on ${n.name} (${n.dexName}), from your own computer
 
-SETUP (one time)
+SETUP (one time; extract the zip first)
 1. In your wallet app (MetaMask, Rabby...), open the wallet ${wallet.slice(0, 6)}...${wallet.slice(-4)} and export its private key.
 2. Open evm-key.txt in this folder, replace the line with the key, save, close.
 3. Keep some ${n.native} in that wallet for gas (the keeper leaves "gasReserve" untouched), plus the budget in settings.json.
 4. Windows: double-click "Start Morph Keeper". (The first time it may install Node.js; then run it again.)
-   Mac/Linux: run ./start-morph-keeper.sh in a terminal (needs Node.js 20+).
+   Mac: double-click "Start Morph Keeper.command". If macOS blocks it, or on Linux: open a terminal in this folder and
+   run: sh start-morph-keeper.sh (needs Node.js 20+, from https://nodejs.org).
 
 WHAT IT DOES
 - First run: puts your budget ("budget" in settings.json) into the coin's ${n.dexName} pool as the Swarm's shape:
@@ -161,12 +141,13 @@ SAFETY
 // Morph Hook (beta) keeper: the keeper wallet only calls reshape / setFee on the hook, for this one pool (text from keeper-evm hook mode)
 const readmeHook = (sym: string, net: string, wallet: string, hook: string) => { const n = NET[net] || { name: net, native: "ETH" }; const w = wallet ? `${wallet.slice(0, 6)}...${wallet.slice(-4)}` : "the address you set as keeper on /evm"; return `MORPH HOOK KEEPER (BETA) - keeps your ${sym} Morph Hook vault evolving 24/7 on ${n.name} (Uniswap v4), from your own computer
 
-SETUP (one time)
+SETUP (one time; extract the zip first)
 1. Pick the wallet that will be the keeper (${w}). A fresh wallet is best: it never holds the vault's funds.
 2. On morphliquidity.fun/evm, with the vault OWNER wallet, set this wallet as the vault's keeper (Set keeper).
 3. Export the keeper wallet's private key, open evm-key.txt in this folder, replace the line with the key, save, close.
 4. Keep a little ${n.native} in the keeper wallet for gas. It needs nothing else.
-5. Windows: double-click "Start Morph Keeper". Mac/Linux: run ./start-morph-keeper.sh (needs Node.js 20+).
+5. Windows: double-click "Start Morph Keeper". Mac: double-click "Start Morph Keeper.command". If macOS blocks it, or on
+   Linux: open a terminal in this folder and run: sh start-morph-keeper.sh (needs Node.js 20+, from https://nodejs.org).
 
 WHAT IT DOES
 - The vault's funds stay inside the Morph Hook contract (${hook}). The keeper never holds them and can't withdraw them.
@@ -197,11 +178,12 @@ BETA
 `; };
 const readme = (sym: string, dev: string) => `MORPH KEEPER - re-morphs your ${sym} Morph liquidity 24/7 from your own computer
 
-SETUP (one time)
+SETUP (one time; extract the zip first)
 1. In your wallet app, open your dev wallet (${short(dev)}) and export its private key.
 2. Open dev-key.txt in this folder, replace the line with the key, save, close.
 3. Windows: double-click "Start Morph Keeper". (The first time it may install Node.js; then run it again.)
-   Mac/Linux: run ./start-morph-keeper.sh in a terminal (needs Node.js 20+).
+   Mac: double-click "Start Morph Keeper.command". If macOS blocks it, or on Linux: open a terminal in this folder and
+   run: sh start-morph-keeper.sh (needs Node.js 20+, from https://nodejs.org).
 
 THAT IS IT
 - Leave the window open. Every minute it checks your pool. When price drifts far enough it re-morphs:
@@ -266,32 +248,6 @@ SAFETY
   own 2% pool, and Last Stand (burns coin from your wallet during slow declines).
 - Anyone with dev-key.txt controls your dev wallet. Never share it, upload it, or send it to anyone.
 `;
-
-// --- minimal ZIP writer (stored, no compression) ---
-const crcTable = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
-const crc32 = (u: Uint8Array) => { let c = 0xffffffff; for (let i = 0; i < u.length; i++) c = crcTable[(c ^ u[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
-function zip(files: { name: string; data: Uint8Array }[]): Blob {
-  const enc = new TextEncoder(), parts: BlobPart[] = [], central: Uint8Array[] = [];
-  let offset = 0;
-  for (const f of files) {
-    const name = enc.encode(f.name), crc = crc32(f.data), size = f.data.length;
-    const h = new DataView(new ArrayBuffer(30));
-    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
-    h.setUint32(14, crc, true); h.setUint32(18, size, true); h.setUint32(22, size, true); h.setUint16(26, name.length, true);
-    parts.push(h.buffer as ArrayBuffer, name, f.data);
-    const c = new DataView(new ArrayBuffer(46));
-    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
-    c.setUint32(16, crc, true); c.setUint32(20, size, true); c.setUint32(24, size, true); c.setUint16(28, name.length, true);
-    c.setUint32(42, offset, true);
-    const cu = new Uint8Array(46 + name.length); cu.set(new Uint8Array(c.buffer)); cu.set(name, 46); central.push(cu);
-    offset += 30 + name.length + size;
-  }
-  const cdSize = central.reduce((t, c) => t + c.length, 0);
-  const e = new DataView(new ArrayBuffer(22));
-  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
-  e.setUint32(12, cdSize, true); e.setUint32(16, offset, true);
-  return new Blob([...parts, ...central, e.buffer as ArrayBuffer], { type: "application/zip" });
-}
 
 let setup: any = null;
 
@@ -540,8 +496,7 @@ async function downloadHook() {
       { name: dir + "morph-evm-keeper.mjs", data: new Uint8Array(await prog.arrayBuffer()) },
       { name: dir + "settings.json", data: enc.encode(JSON.stringify(settings, null, 2)) },
       { name: dir + "evm-key.txt", data: enc.encode("PASTE YOUR KEEPER WALLET PRIVATE KEY HERE (replace this whole line)\n") },
-      { name: dir + "Start Morph Keeper.bat", data: enc.encode(run(BAT, "morph-evm-keeper.mjs")) },
-      { name: dir + "start-morph-keeper.sh", data: enc.encode(run(SH, "morph-evm-keeper.mjs")) },
+      ...launchers(dir, "morph-evm-keeper.mjs"),
       { name: dir + "README.txt", data: enc.encode(readmeHook(sym, setup.net, setup.wallet || "", setup.hookAddr)) },
     ]);
     const a = document.createElement("a");
@@ -570,8 +525,7 @@ async function downloadEVM() {
       { name: dir + "morph-evm-keeper.mjs", data: new Uint8Array(await prog.arrayBuffer()) },
       { name: dir + "settings.json", data: enc.encode(JSON.stringify(settings, null, 2)) },
       { name: dir + "evm-key.txt", data: enc.encode("PASTE YOUR WALLET PRIVATE KEY HERE (replace this whole line)\n") },
-      { name: dir + "Start Morph Keeper.bat", data: enc.encode(run(BAT, "morph-evm-keeper.mjs")) },
-      { name: dir + "start-morph-keeper.sh", data: enc.encode(run(SH, "morph-evm-keeper.mjs")) },
+      ...launchers(dir, "morph-evm-keeper.mjs"),
       { name: dir + "README.txt", data: enc.encode(readmeEVM(sym, setup.net, setup.wallet, setup.create)) },
     ]);
     const a = document.createElement("a");
@@ -788,8 +742,7 @@ async function download() {
       { name: dir + "morph-keeper.mjs", data: new Uint8Array(await prog.arrayBuffer()) },
       { name: dir + "settings.json", data: enc.encode(JSON.stringify(settings, null, 2)) },
       { name: dir + "dev-key.txt", data: enc.encode(`PASTE YOUR ${lp ? "" : "DEV "}WALLET PRIVATE KEY HERE (replace this whole line)\n`) },
-      { name: dir + "Start Morph Keeper.bat", data: enc.encode(run(BAT, "morph-keeper.mjs")) },
-      { name: dir + "start-morph-keeper.sh", data: enc.encode(run(SH, "morph-keeper.mjs")) },
+      ...launchers(dir, "morph-keeper.mjs"),
       { name: dir + "README.txt", data: enc.encode(lp ? readmeLP(sym, setup.wallet, split) : readme(sym, setup.devWallet)) },
     ]);
     const a = document.createElement("a");
