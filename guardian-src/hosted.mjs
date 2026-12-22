@@ -596,7 +596,7 @@ export function startHosted({ dir, cfg, me, conn, say }) {
             const { dlmmProOpen: _o, dlmmProClose: _c, ...settingsLeft } = rec.settings || {};
             rec = { ...rec, handled: wAt, wFailAt: 0, wTries: 0, withdrawn: true, ...(rec.settings ? { settings: settingsLeft } : {}) }; saveRec(rec);
             // a fresh start next time: the keeper's memory of the old positions and SOL would size the next deploy wrong
-            try { rmSync(join(HDIR, rec.keeper, "state.json"), { force: true }); } catch {}
+            for (const f of ["state.json", "state.json.new"]) try { rmSync(join(HDIR, rec.keeper, f), { force: true }); } catch {}
             await report({ owner: rec.owner, pool: rec.pool, status: "withdrawn", keeper: rec.keeper, note: "Everything was sent back to your wallet." });
           } catch (e) {
             const tries = rec.wFailAt === wAt ? (rec.wTries || 0) + 1 : 1;
