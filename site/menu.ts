@@ -37,9 +37,8 @@ const MORE: [string, Item[]][] = [
     ["/replay", "Replays", "Every re-morph, rebuilt from chain"],
     ["/coins", "Coins on Morph", "Every coin running Morph"],
     ["/genomes", "Genomes", "Copy a Swarm that works"],
-    ["/arena", "Arena", "Keepers ranked vs holding, seasons"],
+    ["/arena", "Arena", "Keepers ranked, seasons, badges"],
     ["/stats", "Stats and proof", "Totals, weekly, signed reports"],
-    ["/metrics", "Metrics", "Morph vs holding 50/50"],
   ]],
   ["Other", [
     ["/refer", "Refer and earn", "Share a link, earn from LP fees"],

@@ -23,7 +23,6 @@ export function fmtSol(v) {
 export const fmtDays = (v) => { const x = n(v); if (x == null) return "—"; const d = x >= 10 ? Math.round(x) : Math.round(x * 10) / 10; return `${d} day${d === 1 ? "" : "s"}`; };
 /** 5 hours / 2.5 days: a streak's length in plain words. */
 export const fmtHours = (v) => { const x = n(v); if (x == null) return "—"; if (x < 48) { const h = Math.round(x * 10) / 10; return `${h} hour${h === 1 ? "" : "s"}`; } return `${Math.round((x / 24) * 10) / 10} days`; };
-const cls = (v) => (n(v) > 0 ? "up" : n(v) < 0 ? "dn" : "");
 const short = (a) => (typeof a === "string" && a.length > 10 ? `${a.slice(0, 4)}…${a.slice(-4)}` : "");
 export const nameOf = (e) => (e?.symbol ? `$${e.symbol}` : e?.mint && B58.test(e.mint) ? short(e.mint) : `Pool ${short(e?.pool) || "?"}`);
 
@@ -31,7 +30,7 @@ const ago = (ms, now) => { const m = Math.max(0, Math.round((now - ms) / 60_000)
 
 // why a row is under review, in plain words (the API's review reasons; anything else is shown generically)
 export const REVIEW_WHY = {
-  aboveFees: "Its vs-holding result is far above what its LP fees explain.",
+  aboveFees: "Its result is far above what its LP fees explain.",
   valueAboveChain: "Its reported value is well above what its positions are worth on-chain.",
   holdBelowDeposits: "Its reported 'put in' is well under what the chain shows it deposited.",
   feesAboveChain: "Its reported LP fees are well above the fees its wallet claimed on-chain plus the fees still waiting in its positions.",
@@ -54,7 +53,6 @@ export function rowHtml(e, i, { now = Date.now(), season = false } = {}) {
   if (!e.team && n(e.onchainSol) != null) tags.push(`<span class="tag" title="What its positions were worth when Morph last checked them on Solana">On-chain ${esc(fmtSol(e.onchainSol))} SOL</span>`);
   if (e.holdBasis === "chain") tags.push(`<span class="tag" title="Its reported 'put in' was lower than its deposits read from the chain, so the chain's number is used">Put in: from chain</span>`);
   const unranked = e.underReview && e.rank == null;
-  const vs = season ? e.seasonVsHoldPct : e.vsHoldPct, vsSol = season ? e.seasonVsHoldSol : e.vsHoldSol;
   const g = e.genome && typeof e.genome === "object" ? e.genome : null;
   const follow = g && typeof e.follow === "string" && /^\/genomes\?g=g[0-9a-f]{12}$/.test(e.follow) ? e.follow : null;
   const gen = g ? `<div class="gen"><span>Genome: <b>${esc(g.name)}</b>${g.ref && REF.test(g.ref) ? ` <span class="mute">(${esc(g.ref)})</span>` : ""}</span>${follow ? `<a href="${follow}">Follow this genome →</a>` : ""}</div>` : "";
@@ -64,7 +62,6 @@ export function rowHtml(e, i, { now = Date.now(), season = false } = {}) {
       <div class="sub"><a href="https://app.meteora.ag/dlmm/${pool}" target="_blank" rel="noopener noreferrer">pool ${esc(short(pool))}</a>${tags.join("")}</div></div>
     <button class="rchip" type="button" data-risk="${pool}" aria-expanded="false" disabled>Risk …</button>
     <dl class="nums">
-      <div><dt>${season ? "Vs holding, this season" : "Vs holding"}</dt><dd class="${cls(vs)}">${esc(fmtPct(vs))}<small>${esc(fmtSol(vsSol))} SOL</small></dd></div>
       <div><dt>Fees per SOL</dt><dd>${esc(fmtSol(e.feesPerSol))}<small>${e.feesPerSolDay != null ? `${esc(fmtSol(e.feesPerSolDay))} a day` : "&nbsp;"}</small></dd></div>
       <div><dt>${season ? "Days this season" : "Days live"}</dt><dd>${esc(fmtDays(season ? e.seasonDays : e.days))}<small>${e.lastReportAt ? `report ${esc(ago(e.lastReportAt, now))}` : "&nbsp;"}</small></dd></div>
     </dl>
@@ -79,9 +76,9 @@ const ICONS = {
 };
 const svg = (inner) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
 export const BADGES = [
-  ["bestVsHold", "Best vs holding", "Most added vs simply holding during the season (7+ days on its Truth Card, and 7+ days since Morph first saw it)."],
+  ["bestVsHold", "Best result", "Best overall result during the season, price moves and network costs included (7+ days on its Truth Card, and 7+ days since Morph first saw it)."],
   ["streak", "Longest in-range streak", "Longest unbroken stretch this season with the price inside its shape. It restarts if the price leaves the shape, the keeper stops checking, or an hourly on-chain look finds the price outside."],
-  ["newcomer", "Best newcomer", "Best vs holding among keepers new this season (at least 1 day old, counted from when Morph first saw it)."],
+  ["newcomer", "Best newcomer", "Best overall result among keepers new this season (at least 1 day old, counted from when Morph first saw it)."],
 ];
 const dayFmt = (t) => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
@@ -96,13 +93,13 @@ export function seasonHtml(s, now = Date.now()) {
       <div class="badges">${BADGES.map(([id, t, d]) => `<div class="badge"><div class="bt"><span class="bi">${svg(ICONS[id])}</span>${esc(t)}</div><div class="bd">${esc(d)}</div><div class="bv mute">Opens ${esc(dayFmt(Number(s.startsAt)))}</div></div>`).join("")}</div>`;
   }
   const b = s.badges || {};
-  const val = (id, e) => id === "streak" ? `${esc(fmtHours(e.streakHours))} in range${e.streakLive ? ", still going" : ""}` : `${esc(fmtPct(e.seasonVsHoldPct))} vs holding (${esc(fmtSol(e.seasonVsHoldSol))} SOL)`;
+  const val = (id, e) => id === "streak" ? `${esc(fmtHours(e.streakHours))} in range${e.streakLive ? ", still going" : ""}` : `${esc(fmtSol(e.feesPerSol))} SOL in LP fees per SOL`;
   return `<div class="st"><h2>${label}</h2><span class="pill pill-info">Day ${esc(s.day ?? "?")} of 28</span></div>
     <p class="when">${esc(dayFmt(Number(s.startsAt)))} to ${esc(dayFmt(Number(s.endsAt) - 1))} (UTC). Badges use reports sent during the season only, and go to keepers still reporting in its last 24 hours.</p>
     <div class="badges">${BADGES.map(([id, t, d]) => {
       const e = b[id];
       return `<div class="badge"><div class="bt"><span class="bi">${svg(ICONS[id])}</span>${esc(t)}</div><div class="bd">${esc(d)}</div>${e
-        ? `<div class="bw">${esc(nameOf(e))}</div><div class="bv ${id === "streak" ? "" : cls(e.seasonVsHoldPct)}">${val(id, e)}</div>`
+        ? `<div class="bw">${esc(nameOf(e))}</div><div class="bv">${val(id, e)}</div>`
         : `<div class="bv mute">No keeper qualifies yet.</div>`}</div>`;
     }).join("")}</div>`;
 }
@@ -113,7 +110,7 @@ export function lastSeasonHtml(ls) {
   const b = ls.badges;
   const items = BADGES.map(([id, t]) => {
     const e = b[id];
-    const v = !e ? "nobody qualified" : id === "streak" ? `${nameOf(e)}, ${fmtHours(e.streakHours)} in range` : `${nameOf(e)}, ${fmtPct(e.seasonVsHoldPct)} vs holding`;
+    const v = !e ? "nobody qualified" : id === "streak" ? `${nameOf(e)}, ${fmtHours(e.streakHours)} in range` : nameOf(e);
     return `<li><b>${esc(t)}:</b> ${esc(v)}</li>`;
   }).join("");
   return `<div class="last"><h3>Season ${esc(Number(ls.n) || "?")} results</h3><ul>${items}</ul></div>`;

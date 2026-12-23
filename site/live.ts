@@ -221,10 +221,9 @@ function engineView(e: any) {
   const name = e.picked === "evolved" ? "Evolved shape" : `Meteora ${esc(String(e.picked).replace("-R", " ±"))} bins`;
   $("swarm").innerHTML = `<div class="agent"><div class="ahead"><b>Website engine</b><span class="pct">${name}</span></div><small>No Swarm in this mode. The keeper runs the website's shape search on this pool's own candles and keeps whichever shape did best on the newest 30% it didn't learn from.</small>
     <dl><dt>Shape</dt><dd>${e.halfWidth != null ? `${2 * e.halfWidth + 1} bins, ${e.pieces} pieces` : "—"}</dd><dt>Re-morphs at</dt><dd>${e.trigger != null ? `${Math.round(e.trigger * 100)}% of the way to the edge` : "—"}</dd>
-    <dt>Searched</dt><dd>${e.generations} generations on ${e.candles} candles</dd><dt>Held-out score vs holding</dt><dd>${p(e.fitness)}</dd>
-    <dt>${e.picked === "evolved" ? "Best Meteora shape" : "Evolved shape"}</dt><dd>${p(e.picked === "evolved" ? e.presetFitness : e.evolvedFitness)}</dd>
+    <dt>Searched</dt><dd>${e.generations} generations on ${e.candles} candles</dd>
     <dt>In range (held-out)</dt><dd>${e.inRange != null ? Math.round(e.inRange * 100) + "%" : "—"}</dd></dl>${e.why ? `<p class="mute small">Last search attempt failed (${esc(e.why)}), so it kept this shape.</p>` : ""}
-    <p class="mute small">Scores are from past candles, not a promise. The Truth Card (Armor tab) shows how the live liquidity is really doing.</p></div>`;
+    <p class="mute small">Picked on past candles, not a promise. The Truth Card (Armor tab) shows the live liquidity.</p></div>`;
   memory(null);
 }
 // ---- tabs (also from the address: /live?coin=MINT#keeper) ----
@@ -392,32 +391,18 @@ function armor(a: any) {
     + st("Range Rescues", String(rg.rescues || 0), `${rg.episodes || 0} time${rg.episodes === 1 ? "" : "s"} out of range`);
   const t = a.truth;
   if (t) {
-    const H = headline(t);
-    const cls = H.vs > 0 ? "pos" : H.vs < 0 ? "neg" : "";
-    const day = (ms: number) => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
-    const basisNote = H.basis ? `<div class="h50"><span class="mute">${H.basis === "sol" ? "Everything put in, kept as SOL" : H.basis === "token" ? `Everything put in, kept as ${esc(sym)} bought at the time` : "Everything put in, kept as it went in (SOL as SOL, coin as coin)"}: ${fmt(t.holdBasisSol)} SOL now${t.basisSource === "deposit" ? ", counted from your deposit" : ", counted from when tracking started"}${t.hbLegacy && t.hbSince ? `. Additions before ${day(t.hbSince)} count at that day's price` : ""}</span></div>` : "";
     $("trsum").textContent = `· since ${new Date(t.since).toLocaleDateString([], { month: "short", day: "numeric" })} (${t.days} days)`;
     const it = (k: string, v: string) => `<div><small>${k}</small><span class="v">${v}</span></div>`;
-    $("truth").innerHTML = `<div class="tcard"><div class="big"><b class="${cls}">${sgn(H.vs)} SOL</b><span class="mute">${H.label}${H.pct != null ? ` (${sgn(H.pct, 2)}%)` : ""}</span></div>
-      ${basisNote}${t.vs5050Sol != null ? `<div class="h50"><b class="${t.vs5050Sol > 0 ? "pos" : t.vs5050Sol < 0 ? "neg" : ""}">${sgn(t.vs5050Sol)} SOL</b><span class="mute">vs holding the deposits 50/50${t.vs5050Pct != null ? ` (${sgn(t.vs5050Pct, 2)}%)` : ""}: the LP + everything taken out${t.networkFeesSol ? " − network fees" : ""} (${fmt(t.valueSol + t.outSol - (t.networkFeesSol || 0))} SOL) against each deposit kept as half SOL, half ${esc(sym)} (${fmt(t.hold5050Sol)} SOL now)${t.h50Legacy ? `. Additions before ${new Date(t.h50Since).toLocaleDateString([], { month: "short", day: "numeric" })} count from that day` : ""}</span></div>` : ""}
-      ${it("Value now", `${fmt(t.valueSol)} SOL`)}${it("Holding instead", `${fmt(H.hold)} SOL`)}${it("LP fees earned", `${fmt(t.feesSol)} SOL`)}
+    $("truth").innerHTML = `<div class="tcard"><div class="big"><b>${fmt(t.feesSol)} SOL</b><span class="mute">LP fees earned</span></div>
+      ${it("Value now", `${fmt(t.valueSol)} SOL`)}
       ${it("Taken out", `${fmt(t.outSol)} SOL`)}${it("Put in since", `${fmt(t.putInSol)} SOL${t.putInCoin ? ` + ${fmt(t.putInCoin)} ${esc(sym)}` : ""}`)}${it("Creator fees added", `${fmt(t.creatorFeesSol)} SOL`)}
-      ${it("Fees compounded", `${fmt(t.compoundedSol)} SOL in ${t.compounds}`)}${t.networkFeesSol != null ? it("Network fees paid", `${fmt(t.networkFeesSol)} SOL (already taken off)`) : ""}${t.dustSol || t.dustCoin ? it("Waiting in wallet", `${fmt(t.dustSol)} SOL${t.dustCoin ? ` + ${fmt(t.dustCoin)} ${esc(sym)}` : ""} (re-morph leftovers, counted in value)`) : ""}${t.burnedFromWallet?.coin ? it("Burned from wallet", `${fmt(t.burnedFromWallet.coin)} ${esc(sym)} by Last Stand (not part of the result)`) : ""}${it("Price since start", t.priceChangePct == null ? "—" : `${sgn(t.priceChangePct, 2)}%`)}${it("Time in range (24h)", pc(rg.pct24h))}</div>
+      ${it("Fees compounded", `${fmt(t.compoundedSol)} SOL in ${t.compounds}`)}${t.networkFeesSol != null ? it("Network fees paid", `${fmt(t.networkFeesSol)} SOL`) : ""}${t.dustSol || t.dustCoin ? it("Waiting in wallet", `${fmt(t.dustSol)} SOL${t.dustCoin ? ` + ${fmt(t.dustCoin)} ${esc(sym)}` : ""} (re-morph leftovers, counted in value)`) : ""}${t.burnedFromWallet?.coin ? it("Burned from wallet", `${fmt(t.burnedFromWallet.coin)} ${esc(sym)} by Last Stand`) : ""}${it("Price since start", t.priceChangePct == null ? "—" : `${sgn(t.priceChangePct, 2)}%`)}${it("Time in range (24h)", pc(rg.pct24h))}</div>
       <div class="tact"><button class="btn" id="tdl">Download card</button><button class="btn" id="tshare" type="button">Copy share link</button></div>`;
     $("tdl").addEventListener("click", () => cardImage(t, rg));
     $("tshare").addEventListener("click", () => copyShare("armor"));
   }
   const ev = (a.events || []).slice().reverse();
   $("alerts").innerHTML = ev.length ? ev.map((e: any) => `<tr><td style="white-space:nowrap" class="mute">${since(e.at)}</td><td>${esc(e.text)}</td></tr>`).join("") : `<tr><td class="mute">Nothing yet.</td></tr>`;
-}
-// the headline: vs holding the mix the user chose (holdBasis) when the keeper reports it, else vs holding what went in
-function headline(t: any) {
-  if (t.vsBasisSol != null && t.holdBasisSol != null) {
-    const b = t.holdBasis === "sol" || t.holdBasis === "token" ? t.holdBasis : "mix";
-    return { vs: t.vsBasisSol, pct: t.vsBasisPct ?? null, hold: t.holdBasisSol, basis: b,
-      label: b === "sol" ? "vs holding SOL" : b === "token" ? "vs holding the coin" : "vs holding what you put in" };
-  }
-  return { vs: t.vsHoldSol, pct: t.vsHoldPct ?? null, hold: t.holdSol, basis: "", label: "vs simply holding" };
 }
 // a shareable 1200×675 image of the card
 function cardImage(t: any, rg: any) {
@@ -428,19 +413,11 @@ function cardImage(t: any, rg: any) {
   const done = (logo?: HTMLImageElement) => {
     if (logo) g.drawImage(logo, 60, 48, 190, 190 * logo.height / logo.width);
     g.fillStyle = ink; g.font = "700 46px Geist, sans-serif"; g.fillText(`${sym} Truth Card`, 290, 100);
-    // coins on share.mjs HIDE_VS_HOLD_COINS (Morph's own): LP fees as the big number, no vs-holding line or holding cell
-    const L = truthImageLayout(COIN);
+    const L = truthImageLayout();
     g.fillStyle = mute; g.font = "24px Geist, sans-serif"; g.fillText(`${L.subtitle} · since ${new Date(t.since).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}`, 290, 140);
-    const H = headline(t);
-    if (L.big === "fees") {
-      g.fillStyle = ink; g.font = "700 96px Geist, sans-serif"; g.fillText(`${fmt(t.feesSol)} SOL`, 60, 320);
-      g.fillStyle = mute; g.font = "28px Geist, sans-serif"; g.fillText("LP fees earned", 64, 365);
-    } else {
-      g.fillStyle = H.vs >= 0 ? acc : "#ff8a80"; g.font = "700 96px Geist, sans-serif";
-      g.fillText(`${sgn(H.vs)} SOL`, 60, 320);
-      g.fillStyle = mute; g.font = "28px Geist, sans-serif"; g.fillText(`${H.basis ? H.label.replace("the coin", sym) : "vs holding"}${H.pct != null ? ` (${sgn(H.pct, 2)}%)` : ""}`, 64, 365);
-    }
-    const all: Record<string, [string, string]> = { value: ["Value now", `${fmt(t.valueSol)} SOL`], hold: ["Holding instead", `${fmt(H.hold)} SOL`], fees: ["LP fees earned", `${fmt(t.feesSol)} SOL`],
+    g.fillStyle = ink; g.font = "700 96px Geist, sans-serif"; g.fillText(`${fmt(t.feesSol)} SOL`, 60, 320);
+    g.fillStyle = mute; g.font = "28px Geist, sans-serif"; g.fillText("LP fees earned", 64, 365);
+    const all: Record<string, [string, string]> = { value: ["Value now", `${fmt(t.valueSol)} SOL`],
       range: ["Time in range 24h", rg.pct24h == null ? "tracking" : `${rg.pct24h}%`], compounded: ["Fees compounded", `${fmt(t.compoundedSol)} SOL`], price: ["Price since start", t.priceChangePct == null ? "—" : `${sgn(t.priceChangePct, 2)}%`] };
     const cells: [string, string][] = L.cells.map((k: string) => all[k]);
     cells.forEach(([k, v], i) => {
@@ -594,11 +571,10 @@ function hookDraw(s: any, nat: string, sym: string, c: any, link: (a: string) =>
     : `<p class="mute">The hook's reference price isn't available from the pool reader yet.</p>`;
   // Truth Card
   if (tc) {
-    const cls = tc.vs > 0 ? "pos" : tc.vs < 0 ? "neg" : "";
     const it = (k: string, v: string) => `<div><small>${k}</small><span class="v">${v}</span></div>`;
     $("h-trsum").textContent = s.deposited.native + s.deposited.coin > 0 ? `· in ${nat}, at ${s.truth?.priceBasis === "spot" ? "today's pool price" : "the hook's reference price"}` : "";
-    $("h-truth").innerHTML = s.deposited.native + s.deposited.coin > 0 ? `<div class="tcard"><div class="big"><b class="${cls}">${sgn(tc.vs)} ${esc(nat)}</b><span class="mute">vs holding what was deposited${tc.vsPct != null ? ` (${sgn(tc.vsPct, 2)}%)` : ""}</span></div>
-      ${it("Value now", `${fmtNum(tc.value)} ${esc(nat)}`)}${it("Holding instead", `${fmtNum(tc.hold)} ${esc(nat)}`)}${it("LP fees earned", `${fmtNum(tc.fees)} ${esc(nat)}`)}
+    $("h-truth").innerHTML = s.deposited.native + s.deposited.coin > 0 ? `<div class="tcard"><div class="big"><b>${fmtNum(tc.fees)} ${esc(nat)}</b><span class="mute">LP fees earned</span></div>
+      ${it("Value now", `${fmtNum(tc.value)} ${esc(nat)}`)}
       ${it("Deposited", `${fmtNum(s.deposited.native)} ${esc(nat)} + ${fmtNum(s.deposited.coin)} ${esc(sym)}`)}${it("In ranges", `${fmtNum(s.inPositions.native)} ${esc(nat)} + ${fmtNum(s.inPositions.coin)} ${esc(sym)}`)}
       ${it("Waiting in the vault", `${fmtNum(s.idle.native)} ${esc(nat)} + ${fmtNum(s.idle.coin)} ${esc(sym)}`)}${s.claims.coin + s.claims.native > 0 ? it("Exited, waiting to be claimed", `${fmtNum(s.claims.native)} ${esc(nat)} + ${fmtNum(s.claims.coin)} ${esc(sym)}`) : ""}${it("Fees earned", `${fmtNum(s.feesEarned.native)} ${esc(nat)} + ${fmtNum(s.feesEarned.coin)} ${esc(sym)}`)}</div>`
       : `<p class="mute">Nothing deposited yet.</p>`;

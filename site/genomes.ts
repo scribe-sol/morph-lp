@@ -5,7 +5,6 @@ const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.ch
 // plain decimals, never scientific notation
 const fmt = (v: number) => (!v ? "0" : Math.abs(v) < 0.001 ? v.toFixed(Math.min(20, 2 - Math.floor(Math.log10(Math.abs(v))))) : v.toLocaleString("en-US", { maximumSignificantDigits: 4, useGrouping: false }));
 const short = (a: string | null | undefined) => (a ? `${a.slice(0, 4)}…${a.slice(-4)}` : "—");
-const pct = (v: number | null | undefined) => (v == null ? "—" : `${v > 0 ? "+" : ""}${fmt(Math.round(v * 100) / 100)}%`);
 const NAMES: Record<string, string> = { scalper: "Scalper", flank: "Flank", backstop: "Backstop" };
 const slug = (s: string) => (s || "genome").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "genome";
 let board: any[] = [];
@@ -25,14 +24,13 @@ function card(e: any, rank: number) {
   const lineage = e.parentId
     ? `<div class="lin">Seeded from ${parent ? `<a href="#g-${esc(e.parentId)}">${esc(parent.name)}</a>` : esc(e.parentName || "a genome")} <span class="mute">(${esc(short(e.parentId.split(":")[0]))} pool, by ${esc(short(e.parentId.split(":")[1]))})</span></div>`
     : `<div class="lin mute">Original lineage</div>`;
-  const vsCls = r.vsHoldPct == null ? "" : r.vsHoldPct >= 0 ? " good" : " bad";
   return `<article class="g" id="g-${esc(e.id)}">
     <div class="gh"><span class="rk">#${rank}</span><div><div class="nm">${esc(e.name)}</div>
       <div class="sub">Coin ${e.mint ? `<a href="/live?coin=${esc(e.mint)}">${esc(short(e.mint))}</a>` : "—"} · <a href="https://app.meteora.ag/dlmm/${esc(e.pool)}" target="_blank" rel="noopener">pool ${esc(short(e.pool))}</a> · creator ${esc(short(e.owner))}</div></div>
       <span class="cp" title="Swarms seeded from this genome">${e.copies || 0} ${e.copies === 1 ? "copy" : "copies"}</span></div>
     ${shape(e.genome)}
-    <dl><dt>vs holding</dt><dt>Fees per 1 SOL per day</dt><dd class="${vsCls.trim()}">${pct(r.vsHoldPct)}</dd><dd>${r.feesPerSolDay == null ? "—" : `${fmt(r.feesPerSolDay)} SOL`}</dd>
-    <dt>Days running</dt><dt>Generations</dt><dd>${r.days == null ? "—" : fmt(Math.round(r.days * 10) / 10)}</dd><dd>${r.generations ?? "—"}</dd></dl>
+    <dl><dt>Fees per 1 SOL per day</dt><dt>Days running</dt><dd>${r.feesPerSolDay == null ? "—" : `${fmt(r.feesPerSolDay)} SOL`}</dd><dd>${r.days == null ? "—" : fmt(Math.round(r.days * 10) / 10)}</dd>
+    <dt>Generations</dt><dt></dt><dd>${r.generations ?? "—"}</dd><dd></dd></dl>
     ${lineage}
     <div class="acts">
       <button class="btn sm" data-dl="${esc(e.id)}">Download genome</button>
@@ -49,8 +47,6 @@ async function load() {
     board = d.genomes || [];
     $("t-n").textContent = String(board.length);
     $("t-copies").textContent = String(board.reduce((t, e) => t + (e.copies || 0), 0));
-    const best = board.find((e) => e.results?.vsHoldPct != null);
-    $("t-best").textContent = best ? pct(best.results.vsHoldPct) : "—";
     $("grid").innerHTML = board.length ? board.map((e, i) => card(e, i + 1)).join("")
       : `<div class="empty"><b>No genomes on the board yet.</b><p class="mute">A genome shows up here once a keeper running the Swarm publishes its signed report with a Shape Genome. Swarms that haven't reported for 3 days drop off.</p><a href="/keeper">Set up a keeper →</a></div>`;
     lastOk = Date.now();
