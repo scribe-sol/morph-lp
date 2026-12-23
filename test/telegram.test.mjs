@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as T from "../netlify/lib/telegram.mjs";
-import { handler } from "../netlify/functions/telegram.mjs";
+import { makeBot } from "../netlify/functions/telegram.mjs";
 
 process.env.TELEGRAM_BOT_TOKEN = "123456:" + "x".repeat(35); // made up
 const POOL = "9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG", DEV = "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX", MINT = "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe";
@@ -23,7 +23,7 @@ const coin = (r = report()) => ({ pool: POOL, owner: DEV, dev: DEV, mint: MINT, 
 let chatNo = -1000;
 function bot({ role = "administrator", find = async (m) => (m === MINT ? coin() : null), locks = async () => [], answers } = {}) {
   const store = mem(), tg = telegram({ getChatMember: () => ({ ok: true, result: { status: role } }), ...answers }), chat = --chatNo;
-  const h = handler({ store: () => store, find, locks, swarm: () => ({ get: async () => report() }), fetcher: tg.fetcher });
+  const h = makeBot({ store: () => store, find, locks, swarm: () => ({ get: async () => report() }), fetcher: tg.fetcher });
   const post = (u, secret = T.hookSecret()) => h(new Request("https://x/api/telegram", { method: "POST", headers: { "x-telegram-bot-api-secret-token": secret }, body: JSON.stringify(u) }));
   const send = (text, extra = {}) => post({ message: { chat: { id: chat, type: "supergroup" }, from: { id: 7 }, text, ...extra } });
   return { store, tg, chat, h, post, send };
@@ -114,4 +114,8 @@ test("burns link to their transaction; counters that restart don't post; a ticke
   assert.doesNotMatch(T.postText(coin(), T.news(base, report({ burns: [{ at: 5000, coin: 246_979, sig: '"><b>' }] }))), /href/);
   assert.equal(T.news(base, report({ cf: 0, lp: 0 })), null);
   assert.equal(T.ticker('<a href="x">'), "$ahrefx"); assert.equal(T.ticker(""), "this coin");
+});
+test("no function file exports `handler`: Netlify would take it for its old format and ignore config.path", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs"), dir = new URL("../netlify/functions/", import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".mjs"))) assert.doesNotMatch(readFileSync(new URL(f, dir), "utf8"), /export\s+(const|let|async function|function)\s+handler\b|export\s*\{[^}]*\bhandler\b/, f);
 });
