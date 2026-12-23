@@ -47,6 +47,8 @@ async function setup() {
     return cp?.exists && isB58(cp.pool || "") ? cp.pool : "";
   };
   const morphFound = ["keeper", "hosted", "registry"].includes(find?.source) && isB58(find?.pool || "");
+  // no known launch wallet: the owner came from Morph's coins list, so its pool does too (the standard pool may be someone else's)
+  if (!isB58(poolAddr) && !owner && !isB58(coin?.creator || "") && morphFound) poolAddr = find.pool;
   if (!isB58(poolAddr) && !owner && dev) poolAddr = await stdPool();
   if (!isB58(poolAddr) && morphFound) poolAddr = find.pool;
   if (!isB58(poolAddr) && isB58(find?.pool || "")) poolAddr = find.pool;

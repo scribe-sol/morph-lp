@@ -21,12 +21,15 @@ async function j(url: string, init?: RequestInit) { const r = await fetch(url, i
 const priceAt = (bin: number) => Math.pow(1 + binStep / 1e4, bin) * Math.pow(10, decX - decY);
 
 async function setup() {
-  const coin = await j(`/api/coin?mint=${COIN}`);
-  dev = coin.creator;
+  // coins without a known launch wallet: the wallet and pool come from Morph's coins list, as on /live
+  const [coin, find] = await Promise.all([j(`/api/coin?mint=${COIN}`).catch(() => ({})), j(`/api/live-find?mint=${COIN}`).catch(() => null)]);
+  dev = coin.creator || find?.owner || "";
+  if (!dev) throw new Error("No Morph liquidity found for this coin.");
   const meta = await fetch(`/api/meta/${COIN}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  sym = meta?.symbol || "coin";
+  sym = meta?.symbol || find?.symbol || "coin";
   $("title").textContent = `${sym} · Re-morph replay`;
   document.title = `${sym} re-morph replay · Morph`;
+  if (!mainPool && !coin.creator && find?.owner && find.pool) mainPool = find.pool;
   if (!mainPool) {
     const cp = await j("/api/create-pool", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user: dev, mintX: COIN, mintY: SOL, binStep: 100, feeBps: 100, price: coin.priceSol || 1e-9 }) });
     if (!cp.exists) throw new Error("This coin has no Morph pool yet.");
@@ -43,7 +46,7 @@ async function setup() {
 async function load() {
   const r = await j(`/api/replay?owner=${dev}&pools=${[mainPool, bpPool].filter(Boolean).join(",")}`);
   events = r.events || [];
-  if (!events.length) { $("list").innerHTML = `<p class="mute">${r.complete ? "No re-morphs found yet." : "Reading the transactions from Solana… refresh in a few seconds."}</p>`; return; }
+  if (!events.length) { $("list").innerHTML = `<p class="mute">${r.complete ? "No re-morphs found yet." : `No re-morphs in the ${Number(r.decoded) || 0} transactions read so far. Refresh to read more.`}</p>`; return; }
   renderList();
   show(events.length - 1, false);
   if (!r.complete) $("note").textContent = "Still reading older transactions from Solana; refresh to see more.";
