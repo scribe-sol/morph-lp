@@ -10,7 +10,7 @@ const json = (o, status = 200) => new Response(JSON.stringify(o), { status, head
 const HELP = "Send <code>/morph</code> and your coin's address, and I'll post here when Morph reshapes its liquidity, adds creator fees, burns coin or locks liquidity.\n\n/status: how the pool is doing\n/stop: stop posting here";
 const last = new Map(); // chat → when it last asked for something (best effort, per warm instance)
 
-export function handler({ store = () => getStore({ name: "telegram", consistency: "strong" }), find = findCoin, locks = locksOf, swarm = () => getStore({ name: "swarm" }), fetcher = fetch } = {}) {
+export function makeBot({ store = () => getStore({ name: "telegram", consistency: "strong" }), find = findCoin, locks = locksOf, swarm = () => getStore({ name: "swarm" }), fetcher = fetch } = {}) {
   const say = (chat, text, extra = {}) => T.call("sendMessage", { chat_id: chat, text, parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...extra }, fetcher);
   async function setup() {
     const me = await T.call("getMe", {}, fetcher); if (!me.ok) return { on: false, why: me.why };
@@ -74,5 +74,5 @@ export function handler({ store = () => getStore({ name: "telegram", consistency
     return json({ ok: true }); // always: Telegram would send a failed update again and again
   };
 }
-export default handler();
+export default makeBot();
 export const config = { path: "/api/telegram" };
