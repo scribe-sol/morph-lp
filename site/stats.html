@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Morph stats and proof · Morph liquidity</title>
-<meta name="description" content="Every Morph keeper added up: LP fees, what price moves took, value against simply holding, day by day, with every number linked to Solana to check.">
+<meta name="description" content="Who uses Morph: keepers, wallets, coins, SOL in pools and volume, day by day, with every number linked to Solana to check.">
 <meta property="og:site_name" content="Morph">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Morph stats and proof">
@@ -75,12 +75,12 @@ table.proof{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0 18p
   <div class="livehead"><h1>Morph stats</h1><span class="dot"><i></i>LIVE</span></div>
   <p class="mute">Every Morph keeper added up. Each number comes from that keeper's latest report, signed by the wallet that runs it (the site checks the signature), and every transaction behind it is on Solana: use the links in the table to check them yourself.</p>
   <section class="ps" id="project" aria-live="polite">
-    <h2>Project stats</h2>
-    <p class="mute" id="ps-intro">The honest numbers first: what went in, the LP fees it earned, and how it did against simply holding, with every cost and price move counted. Each number says how many keepers it rests on (n). Our own keepers (the dev wallet, which runs the main pool and the 2% pool, and our own hosted keeper) are shown apart from users'.</p>
+    <h2>Usage</h2>
+    <p class="mute" id="ps-intro">Who uses Morph and how much runs on it. Each number says how many keepers it rests on (n). Our own keepers (the dev wallet, which runs the main pool and the 2% pool, and our own hosted keeper) are shown apart from users'.</p>
     <div class="card-grid tripod" id="ps-tripod"><div class="card"><small>Loading…</small><b>—</b></div></div>
-    <div id="ps-verdict"></div>
+    
     <div id="ps-groups"></div>
-    <details id="ps-nc-wrap"><summary>Not tracked yet, and why</summary><div id="ps-nc"></div></details>
+    
     <details><summary>How every number is worked out</summary><dl id="ps-defs"></dl></details>
   </section>
   <h2>Every keeper, latest reports</h2>
@@ -88,8 +88,8 @@ table.proof{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0 18p
   <h3>LP fees per day <span class="mute" id="since" style="font-weight:400;font-size:15px"></span></h3>
   <div class="chart" id="chart"></div><div class="cdays" id="cdays"></div>
   <h3 id="proof">Proof, per coin</h3>
-  <p class="mute" style="margin-top:-4px">LP fees are what the positions earned. Lost to price moves is what trades took from the positions as price moved (fees left out), counted from when the keeper started measuring it. Vs holding compares the liquidity's value now with simply holding everything that went in, losses and fees included.</p>
-  <div class="tw"><table class="proof"><thead><tr><th>Coin</th><th>LP fees</th><th>Lost to price moves</th><th>Net</th><th>Vs holding</th><th>In range (24h)</th><th>Check it</th></tr></thead><tbody id="rows"><tr><td colspan="7" class="mute">Loading…</td></tr></tbody></table></div>
+  <p class="mute" style="margin-top:-4px">LP fees are what the positions earned. They are before price moves: liquidity can still lose value when the price moves a lot.</p>
+  <div class="tw"><table class="proof"><thead><tr><th>Coin</th><th>LP fees</th><th>Check it</th></tr></thead><tbody id="rows"><tr><td colspan="3" class="mute">Loading…</td></tr></tbody></table></div>
   <div class="cta" style="margin-bottom:14px"><b>Refer and earn.</b> <span class="mute">Get 2% of the LP fees of every keeper you bring to Morph, paid by their keeper to your wallet. <a href="/refer">Get your link</a></span></div>
   <div class="cta"><b>Running Morph on your coin?</b> <span class="mute">Put a live badge on your site or in your community. Open your coin's dashboard and copy it from the Keeper tab.</span></div>
 </main>

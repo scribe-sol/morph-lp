@@ -483,6 +483,7 @@ const walletBtn = walletButton($("wallet"), (c) => {
     if (ONE_BUTTON_247) { $("hsteps").innerHTML = ""; renderHosted([]); }
   }
   wallet = c?.provider ?? null; me = c?.address ?? "";
+  $("cfbtn").hidden = false; refreshCreatorFees();
   refreshBalance();
   if (ONE_BUTTON_247) refreshHosted();
 });
@@ -1456,6 +1457,40 @@ async function refreshBalance() {
   } catch { if (seq === balSeq) note.textContent = `Couldn't read your balance just now.${solNote}`; }
 }
 
+// Devs: pump.fun creator fees waiting for this wallet (all its coins together). One approval claims them to the wallet
+// and fills in the SOL amount; Deploy then works as usual. Hidden when there's nothing to claim.
+let cfSeq = 0;
+async function refreshCreatorFees() {
+  const seq = ++cfSeq, owner = wallet ? me : "", box = $("cfbox");
+  if (!owner) { box.hidden = true; return; }
+  const j = await fetch(`/api/creator-fees?creator=${owner}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (seq !== cfSeq) return;
+  const sol = Number(j?.claimable) || 0;
+  box.hidden = !(sol >= 0.01) || depMix() === "token";
+  $("cfbtn").textContent = `Use my creator fees (${fmt(sol)} SOL)`;
+  $("cfmsg").textContent = "";
+}
+async function useCreatorFees() {
+  if (!wallet) await connect();
+  if (!wallet) return;
+  const btn = $("cfbtn") as HTMLButtonElement, msg = $("cfmsg"), owner = me;
+  btn.disabled = true;
+  try {
+    if (!(await confirmBox("Claim your pump.fun creator fees to this wallet, then use that amount for this deposit? pump.fun keeps the fees of every coin this wallet launched together, so this claims all of them. Nothing goes into the pool until you press Deploy."))) return;
+    msg.textContent = "Waiting for your wallet…";
+    const r = await fetch("/api/creator-fees", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ owner }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "couldn't build the claim");
+    await signAndSend([solanaWeb3.Transaction.from(b64ToBytes(j.tx))], () => "Claimed creator fees", (h) => { msg.innerHTML = h; });
+    const inp = $("solin") as HTMLInputElement;
+    inp.value = fieldNum(j.claimable);
+    inp.dispatchEvent(new Event("input"));
+    msg.innerHTML += ` · ${esc(fmt(j.claimable))} SOL is in your wallet and filled in above. Press Deploy to put it in the pool.`;
+    btn.hidden = true;
+  } catch (e: any) { msg.textContent = `Not claimed: ${e?.message ?? e}`; }
+  finally { btn.disabled = false; }
+}
+
 // true when the ?genome= link (if any) has loaded; while it loads, waits for it; if it failed, asks before deploying
 // Morph's own shape instead (once per failed link)
 async function genomeLinkReady(): Promise<boolean> {
@@ -1762,7 +1797,8 @@ async function renderHosted(list: any[]) {
   $("morphit").addEventListener("click", flow(morphIt));
   // the deposit choice: last pick remembered (default SOL); the Tokens field prefills from the wallet, Max fills it all
   try { const v = localStorage.getItem(DEP_KEY); if (v === "sol" || v === "token" || v === "both") ($("depmix") as HTMLSelectElement).value = v; } catch { /* storage unavailable */ }
-  $("depmix").addEventListener("change", () => syncDeposit());
+  $("depmix").addEventListener("change", () => { syncDeposit(); refreshCreatorFees(); });
+  $("cfbtn").addEventListener("click", flow(useCreatorFees));
   $("coin").addEventListener("input", () => { clearTimeout(balTimer); balTimer = window.setTimeout(refreshBalance, 600); });
   $("tokin").addEventListener("input", () => { tokAuto = ($("tokin") as HTMLInputElement).value.trim() === ""; });
   $("tokmax").addEventListener("click", async () => {
