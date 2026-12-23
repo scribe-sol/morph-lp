@@ -106,7 +106,16 @@ details.fx summary{cursor:pointer;color:var(--acc-deep);font-weight:500;min-heig
   </div>
 
   <div class="season" id="season" aria-live="polite"><div class="skel"></div></div>
-  <p class="notice notice-info" id="fair"><b>Skill only.</b> There's no entry fee, nothing to buy, and no prize tied to buying any coin. Badges are just badges. LP positions can lose money, and past results on one coin say little about the next.</p>
+  <p class="notice notice-info" id="fair"><b>Skill only.</b> There's no entry fee, and you don't need to buy or hold any coin to win. Prizes go by rank only. LP positions can lose money, and past results on one coin say little about the next.</p>
+
+  <section aria-labelledby="prizes-h">
+    <div class="sech"><h2 id="prizes-h">Season 1 prizes</h2><p class="mute small">For the top 3 keepers when the season ends on January 17. Morph's own keepers can't win.</p></div>
+    <div class="season" style="margin-top:0"><div class="badges">
+      <div class="badge"><div class="bt">1st place</div><div class="bw">1,500,000 MORPH</div></div>
+      <div class="badge"><div class="bt">2nd place</div><div class="bw">500,000 MORPH</div></div>
+      <div class="badge"><div class="bt">3rd place</div><div class="bw">250,000 MORPH</div></div>
+    </div></div>
+  </section>
 
   <section id="standings-sec" hidden aria-labelledby="standings-h">
     <div class="sech"><h2 id="standings-h">This season</h2><p class="mute small">Ranked by overall result during the season only.</p></div>
@@ -134,7 +143,8 @@ details.fx summary{cursor:pointer;color:var(--acc-deep);font-weight:500;min-heig
       <li><b>Checked on Solana by Morph:</b> that the wallet holds the positions; what they're worth (the 0.1 SOL minimum uses this, and the reported value can't be far above it); what a self-run keeper deposited, claimed in LP fees and took out, read from the wallet's transaction history (the "put in" used here is never lower than what went in, valued at today's price; its LP fees count only as far as the fees it claimed since its Truth Card started plus the fees still waiting in its positions; a hosted keeper is run by Morph Guardian, which signs its reports, so its own numbers are used); and whether the price is inside the positions, about once an hour per keeper. The streak breaks if any of those hourly looks finds the price outside. A trip outside shorter than the gap between two looks can be missed on-chain, but the keeper's own signed report still breaks the streak. Morph team keepers are trusted and use their own reported numbers (they can't win a badge).</li>
       <li><b>Seen by Morph itself:</b> when each report arrived and the day Morph first saw the keeper. Badge age rules use these, not the card's own dates.</li>
       <li><b>Checking history</b> means the wallet's history is still being read from the chain: the row is shown with its own "put in" for now, is ranked below every fully checked keeper, and can't win a badge yet. <b>Under review</b> means a number the checks can't back: a result far above what its LP fees explain; a value well above what its positions are worth on-chain (for a keeper that stopped reporting, compared with Morph's first look after its last report); a "put in" well under its deposits; or, for a self-run keeper, LP fees or money sent out more than 25% above what its wallet's transactions show. It is shown after the ranked rows, without a rank, and can't win a badge.</li>
-      <li>Seasons last 4 weeks. Season 1 starts Monday Dec 21 at 00:00 UTC. Three badges: best result this season, longest in-range streak, and best newcomer. A badge needs a report in the season's last 24 hours (a keeper that stops at its peak doesn't keep it), the on-chain checks above, and no review flag. Morph team keepers are on the board but can't win a badge.</li>
+      <li>Seasons last 4 weeks. Season 1 starts Monday Dec 21 at 00:00 UTC. Three badges: best result this season, longest in-range streak, and best newcomer. A badge needs a report in the season's last 24 hours (a keeper that stops at its peak doesn't keep it), the on-chain checks above, and no review flag. Morph team keepers are on the board but can't win a badge or a prize.</li>
+      <li><b>Season 1 prizes</b> go to the top 3 keepers of the season by overall result, skipping Morph team keepers: 1,500,000, 500,000 and 250,000 MORPH. A keeper has to pass the same checks as the best result badge. Morph sends the prizes after the season ends.</li>
       <li>No wallet addresses are shown here: coin, pool, hosted or self-run, and the genome's name. A keeper that shares its genome on the <a href="/genomes">Copy-Swarm board</a> is listed there with its wallet, and "Follow this genome" goes to that card.</li>
     </ul>
     <details class="fx" id="risk"><summary>How the risk score works</summary>
