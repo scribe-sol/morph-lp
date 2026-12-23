@@ -102,7 +102,7 @@ test("numbers are plain decimals, never scientific notation", () => {
   for (const v of [1e-9, 1e-7, 5e21, -3e-12]) assert.ok(!/e/i.test(plainNum(v)) && !/e/i.test(signedNum(v)), String(v));
 });
 
-test("the card says what the keeper reported, losses included, and nothing when there's no report", () => {
+test("the card says what the keeper reported, never a vs-holding number, and nothing when there's no report", () => {
   const now = Date.UTC(2026, 11, 18, 12);
   const g = cardModel({ coin: OTHER, now });
   assert.equal(g.big, undefined); assert.ok(g.lines.length);
@@ -110,26 +110,26 @@ test("the card says what the keeper reported, losses included, and nothing when 
   assert.equal(cardModel({}).title, "Morph liquidity");
   const rep = { pool: POOL, owner: OWNER, at: now - 60_000, armor: { range: { pct24h: 96.4 }, truth: { vsHoldSol: -0.0871, vsHoldPct: -2.54, feesSol: 0.02, valueSol: 2.9, days: 3 } } };
   const m = cardModel({ report: rep, symbol: "BONK", coin: OTHER, now });
-  assert.equal(m.big.text, "−0.0871 SOL"); assert.equal(m.big.tone, "neg");
-  assert.match(m.big.label, /vs simply holding \(−2\.5%\)/);
-  assert.deepEqual(m.cells, [["LP fees earned", "0.0200 SOL"], ["In range (24h)", "96%"], ["Value now", "2.900 SOL"]]);
+  assert.equal(m.big.text, "0.0200 SOL"); assert.equal(m.big.tone, "flat");
+  assert.match(m.big.label, /^LP fees earned/);
+  assert.deepEqual(m.cells, [["In range (24h)", "96%"], ["Value now", "2.900 SOL"]]);
   assert.equal(m.asOf, `Reported by ${OWNER.slice(0, 4)}…${OWNER.slice(-4)} · as of Dec 18, 2026`);
   assert.equal(m.metaTitle, "BONK live · Morph liquidity");
-  assert.match(m.metaDescription, /^BONK on Morph: −0\.0871 SOL vs simply holding/);
-  // vs the mix the owner chose, when reported
+  assert.match(m.metaDescription, /^BONK on Morph: 0\.0200 SOL in LP fees/);
+  // the mix the owner chose changes nothing on the card
   const b = cardModel({ report: { ...rep, armor: { truth: { vsBasisSol: 0.4, holdBasisSol: 3, holdBasis: "token", feesSol: 1, valueSol: 3 } } }, symbol: "BONK", coin: OTHER, now });
-  assert.equal(b.big.text, "+0.4000 SOL"); assert.match(b.big.label, /vs holding BONK/);
+  assert.equal(b.big.text, "1.000 SOL"); assert.match(b.big.label, /^LP fees earned/);
   // an old report says so
   const old = cardModel({ report: { ...rep, at: now - 3 * 3600_000 }, symbol: "BONK", coin: OTHER, now });
   assert.match(old.asOf, new RegExp(`^Reported by ${OWNER.slice(0, 4)}…${OWNER.slice(-4)} · last report Dec 18, 2026$`));
-  assert.equal(old.cells[2][0], "Value");
+  assert.equal(old.cells[1][0], "Value");
   // a symbol with "$&" in it is shown as it is (no replace() patterns)
   const odd = cardModel({ report: { ...rep, armor: { truth: { vsBasisSol: 0.4, holdBasisSol: 3, holdBasis: "token", feesSol: 1, valueSol: 3 } } }, symbol: "A$&B", coin: OTHER, now });
-  assert.match(odd.big.label, /^vs holding A\$&B/); assert.match(odd.metaDescription, /vs holding A\$&B/);
+  assert.match(odd.metaDescription, /^A\$&B on Morph/);
   // no Truth Card yet: the fees
   const f = cardModel({ report: { pool: POOL, owner: OWNER, at: now, instinct: { feesTotal: 7.19 } }, symbol: "BONK", coin: OTHER, now });
   assert.equal(f.big.text, "7.190 SOL"); assert.deepEqual(f.cells, []);
-  for (const x of [m, b, f, g]) assert.ok(!/\$|audited|e-\d/i.test(JSON.stringify(x)));
+  for (const x of [m, b, f, g]) assert.ok(!/\$|audited|holding|e-\d/i.test(JSON.stringify(x)));
 });
 
 const fakeDeps = (o = {}) => ({

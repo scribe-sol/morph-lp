@@ -410,7 +410,7 @@ test("page: plain numbers, escaped data, Follow only for a checked link, the upc
   assert.match(h1, /\$AAA/);
   assert.match(h1, /Follow this genome/);
   assert.ok(h1.includes(`href="/genomes?g=${u1.genome.ref}"`));
-  assert.match(h1, /\+5%/);
+  assert.ok(!/\+5%/.test(h1));
   const h6 = rowHtml(u6, 2, { now: PRE });
   assert.ok(!h6.includes("Follow this genome"));
   assert.ok(h6.includes("Old bSlow/b") && !h6.includes("<b>Slow")); // normalizeGenome drops < and >
@@ -427,7 +427,8 @@ test("page: plain numbers, escaped data, Follow only for a checked link, the upc
   assert.match(sh, /all-time board/);
   const live = seasonHtml(computeArena({ ...sea, now: IN }).season, IN);
   assert.match(live, /Day 16 of 28/);
-  assert.match(live, /Best vs holding/);
+  assert.match(live, /Best result/);
+  assert.ok(!/vs holding/i.test(h1 + h6 + sh + live)); // no vs-holding numbers on the page
   assert.match(live, /Longest in-range streak/);
   assert.match(live, /6 days in range, still going/);
   assert.equal(fmtHours(5), "5 hours");
@@ -435,7 +436,7 @@ test("page: plain numbers, escaped data, Follow only for a checked link, the upc
   assert.equal(fmtHours(60), "2.5 days");
   const last = lastSeasonHtml({ n: 1, badges: { bestVsHold: { symbol: "<b>X", pool: P1, seasonVsHoldPct: 3 }, streak: { pool: P2, streakHours: 30 }, newcomer: null } });
   assert.match(last, /Season 1 results/);
-  assert.match(last, /\+3% vs holding/);
+  assert.ok(!/holding|3%/.test(last));
   assert.match(last, /30 hours in range/);
   assert.match(last, /nobody qualified/);
   assert.ok(!last.includes("<b>X"));

@@ -8,7 +8,7 @@ import {
   holdingOf, isHolder, readHolding,
 } from "../netlify/lib/holder.mjs";
 import { refreshHolder, holderActive, holderSplit, holderBalance, holderNote } from "../keeper-src/holder.mjs";
-import { cardModel, MORPH_MINT, SEED, HIDE_VS_HOLD_COINS, hidesVsHold, truthImageLayout } from "../netlify/lib/share.mjs";
+import { cardModel, MORPH_MINT, SEED, truthImageLayout } from "../netlify/lib/share.mjs";
 import { renderCard } from "../netlify/lib/og-render.mjs";
 
 const W = "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX";
@@ -198,8 +198,7 @@ test("pages say the same numbers", () => {
   assert.match(readFileSync("site/keeper.ts", "utf8"), /Holder rate: this wallet holds/);
 });
 
-test("Morph's own share card and preview leave out the vs-holding number; other coins keep it", () => {
-  assert.deepEqual(HIDE_VS_HOLD_COINS, [MORPH_MINT]); assert.equal(hidesVsHold(MORPH_MINT), true);
+test("share cards and previews leave out the vs-holding number, for every coin", () => {
   const OTHER = "So11111111111111111111111111111111111111112", now = Date.UTC(2026, 11, 18, 12);
   const rep = { pool: SEED[0].pool, owner: SEED[0].owner, at: now - 60_000, armor: { range: { pct24h: 96.4 }, truth: { vsHoldSol: -32.1, vsHoldPct: -21.5, vsBasisSol: -30, holdBasisSol: 140, holdBasis: "token", feesSol: 4.2, valueSol: 18.5, days: 9 } } };
   const m = cardModel({ report: rep, symbol: "MORPH", coin: MORPH_MINT, now });
@@ -215,10 +214,9 @@ test("Morph's own share card and preview leave out the vs-holding number; other 
   assert.deepEqual(old.cells, [["In range (24h)", "tracking"], ["Value", "18.50 SOL"]]);
   assert.match(old.metaDescription, /time in range still tracking, worth 18\.50 SOL at the last report\. From the keeper's last report\.$/);
   assert.ok(!/hold/i.test(JSON.stringify(old)));
-  // another coin: unchanged, vs holding and the red number still there
+  // another coin: the same
   const o = cardModel({ report: rep, symbol: "BONK", coin: OTHER, now });
-  assert.match(o.big.label, /vs holding BONK/); assert.equal(o.big.tone, "neg"); assert.match(o.metaDescription, /vs holding BONK/);
-  assert.equal(o.cells.length, 3);
+  assert.equal(o.big.text, "4.200 SOL"); assert.ok(!/hold|vs /i.test(JSON.stringify(o)));
   // no Truth Card yet: the fees card, same for both
   const f = cardModel({ report: { pool: rep.pool, owner: rep.owner, at: now, instinct: { feesTotal: 7.19 } }, symbol: "MORPH", coin: MORPH_MINT, now });
   assert.equal(f.big.text, "7.190 SOL"); assert.ok(!/hold/i.test(JSON.stringify(f)));
@@ -231,21 +229,10 @@ test("Morph's own share card and preview leave out the vs-holding number; other 
   }
 });
 
-test("the /live Truth Card download leaves out vs-holding for Morph's coin only", () => {
-  const OTHER = "So11111111111111111111111111111111111111112";
-  const m = truthImageLayout(MORPH_MINT);
-  assert.equal(m.hide, true); assert.equal(m.big, "fees");
-  assert.ok(!m.cells.includes("hold") && !/hold/i.test(m.subtitle));
+test("the /live Truth Card download leaves out vs-holding", () => {
+  const m = truthImageLayout();
+  assert.equal(m.big, "fees"); assert.ok(!/hold/i.test(m.subtitle));
   assert.deepEqual(m.cells, ["value", "range", "compounded", "price"]);
-  const o = truthImageLayout(OTHER);
-  assert.deepEqual(o, { hide: false, subtitle: "Morph liquidity vs simply holding", big: "vs", cells: ["value", "hold", "fees", "range", "compounded", "price"] });
-  // cardImage draws from that layout for the page's coin
-  const live = readFileSync("site/live.ts", "utf8");
-  const img = live.slice(live.indexOf("function cardImage("), live.indexOf("function memory("));
-  assert.match(img, /const L = truthImageLayout\(COIN\);/);
-  assert.match(img, /if \(L\.big === "fees"\)/);
-  assert.match(img, /L\.cells\.map\(/);
-  assert.ok(!/\["Holding instead"[^\n]*\]\s*,\s*\["LP fees earned"[^\n]*\]\s*,\s*\n\s*\["Time in range/.test(img), "no fixed cell list");
 });
 
 test("/api addresses that don't decode are a 400, not a 502", async () => {
