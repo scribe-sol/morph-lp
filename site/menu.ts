@@ -28,6 +28,7 @@ const MORE: [string, Item[]][] = [
     ["/launch", "Launch a coin", "pump.fun, Raydium LaunchLab and more"],
     ["/me", "My positions", "Claim, rebalance, close, PNL card"],
     ["/me#alerts", "App alerts", "Out of range, Guardian pulls, Truth Card"],
+    ["/telegram", "Telegram bot", "Pool updates in your coin's group"],
     ["/run", "Run it here", "The keeper on our server, no download"],
     ["/keeper", "Download the keeper", "Run Morph on your own computer"],
     ["/bond", "Liquidity Bond", "Lock liquidity until a date you choose"],

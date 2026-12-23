@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Telegram bot for your coin · Morph</title>
+<meta name="description" content="Add Morph to your coin's Telegram group. It posts when your pool is reshaped, creator fees go in, coin is burned or liquidity is locked.">
+<meta property="og:site_name" content="Morph">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Telegram bot for your coin · Morph">
+<meta property="og:description" content="Add Morph to your coin's Telegram group. It posts when your pool is reshaped, creator fees go in, coin is burned or liquidity is locked.">
+<meta property="og:url" content="https://morphliquidity.fun/telegram">
+<meta property="og:image" content="https://morphliquidity.fun/og/default.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Telegram bot for your coin · Morph">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/logo.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0b0a0f">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+h1{font-size:clamp(30px,4.6vw,48px);margin:30px 0 8px}.lead{max-width:56ch;margin:0 0 20px}
+.tg{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:28px;align-items:start;margin:26px 0 44px}
+.tg ol{margin:0 0 22px;padding-left:22px}.tg li{margin:0 0 14px}
+.chat{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;display:grid;gap:10px;font-size:15px}
+.msg{background:#241a38;border-radius:14px 14px 14px 4px;padding:12px 14px;line-height:1.5}.msg b.who{display:block;color:var(--acc);font-size:13px;margin-bottom:4px}
+.msg .b{display:block;text-align:center;background:#33264f;border-radius:8px;padding:8px;margin-top:10px;font-size:14px}
+@media(max-width:760px){.tg{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo-light.png" alt="Morph" width="95" height="44"></a>
+  <div><a class="btn primary" href="/app">Start</a><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
+</nav></header>
+<main class="wrap">
+  <h1>Morph in your Telegram group</h1>
+  <p class="mute lead">Your holders see what Morph does for your coin's liquidity. It's free, and there's nothing to change in your keeper.</p>
+  <p><a class="btn primary" id="add" hidden target="_blank" rel="noopener">Add to your group</a> <span class="mute" id="note" role="status">Checking the bot…</span></p>
+  <div class="tg">
+    <div>
+      <h2>Set it up</h2>
+      <ol>
+        <li><b>Add the bot</b> to your coin's group. For a channel, add it as an admin that can post.</li>
+        <li><b>Send</b> <code>/morph</code> and your coin's address there. In a group, an admin has to do it.</li>
+        <li><b>That's it.</b> <code>/status</code> shows the pool any time, and <code>/stop</code> turns it off.</li>
+      </ol>
+      <h2>What it posts</h2>
+      <p>Reshapes, creator fees and trading fees going into the pool, burns, and new Evolving Locks. At most one post every 15 minutes, except a new lock.</p>
+      <p class="mute">The coin needs a Morph keeper run by its dev, <a href="/run">on our server</a> or <a href="/keeper">downloaded</a>. The bot never asks for a wallet, a key or a payment, and never messages anyone first.</p>
+    </div>
+    <div class="chat" aria-label="Example of the bot's posts">
+      <small class="mute">Example</small>
+      <div class="msg"><b class="who">Morph</b>🧬 <b>Morph reshaped $COIN's liquidity</b><br>Moved to fit where the price is now.<br>💰 0.42 SOL of creator fees added to the pool<br>♻️ 0.13 SOL of trading fees put back in<span class="b">Watch the pool live</span></div>
+      <div class="msg"><b class="who">Morph</b>🔒 <b>Liquidity locked for $COIN</b><br>4M $COIN + 0.75 SOL, until March 23, 2027. Nobody can pull it before then, the dev included.<span class="b">Watch the pool live</span></div>
+    </div>
+  </div>
+</main>
+<footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs">Docs</a></span></div></footer>
+<script src="/telegram.js"></script>
+<script src="/menu.js" defer></script>
+</body>
+</html>
