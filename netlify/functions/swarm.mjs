@@ -7,6 +7,7 @@ import bs58 from "bs58";
 import { handle, HttpError, loadPool } from "../lib/dlmm.mjs";
 import { saveLpRef, TREASURY } from "../lib/referral.mjs";
 import { GUARDIAN_PUBKEY } from "../lib/guardian.mjs";
+import { notify as telegramNotify } from "../lib/telegram.mjs";
 import { planVerified as planHooks, deliver as deliverHooks, isHookBody } from "../lib/webhooks.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -69,6 +70,11 @@ export default handle(async (req) => {
     const jobs = await planHooks(prev, r, async (o) => (await hooks.get(o, { type: "json" }).catch(() => null)) || [], [r.owner, devOwner]);
     if (jobs.length) await deliverHooks(jobs);
   } catch { /* webhooks are best-effort */ }
+  // the Telegram bot: groups that follow this coin (off without TELEGRAM_BOT_TOKEN; never fails the report)
+  if (process.env.TELEGRAM_BOT_TOKEN) try {
+    const { locksOf } = await import("../lib/telegram-coin.mjs");
+    await telegramNotify({ store: getStore({ name: "telegram", consistency: "strong" }), report: r, locksOf });
+  } catch (e) { console.error("telegram:", e?.message); }
   return { ok: true };
 });
 
