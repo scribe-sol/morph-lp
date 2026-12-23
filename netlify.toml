@@ -111,6 +111,11 @@
   status = 200
 
 [[redirects]]
+  from = "/telegram"
+  to = "/telegram.html"
+  status = 200
+
+[[redirects]]
   from = "/arena"
   to = "/arena.html"
   status = 200
