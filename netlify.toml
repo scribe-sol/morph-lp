@@ -70,8 +70,15 @@
 
 [[redirects]]
   from = "/metrics"
-  to = "/metrics.html"
-  status = 200
+  to = "/stats"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/metrics.html"
+  to = "/stats"
+  status = 301
+  force = true
 
 [[redirects]]
   from = "/run"

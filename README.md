@@ -27,10 +27,9 @@ Site: [morphliquidity.fun](https://morphliquidity.fun). Docs: [morphliquidity.fu
 - **Discover (`/discover`).** Busy Solana coins with a Meteora pool, run through plain-word checks, with a fee
   estimate for 1 SOL.
 - **Live and Truth Cards (`/live`).** The Morph pool on-chain: its shape around the price, positions and fees.
-  The Truth Card compares the liquidity's value now, plus anything taken out, with simply holding what went in,
-  after network fees. Losses show too.
-- **Stats (`/stats`, `/metrics`).** Every keeper added up (fees, what price moves took, value against holding),
-  with each number linked to Solana, plus the backtest on coins the engine never trained on. Project stats
+  The Truth Card shows LP fees, the liquidity's value now and what went in and out.
+- **Stats (`/stats`).** Usage: keepers, wallets, coins, SOL in pools and volume, plus LP fees, with links to
+  Solana. Project stats
   (`/api/project-stats`) give each number with its definition, time window and sample size, and keep the
   project's own keepers apart from users'. What users put in and took out is read from chain history by a
   scheduled deposit backfill (`netlify/functions/backfill-deposits.mjs`).
