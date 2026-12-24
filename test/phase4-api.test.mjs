@@ -157,4 +157,13 @@ await t("a webhook endpoint that throws doesn't stop the report being stored", a
   assert.equal(r.status, 200); assert.equal(JSON.parse(blobs.get(`swarm/${pk(P)}:${pk(W)}`)).generation, 8);
 });
 
+await t("one genome by id also carries the rest of that keeper's setup (Copy this setup)", async () => {
+  const [p, o, k] = [Keypair.generate(), Keypair.generate(), Keypair.generate()].map(pk);
+  blobs.set(`swarm/${p}:${k}`, JSON.stringify(report(p, k, { mix: "sol" })));
+  assert.deepEqual((await call("genomes", "GET", null, `?id=${p}:${k}`)).j.setup, { mix: "sol", solBelow: false, volShape: false }); // a downloaded keeper
+  blobs.set(`hosted/${o}:${p}`, JSON.stringify({ owner: o, pool: p, keeper: k, status: "running", settings: { mix: "both", solBelow: true, volShape: true, deposit: { sol: 5 } } }));
+  assert.deepEqual((await call("genomes", "GET", null, `?id=${p}:${k}`)).j.setup, { mix: "both", solBelow: true, volShape: true });
+  blobs.delete(`swarm/${p}:${k}`); blobs.delete(`hosted/${o}:${p}`);
+});
+
 console.log(`phase4 api: ${n} passed`);
