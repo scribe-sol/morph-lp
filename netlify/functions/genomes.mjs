@@ -2,6 +2,7 @@
 // GET /api/genomes                         → { genomes: [entry...] (best first, at most 100), at }
 // GET /api/genomes?id=<pool>:<owner>       → { genome, entry } (entry.verified: could it rank), or 404 { none: true }
 // GET /api/genomes?library=1&turnover=&hourlyVolPct=&binStep=&exclude=<id>
+//   (with setup: { mix, solBelow, volShape }, the rest of that keeper's setup, for "Copy this setup": lib/copysetup.mjs)
 //                                          → { genomes: [{ id, name, genome, score, similarity }] } (the keeper's library)
 // The board is built from the signed keeper reports in the "swarm" store and cached for 10 minutes in "genomes"/"board".
 // Only verified lineages (a registered Morph coin, or a hosted keeper) are ranked, listed in the library or counted as
@@ -10,6 +11,8 @@ import { getStore } from "@netlify/blobs";
 import { handle, HttpError, json } from "../lib/dlmm.mjs";
 import { listCoins } from "../lib/registry.mjs";
 import { buildBoard, countCopies, rankBoard, libraryFor, entryFromReport, validId, traitsFromQuery, loadVerified, isVerifiedLineage, BOARD_CAP, STALE_MS } from "../lib/genomes.mjs";
+
+import { setupFrom } from "../lib/copysetup.mjs";
 
 const CACHE_MS = 10 * 60_000;
 const MAX_LIVE = 500; // newest live reports put on the board
@@ -22,6 +25,16 @@ async function readAll(store, keys, batch = 100) {
   return out.filter(Boolean);
 }
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, OPTIONS", "access-control-allow-headers": "content-type" };
+
+/** The settings Morph's servers run this keeper wallet with, or null (a downloaded keeper, or unreadable). */
+async function hostedSettings(id) {
+  try {
+    const hs = getStore({ name: "hosted" }), [pool, keeper] = id.split(":");
+    const keys = (await hs.list()).blobs.map((b) => b.key).filter((k) => k.endsWith(`:${pool}`)); // keyed owner:pool
+    const recs = await Promise.all(keys.map((k) => hs.get(k, { type: "json" }).catch(() => null)));
+    return recs.find((r) => r?.keeper === keeper)?.settings || null;
+  } catch { return null; }
+}
 
 async function board(now) {
   const cache = getStore({ name: "genomes" });
@@ -50,17 +63,17 @@ const api = handle(async (req) => {
     const id = validId(q.get("id"));
     if (!id) throw new HttpError(400, "id must be <pool>:<owner>");
     const b = await board(now);
+    const [r, settings] = await Promise.all([getStore({ name: "swarm" }).get(id, { type: "json" }).catch(() => null), hostedSettings(id)]);
     let entry = b.entries.find((e) => e.id === id) || null;
     if (entry) entry = { ...entry, verified: true };
     else {
       // not on the board (its Swarm stopped, it was just published, or it isn't verified): read its report directly so
       // a keeper can still seed from it. Its numbers are only the keeper's own; verified says whether it could rank.
-      const r = await getStore({ name: "swarm" }).get(id, { type: "json" }).catch(() => null);
       entry = entryFromReport(r, { now, copies: Number(b.copies?.[id]) || 0 });
       if (entry) entry = { ...entry, onBoard: false, verified: await isVerifiedLineage(entry.pool, entry.owner).catch(() => false) };
     }
     if (!entry) return { __status: 404, none: true };
-    return { genome: entry.genome, entry };
+    return { genome: entry.genome, entry, setup: setupFrom(r, settings) };
   }
   const b = await board(now);
   if (q.get("library")) {
