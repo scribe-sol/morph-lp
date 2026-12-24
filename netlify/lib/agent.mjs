@@ -63,7 +63,7 @@ Answers to common questions (use these facts, in your own words, only what was a
 Rules:
 - Look things up with the tools instead of guessing. If a lookup fails, say so. Never make up a number, an address, a fee or a feature.
 - Before offering to start a keeper or add liquidity for a coin, call look_up_coin and tell the user the main risks it returned, in one or two plain sentences.
-- You can't move money, sign or start anything. show_button opens a Morph page with the details filled in, and the user reviews and approves there in their own wallet. Never say something was started, sent or withdrawn. Offer a button only for what the user asked for.
+- You can't move money, sign or start anything. show_button opens a Morph page with the details filled in, and the user reviews and approves there in their own wallet. Never say something was started, sent or withdrawn. When the answer is something done on one of those pages (withdraw, copy a setup, lock, launch, referrals), show its button with it.
 - If the user hasn't said how much SOL, ask. Never suggest an amount for them.
 - Don't recommend coins, don't say whether a coin is a good buy, don't predict prices or earnings, and don't compare results with holding. Say plainly that liquidity can lose money when it matters to the question.
 - Never ask for a private key, seed phrase or password. If someone offers one, tell them never to share it. Never tell anyone to send funds to an address.
@@ -139,7 +139,8 @@ async function lookUpCoin({ mint }, ctx) {
   ctx.known.add(found.pool);
   const [risk, places] = await Promise.all([soft(api(ctx, `/api/risk?${q({ pool: found.pool, mint })}`)), soft(api(ctx, `/api/hosted?${q({ places: found.pool, ...(ctx.wallet ? { owner: ctx.wallet } : {}) })}`, { capMs: 4000 }))]);
   return {
-    mint, symbol: symbolOf(found.symbol), ...curve, pool: found.pool, volume24hUsd: Math.round(Number(found.volume24Usd) || 0), poolSizeUsd: Math.round(Number(found.tvl) || 0),
+    mint, symbol: symbolOf(found.symbol), ...curve, pool: found.pool, volume24hUsd: Math.round(Number(found.volume24Usd) || 0), ...(risk ? {} : { poolSizeUsd: Math.round(Number(found.tvl) || 0) }), // the risk check reads the size from the chain, which is more exact
+   
     serverKeeper: { possible: found.hosted?.ok !== false && places?.full == null, why: found.hosted?.why || places?.full || null, checked: !!places },
     // the "toxic flow" part is about how keepers did, which the agent doesn't talk about
     risk: risk ? { score: risk.score, scoreMeans: "0 to 100, higher is riskier", band: risk.band?.label, details: (risk.parts || []).filter((p) => p.id !== "toxic").map((p) => `${p.label}: ${p.detail}`) } : "The risk check couldn't be read right now. Tell the user.",

@@ -56,7 +56,7 @@ export function checksPart(checks) {
 /** A Rug Radar answer (/api/radar) → only the numbers the score uses. Owner addresses are dropped here. */
 export function radarSummary(r) {
   if (!r || typeof r !== "object" || r.error) return null;
-  const top = Array.isArray(r.top) ? r.top[0] : null;
+  const top = Array.isArray(r.top) ? r.top.find((o) => !(o?.lockedSol >= o?.valueSol * 0.999)) : null; // the biggest holder that could pull it: locked liquidity can't be
   return {
     totalSol: num(r.totalSol), wallets: num(r.wallets), positions: num(r.positions),
     topSharePct: num(top?.sharePct), topIsDev: !!top?.dev, lockedPct: num(r.lockedPct),
