@@ -128,3 +128,12 @@ test("questions: the new buttons open, and Morph's own address survives the clea
   assert.ok(SYSTEM.includes(mint)); assert.equal(cleanReply(mint, new Set()), "[address removed]");
   const a = agent([say(`It's ${mint}`)]); assert.match((await a.ask("what's the Morph address?")).reply, new RegExp(mint));
 });
+
+test("the owner's key wins over the one Netlify fills in by itself", async () => {
+  const auth = []; process.env.Morphchatbot = "owner-key";
+  try {
+    const h = fn.makeAgent({ store: () => mem(), limiter: () => true, now: () => NOW, base: "https://x", ai: async (u, i) => { auth.push(i.headers.authorization); return { ok: true, status: 200, json: async () => say("hi").body }; } });
+    assert.equal((await h(new Request("https://x/api/agent", { method: "POST", headers: { origin: "https://x" }, body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) }), { ip: "1.2.3.4" })).status, 200);
+  } finally { delete process.env.Morphchatbot; }
+  assert.deepEqual(auth, ["Bearer owner-key"]);
+});
