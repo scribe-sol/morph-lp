@@ -200,3 +200,15 @@ test("riskFrom: checks the query, reads Rug Radar from this site, returns the sc
   assert.equal(r.parts[3].known, false); // no keeper on this pool
   assert.ok(!JSON.stringify(r).includes(DEVW));
 });
+
+test("an Evolving Lock counts as locked, and as nobody's wallet", async () => {
+  const { readBonds } = await import("../netlify/functions/radar.mjs"), { LOCK_PROGRAMS, LOCK_ACCOUNT_DISC } = await import("../netlify/lib/lock.mjs"), { PublicKey } = await import("@solana/web3.js");
+  const acc = (unlock, pool = POOL, program = LOCK_PROGRAMS["mainnet-beta"]) => { const d = Buffer.alloc(338); LOCK_ACCOUNT_DISC.copy(d); new PublicKey(pool).toBuffer().copy(d, 72); d.writeBigInt64LE(unlock, 248); return { owner: new PublicKey(program), data: d }; };
+  const read = async (a) => (await readBonds({ getMultipleAccountsInfo: async () => [a] }, [W2], POOL)).get(W2);
+  assert.deepEqual(await read(acc(1806000000n)), { evolving: true, unlockAt: 1806000000000 });
+  assert.equal((await read(acc(9223372036854775807n))).unlockAt, Infinity);
+  assert.equal(await read(acc(1806000000n, COIN)), undefined); // another pool's lock
+  assert.equal(await read(acc(1806000000n, POOL, "11111111111111111111111111111111")), undefined); // a look-alike from another program
+  const s = radarSummary({ totalSol: 5.36, wallets: 2, lockedPct: 75, top: [{ owner: W2, valueSol: 4.01, lockedSol: 4.01, sharePct: 75 }, { owner: DEVW, valueSol: 1.35, lockedSol: 0, sharePct: 25, dev: true }], drains: [] });
+  assert.equal(s.topSharePct, 25); assert.match(liquidityPart(s).detail, /biggest wallet holds 25% of it, 75% of it is locked/);
+});
