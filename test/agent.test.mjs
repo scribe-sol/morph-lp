@@ -119,3 +119,12 @@ test("the key is also read under the name it was saved with in Netlify", async (
   const k = process.env.OPENROUTER_API_KEY; delete process.env.OPENROUTER_API_KEY; process.env.Morphchatbot = "test-key";
   try { assert.equal((await (await agent([]).h(new Request("https://x/api/agent"))).json()).on, true); } finally { delete process.env.Morphchatbot; process.env.OPENROUTER_API_KEY = k; }
 });
+
+test("questions: the new buttons open, and Morph's own address survives the clean-up", async () => {
+  const { runTool, cleanReply, SYSTEM } = await import("../netlify/lib/agent.mjs"), mint = "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe";
+  const ctx = { buttons: [], known: new Set() };
+  for (const page of ["copy_setup", "referrals"]) assert.equal((await runTool("show_button", JSON.stringify({ page }), ctx)).shown, true);
+  assert.deepEqual(ctx.buttons.map((b) => b.href), ["/genomes", "/refer"]);
+  assert.ok(SYSTEM.includes(mint)); assert.equal(cleanReply(mint, new Set()), "[address removed]");
+  const a = agent([say(`It's ${mint}`)]); assert.match((await a.ask("what's the Morph address?")).reply, new RegExp(mint));
+});
