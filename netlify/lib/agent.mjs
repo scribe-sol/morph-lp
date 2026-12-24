@@ -17,9 +17,11 @@ export const MAX_PRICE = { prompt: 0.2, completion: 1 }; // dollars per million 
 export const ROUNDS = 4, MAX_TOKENS = 600, RESERVE_USD = 0.02, UNKNOWN_USD = RESERVE_USD / ROUNDS;
 export const MSGS_PER_DAY = 40, MAX_USER = 800, MAX_REPLY = 2500, MAX_TURNS = 16;
 export const HOSTED_MIN = 0.6;
+const MORPH_MINT = "797qSCYL7HCUkNkHEAQqLLHZzp9BsY6KP438YkEGEWwe";
 const AI_URL = "https://openrouter.ai/api/v1/chat/completions";
 
 export const RESTING = "The agent is resting for today. Everything else on Morph works as usual, and it'll be back tomorrow.";
+export const OFFLINE = "The agent is offline right now. Everything else on Morph works as usual.";
 export const dailyCap = (v = process.env.MORPH_AGENT_DAILY_USD) => { const n = Number(v); return v != null && v !== "" && Number.isFinite(n) && n >= 0 ? Math.min(n, 20) : 1; };
 export class AgentError extends Error { constructor(status, message, extra = {}) { super(message); this.status = status; this.extra = extra; } }
 
@@ -35,7 +37,28 @@ Ways to use it:
 - A coin still on its launch curve has no Meteora pool yet, so a keeper can't run on it until it has one.
 - Creator fees: the coin's dev can point creator fees at the keeper wallet, and the keeper adds them to the pool. It's set on the keeper's own page.
 - Evolving Lock (/lock): locks liquidity until a chosen date while a keeper can still reshape it. Nobody can pull it early.
-- Telegram bot (/telegram): posts pool updates in a coin's group.
+- Telegram bot (/telegram): an admin adds it to the coin's group and sends /morph with the coin's address. It posts when the keeper reshapes the pool, adds fees, burns coin, or liquidity gets locked. It works for coins whose dev runs a Morph keeper. Free, and it never asks for a wallet, key or payment.
+- Copy this setup: the button on a coin's Live page or on the Genomes board (/genomes) opens Run it here with that keeper's shape and settings filled in, for the same coin or another one. The user picks how much SOL. Afterwards the copy evolves by itself and doesn't follow the original. Not copied: amounts, creator fee settings, the Router, the Sniper and DLMM Pro. Share my setup on a running server keeper's card copies a link for others.
+- Launch (/launch): start a coin on pump.fun, Raydium LaunchLab or StonkFun, approved in the user's wallet. A small SOL fee, plus an optional first buy.
+
+Answers to common questions (use these facts, in your own words, only what was asked):
+- What Morph costs: no monthly fee. Keepers on Morph's server and a dev's own keeper pay Morph no share of the trading fees. A downloaded keeper run by someone who isn't the coin's dev sends 5% of the trading fees it claims to Morph's treasury, or 2.5% if its wallet holds 2,000,000 Morph or more. Solana network fees and, sometimes, price storage are paid from the keeper's wallet.
+- Can Morph take my money? Server keeper: its wallet is held at Turnkey, a key-management service, and belongs to the user's own Phantom. Morph can only sign keeper moves in that pool and sends back to the user's wallet, and Turnkey refuses anything else. Downloaded keeper: the key stays in a file on the user's computer and the site never sees it. Adding liquidity on the site: the user approves everything and the positions are theirs. The liquidity itself can still lose value.
+- Can I lose money? Yes. When the coin falls, the pool's SOL turns into coin that is worth less, and trading fees may not make up for it. Meme coins can go to nearly zero. Only use what you can afford to lose.
+- How do I earn? The liquidity earns a share of the pool's trading fees when people trade in its range. More trading means more fees. Nothing is guaranteed.
+- Withdraw: for a server keeper, open Run it here, press Withdraw and sign one free message. It closes the positions and sends the coin and SOL back to the owner's wallet. For your own positions, use My positions.
+- Do I have to keep the page or computer on? Not for a server keeper. Yes for a downloaded one.
+- How does it evolve? The liquidity is split between three agents: Scalper (tight, at the price), Flank (the next band out) and Backstop (the widest). About every hour the split moves toward whichever earned the most fees for its SOL, and the weakest one changes its width. The pool is reshaped when the price moves far enough. Jarvis is the part that reviews this and replaces agents that keep failing.
+- How often does it reshape? It checks about every minute. It moves when the price has drifted far enough. Smaller optional changes wait at least 6 hours, because every move costs network fees.
+- SOL-only wall (beta, optional): puts only SOL under the price to buy dips, and offers what it bought back at or above what it paid. Fewer fees, and more exposure if the coin keeps falling. Volatility shape (beta, optional): narrower when the price is calm, wider when it's wild. Both are under More keeper settings.
+- Guardian (beta, optional, for positions in the user's own wallet): pulls the liquidity back to the user's wallet if the coin drops fast. It can't send funds anywhere else, and it can't stop a price from falling.
+- Creator fees on pump.fun: the wallet that launched the coin can share them with the keeper wallet, once. pump.fun doesn't let that be changed or undone later.
+- Not the dev? Anyone can add liquidity to a coin or run a keeper for it.
+- Wallets and chains: Phantom works. Mainly Solana. The downloaded keeper also supports Robinhood Chain and BNB Chain coins.
+- Referrals (/refer): share a link. When someone who came through it runs a community keeper, 2 points of its 5% fee go to the referrer. It costs that person nothing extra.
+- Morph's own coin: its address is ${MORPH_MINT}. Any other address claiming to be Morph isn't. Don't say whether to buy it.
+- Is it open source? Yes, the code is public on GitHub. Has it been audited? The Evolving Lock was reviewed by AI, not by a human audit firm. Don't claim any other audit.
+- If you aren't sure of an answer, say so and show the docs button. Don't guess.
 
 Rules:
 - Look things up with the tools instead of guessing. If a lookup fails, say so. Never make up a number, an address, a fee or a feature.
@@ -58,6 +81,8 @@ const PAGES = {
   launch: ["Launch a coin", "Start a new coin, then add Morph liquidity."],
   watch_live: ["Watch the pool live", "See the coin's liquidity right now."],
   telegram: ["Set up the Telegram bot", "Pool updates in your coin's group."],
+  copy_setup: ["Pick a setup to copy", "Opens the Genomes board. Press Copy this setup on one you like."],
+  referrals: ["Get your referral link", "Share Morph and earn from keepers that come through your link."],
   docs: ["Read the docs", "How everything works."],
 };
 const NEEDS_COIN = new Set(["start_keeper", "add_liquidity", "watch_live"]);
@@ -141,7 +166,7 @@ function showButton({ page, mint, sol }, ctx) {
   const [title, text] = PAGES[page];
   const href = { start_keeper: () => `/run?${q({ coin: mint, mix: "sol", dep: `${sol},0,0` })}`, my_keepers: () => "/run", add_liquidity: () => `/app?${q({ ca: mint })}`,
     my_positions: () => (ctx.wallet ? `/me?${q({ wallet: ctx.wallet })}` : "/me"), download_keeper: () => "/keeper", lock: () => "/lock", launch: () => "/launch",
-    watch_live: () => `/live?${q({ coin: mint })}`, telegram: () => "/telegram", docs: () => "/docs" }[page]();
+    watch_live: () => `/live?${q({ coin: mint })}`, telegram: () => "/telegram", copy_setup: () => "/genomes", referrals: () => "/refer", docs: () => "/docs" }[page]();
   if (!ctx.buttons.some((b) => b.href === href) && ctx.buttons.length < 3) ctx.buttons.push({ title, text: page === "start_keeper" ? `${text} Amount: ${sol} SOL.` : text, href, coin: NEEDS_COIN.has(page) ? mint : null });
   return { shown: true, note: "The button is under your reply. Nothing has started: the user reviews and approves on that page." };
 }
@@ -185,7 +210,7 @@ export const settle = (store, day, usd) => changeDay(store, day, (d) => { d.usd 
 /** One user message → { reply, buttons, usd }. Never throws after a call was paid for: usd is always what was spent. */
 export async function converse({ chat, wallet = null, ctx, key, ai = fetch, budgetMs = 40_000 }) {
   const start = ctx.now(), left = () => budgetMs - (ctx.now() - start);
-  Object.assign(ctx, { wallet, buttons: [], known: new Set(chat.filter((m) => m.role === "user").flatMap((m) => m.content.match(ADDRESS) || [])) });
+  Object.assign(ctx, { wallet, buttons: [], known: new Set([MORPH_MINT, ...chat.filter((m) => m.role === "user").flatMap((m) => m.content.match(ADDRESS) || [])]) });
   if (wallet) ctx.known.add(wallet);
   const messages = [{ role: "system", content: SYSTEM }, ...(wallet ? [{ role: "system", content: `The user's connected wallet is ${wallet}.` }] : []), ...chat];
   let usd = 0; const fail = (status, message, extra) => ({ error: new AgentError(status, message, extra), usd });
@@ -200,7 +225,7 @@ export async function converse({ chat, wallet = null, ctx, key, ai = fetch, budg
     } catch { usd += UNKNOWN_USD; return fail(502, "The AI didn't answer. Try again in a moment."); }
     const cost = Number(j?.usage?.cost); usd += Number.isFinite(cost) && cost >= 0 ? cost : r.ok ? UNKNOWN_USD : 0;
     // 402: out of prepaid credit (or over the key's own limit). 401 / 403: the key is wrong or switched off.
-    if ([401, 402, 403].includes(r.status)) { console.error("agent: OpenRouter answered", r.status); return fail(503, RESTING, { resting: true }); }
+    if ([401, 402, 403].includes(r.status)) { console.error("agent: OpenRouter answered", r.status); return fail(503, OFFLINE, { resting: true }); }
     const msg = j?.choices?.[0]?.message;
     if (!r.ok || !msg) { console.error("agent: OpenRouter answered", r.status, String(j?.error?.message || "").slice(0, 200)); return fail(502, "The AI didn't answer. Try again in a moment."); }
     const calls = !last && Array.isArray(msg.tool_calls) ? msg.tool_calls.slice(0, 3) : [];
