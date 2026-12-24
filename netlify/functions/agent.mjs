@@ -10,7 +10,7 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 
 export function makeAgent({ store = () => getStore({ name: "agent", consistency: "strong" }), ai = fetch, site = fetch, now = () => Date.now(), base = null, limiter = makeLimiter({ readPerMin: 8 }) } = {}) {
   return async (req, context) => {
-    const key = process.env.OPENROUTER_API_KEY || process.env.Morphchatbot || ""; // Morphchatbot: the name the owner saved it under in Netlify
+    const key = process.env.Morphchatbot || process.env.OPENROUTER_API_KEY || ""; // Morphchatbot: the owner's key in Netlify. It comes first: Netlify fills OPENROUTER_API_KEY with its own gateway key, which OpenRouter refuses
     try {
       if (req.method === "GET") {
         if (!key) return json({ on: false, resting: false });
