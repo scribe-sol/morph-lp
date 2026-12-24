@@ -3,6 +3,7 @@ import { normalizeGenome } from "../netlify/lib/genome.mjs";
 import { shapeHtml, downloadGenome, ensureGenomeCss } from "./genome-ui";
 import { normalizeHookState, truthCard, rangeBars, coinPriceAtTick, feeLabel, lockStatus, tapeLabel, txLink, addrLink, isAddr, shortAddr, mergeChains, fmtNum, referenceGap, betaLabel, ticksToPct, liveUrl } from "./evm-hook-lib.mjs";
 import { liveShareUrl, truthImageLayout } from "../netlify/lib/share.mjs";
+import { copyLink } from "../netlify/lib/copysetup.mjs";
 import { HOLDER_TEXT } from "../netlify/lib/holder.mjs";
 import { venuesPanelHtml } from "./venues-view.mjs";
 // /live            → MORPH
@@ -197,6 +198,8 @@ async function swarm() {
     keeperPanel(r);
     armor(r.armor);
     species(r);
+    // one press on /run with everything this keeper runs on (a website-engine keeper has no Swarm shape to copy)
+    const cs = $("copysetup") as HTMLAnchorElement; cs.hidden = !r.genome || !!r.engine; cs.href = copyLink(`${poolAddr}:${dev}`, COIN);
     if (r.engine) { engineView(r.engine); instinct(null); phase2(r); return; }
     const mins = Math.max(0, Math.round((r.nextEvolutionAt - Date.now()) / 60000));
     $("swgen").textContent = `· generation ${r.generation} · next evolution in ${mins} min`;

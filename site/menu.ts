@@ -25,6 +25,7 @@ const MAIN: Item[] = [
 ];
 const MORE: [string, Item[]][] = [
   ["Your coin", [
+    ["/agent", "Morph agent", "Say what you want, it helps you set it up"],
     ["/launch", "Launch a coin", "pump.fun, Raydium LaunchLab and more"],
     ["/me", "My positions", "Claim, rebalance, close, PNL card"],
     ["/me#alerts", "App alerts", "Out of range, Guardian pulls, Truth Card"],

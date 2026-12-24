@@ -347,6 +347,8 @@ function renderKS() {
   const wall = document.getElementById("kwall");
   if (wall) wall.innerHTML = evm ? "" : chk({ id: "ks-solwall", label: `${SOL_WALL_LABEL} <span class="mute">(off unless you tick it)</span>`, def: false,
     help: `${esc(SOL_WALL_WHAT)} ${esc(SOL_WALL_TRADEOFF)} <a href="/docs#sol-wall">How it works</a>` });
+  // both start off; only a copied setup's link (/run "Run it on your own computer") ticks the ones that keeper had on
+  if (!evm) for (const [id, q] of [["ks-solwall", "wall"], ["ks-vol", "vol"]]) { const el = document.getElementById(id) as HTMLInputElement | null; if (el && QS.get(q) === "1") el.checked = true; }
   $("ksf").querySelectorAll(".kx > .kck input").forEach((c: HTMLInputElement) => {
     const box = $("ksf").querySelector(`.kxf[data-for="${c.id}"]`) as HTMLElement;
     c.addEventListener("change", () => { box.hidden = !c.checked; });

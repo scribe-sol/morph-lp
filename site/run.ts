@@ -11,7 +11,8 @@ import { parseAmount, depositReview, setupStep, SETUP_POLL_MS, SETUP_WAIT_TEXT }
 // what this page has always treated as "cancelled in the wallet"
 const isRejection = (e: any) => /reject|denied|cancel/i.test(String(e?.message));
 import { startConfirm } from "./launch-grad.mjs";
-import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./genome-ui";
+import { genomePicker, genomeSetting, routerCheckbox, shapeHtml, GenomeChoice } from "./genome-ui";
+import { copyLink, switchNames } from "../netlify/lib/copysetup.mjs";
 
 declare const solanaWeb3: any;
 const $ = (id: string) => document.getElementById(id) as HTMLInputElement;
@@ -64,6 +65,9 @@ const urlDep = (() => {
   return p.length >= 3 && p.slice(0, 4).every((x) => Number.isFinite(x) && x >= 0) ? { sol: p[0], coin: p[1], price: p[2], at: p[3] || 0 } : null;
 })();
 let mixTouched = false;
+// ?copy=<pool>:<wallet> ("Copy this setup" on /live and /genomes): that keeper's coin, pool, shape, deposit choice and
+// switches, filled in once its setup has been read. Like the other links it only prefills: Start still asks the wallet.
+let copied: { mint: string; pool: string; mix: Mix | null; solBelow: boolean; volShape: boolean; applied: boolean } | null = null;
 const numIn = (id: string) => { const el = document.getElementById(id) as HTMLInputElement | null; const n = Number(el?.value); return el && el.value.trim() !== "" && Number.isFinite(n) && n > 0 ? n : 0; };
 const chosenMix = (): Mix => ((document.getElementById("h-mix") as HTMLSelectElement | null)?.value as Mix) || urlMix || "sol";
 // a plain number for an input box (never 1.8e-7)
@@ -227,16 +231,59 @@ async function sign(action: "enroll" | "withdraw" | "resume", pool: string) {
   return signHosted({ provider: wallet.provider, owner: wallet.address, action, pool, options, at });
 }
 
+/** Ticks the copied keeper's switches, once: after that they are the user's to change. */
+function applyCopied(pool: string, theirs: string) {
+  if (!copied) return;
+  const off: string[] = [];
+  if (!copied.applied) {
+    copied.applied = true;
+    if (copied.mix) mixTouched = true;
+    if (copied.solBelow) { if (solWallReady) { wallBox()!.checked = true; wallTouched = true; } else off.push(SOL_WALL_LABEL); }
+    if (copied.volShape) { if (volReady) { volBox()!.checked = true; volTouched = true; } else off.push(VOL_SHAPE_LABEL); }
+  }
+  const el = document.getElementById("h-copynote"); if (!el) return;
+  el.textContent = [theirs && pool !== theirs ? "Their pool couldn't be read just now, so the one below is this coin's biggest pool." : "",
+    off.length ? `Not available on Morph's servers right now, so left off: ${off.join(", ")}.` : ""].filter(Boolean).join(" ");
+}
+/** Reads the setup behind a ?copy= link, says what it is, and finds its pool. */
+async function copyIn() {
+  const box = document.getElementById("h-copy")!; box.hidden = false;
+  const steps = document.querySelector<HTMLElement>(".steps3")!; steps.hidden = true; // so the copied setup and Start sit higher up
+  box.innerHTML = `<p class="mute" style="margin:0">Reading their setup…</p>`;
+  const c = await picker.link().wait, coinQ = QS.get("coin") || QS.get("mint") || "", input = $("coin");
+  if (!c) {
+    steps.hidden = false;
+    box.innerHTML = `<b>Couldn't copy that setup</b><p class="small mute" style="margin:6px 0 0">The keeper hasn't shared one yet, or the link is wrong. You can still start your own here.</p>`;
+    picker.clear();
+    if (coinQ && !input.value) { input.value = coinQ; find(); }
+    return;
+  }
+  const [pool, who] = c.id!.split(":"), s = c.setup || {}, mix = (MIXES as string[]).includes(s.mix) ? (s.mix as Mix) : null;
+  const mint = c.entry?.mint || coinQ, on = switchNames(s), days = Math.floor((Date.now() - Number(c.entry?.updatedAt || Date.now())) / 86_400_000);
+  copied = { mint, pool, mix, solBelow: s.solBelow === true, volShape: s.volShape === true, applied: false };
+  const own = `/keeper?mint=${encodeURIComponent(mint)}&pool=${encodeURIComponent(pool)}&genome=${encodeURIComponent(c.id!)}${mix ? `&mix=${mix}` : ""}${copied.solBelow ? "&wall=1" : ""}${copied.volShape ? "&vol=1" : ""}&how=download`;
+  box.innerHTML = `<b>Copying ${esc(short(who))}'s setup</b>
+    ${shapeHtml(c.genome)}
+    <p class="small" style="margin:8px 0 0">Goes in as: <b>${MIX_NAME[mix || "sol"]}</b>${on.length ? ` · On: <b>${esc(on.join(", "))}</b>` : ""}</p>
+    <p class="small mute" style="margin:8px 0 0">You pick how much to put in. Once it starts, yours evolves by itself and doesn't follow theirs.${days >= 1 ? ` Their keeper last reported ${days} day${days === 1 ? "" : "s"} ago.` : ""}</p>
+    <p class="small mute" id="h-copynote" style="margin:8px 0 0"></p>
+    <p class="small mute" style="margin:8px 0 0">For another coin, paste its address above. ${mint ? `<a href="${esc(own)}">Run it on your own computer</a>` : ""}</p>`;
+  if (!input.value) input.value = mint; // typed something meanwhile: that stays
+  if (input.value) find();
+}
+
 async function find() {
   const coin = $("coin").value.trim();
   if (!coin) { toast("Paste the coin's address first."); return; }
   $("findbtn").disabled = true;
   try {
-    const r = await fetch(`/api/hosted?find=${encodeURIComponent(coin)}`); const j = await r.json();
+    const theirs = copied && copied.pool && coin === copied.mint ? copied.pool : ""; // another coin typed: its own biggest pool
+    const r = await fetch(`/api/hosted?find=${encodeURIComponent(coin)}${theirs ? `&pool=${encodeURIComponent(theirs)}` : ""}`); const j = await r.json();
     if (!r.ok) throw new Error(j.error || "couldn't find a pool");
     found = j;
     setSolWallReady(j.solWall); setVolReady(j.volShape); setAtlasReady(j.atlas);
-    const m0 = (document.getElementById("h-mix") as HTMLSelectElement | null)?.value || urlMix || "sol";
+    applyCopied(j.pool, theirs);
+    const m0 = (document.getElementById("h-mix") as HTMLSelectElement | null)?.value || copied?.mix || urlMix || "sol";
     const sol0 = urlDep?.sol ? plain(urlDep.sol) : "", coin0 = urlDep?.coin ? plain(urlDep.coin) : "";
     $("found").innerHTML = `<div class="card"><b>${esc(j.name)}</b> <span class="mute">pool ${esc(short(j.pool))}</span>
       <div class="acts"><button class="btn primary" id="enroll">Start</button></div>
@@ -519,7 +566,7 @@ function keeperCard(k: any) {
         ${k.note && (["failed", "withdrawing"].includes(k.status) || (k.status === "ready" && k.settings?.gradStart === true)) ? `<p class="small mute">${esc(k.note)}</p>` : ""}
         ${k.keeper && ["ready", "running"].includes(k.status) ? sendRow(k, !goes) : ""}
         ${k.keeper && k.status === "withdrawn" && (atlas.sniper || atlas.dlmmPro || atlas.router) ? `<p class="small mute">To add ${[atlas.sniper && "the Sniper", atlas.dlmmPro && "DLMM Pro", atlas.router && !k.settings?.routerPools && "the Router's other pool (find this coin above first)"].filter(Boolean).join(" or ")}: tick it above under More keeper settings, then press Start again. You get a new keeper wallet for this pool.</p>` : ""}
-        <div class="acts">${goes ? `<button class="btn primary" data-act="go" data-pool="${esc(k.pool)}">Start</button>` : ""}${k.keeper && k.status !== "withdrawn" ? `<button class="btn" data-act="withdraw" data-pool="${esc(k.pool)}">${k.status === "withdrawing" ? "Ask again to withdraw" : "Withdraw"}</button>` : k.keeper ? `<button class="btn" data-act="withdraw" data-pool="${esc(k.pool)}" title="Brings anything that arrived since, like pump.fun creator fees, to your wallet">Withdraw again</button>` : ""}
+        <div class="acts">${goes ? `<button class="btn primary" data-act="go" data-pool="${esc(k.pool)}">Start</button>` : ""}${k.keeper && k.status === "running" ? `<button class="btn" data-share="${esc(`${k.pool}:${k.keeper}`)}">Share my setup</button>` : ""}${k.keeper && k.status !== "withdrawn" ? `<button class="btn" data-act="withdraw" data-pool="${esc(k.pool)}">${k.status === "withdrawing" ? "Ask again to withdraw" : "Withdraw"}</button>` : k.keeper ? `<button class="btn" data-act="withdraw" data-pool="${esc(k.pool)}" title="Brings anything that arrived since, like pump.fun creator fees, to your wallet">Withdraw again</button>` : ""}
         ${k.keeper && ["withdrawn", "failed"].includes(k.status) ? `<button class="btn" data-act="resume" data-pool="${esc(k.pool)}">Start again</button>` : ""}
         ${!k.keeper && k.status === "failed" ? `<button class="btn primary" data-retry="${esc(k.pool)}">Sign again</button>` : ""}</div>
         ${more ? `<details class="more"><summary>More keeper settings</summary><div>${more}</div></details>` : ""}</div>`;
@@ -673,7 +720,7 @@ async function proAsk(pool: string, kind: "open" | "close") {
   sniperBox()?.addEventListener("change", () => { if (sniperBox()?.checked && proBox()) { proBox()!.checked = false; proUI(); } });
   proBox()?.addEventListener("change", () => { if (proBox()?.checked && sniperBox()) sniperBox()!.checked = false; });
   picker = genomePicker(document.getElementById("h-genome")!, {
-    initial: QS.get("genome"),
+    initial: QS.get("copy") || QS.get("genome"),
     onChange: (c) => { hostedGenome = c; },
     note: "Your hosted keeper starts its Swarm from this genome and keeps evolving it on your pool. It's part of the message your wallet signs.",
   });
@@ -685,6 +732,8 @@ $("mine").addEventListener("click", (e: Event) => {
   const t = e.target as HTMLElement;
   const cp = t.closest("a[data-copy]") as HTMLAnchorElement | null;
   if (cp) { e.preventDefault(); navigator.clipboard?.writeText(cp.dataset.copy!).then(() => toast("Keeper wallet copied."), () => toast(esc(cp.dataset.copy!))); return; }
+  const sh = t.closest("button[data-share]") as HTMLButtonElement | null;
+  if (sh) { const link = location.origin + copyLink(sh.dataset.share!); navigator.clipboard?.writeText(link).then(() => toast("Link copied. Anyone who opens it can start a keeper with your setup."), () => toast(esc(link))); return; }
   const d = t.closest("button[data-dep]") as HTMLButtonElement | null; if (d) { flow(deposit)(d.dataset.dep!); return; }
   const cf = t.closest("button[data-confirm]") as HTMLButtonElement | null; if (cf) { cf.disabled = true; flow(confirmDeposit)(cf.dataset.confirm!); return; }
   const cn = t.closest("button[data-cancel]") as HTMLButtonElement | null; if (cn) { cancelDeposit(cn.dataset.cancel!); return; }
@@ -710,5 +759,6 @@ $("mine").addEventListener("input", (e: Event) => {
   if (pool !== id && !confirmFor.has(pool)) cardMsg(pool, null);
 });
 (async () => {
+  if (QS.get("copy")) return copyIn();
   const q = QS.get("coin") || QS.get("mint"); if (q) { $("coin").value = q; find(); }
 })();

@@ -1,5 +1,6 @@
 // Copy-Swarm board (/genomes): every live Swarm's Shape Genome, ranked, with download / use / run / copy-id actions.
 import { genomeRef, GENOME_REF } from "../netlify/lib/genomeref.mjs";
+import { copyLink } from "../netlify/lib/copysetup.mjs";
 const $ = (id: string) => document.getElementById(id)!;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 // plain decimals, never scientific notation
@@ -33,9 +34,9 @@ function card(e: any, rank: number) {
     <dt>Generations</dt><dt></dt><dd>${r.generations ?? "—"}</dd><dd></dd></dl>
     ${lineage}
     <div class="acts">
+      <a class="btn sm primary" href="${esc(copyLink(e.id, e.mint))}">Copy this setup</a>
       <button class="btn sm" data-dl="${esc(e.id)}">Download genome</button>
       <a class="btn sm" href="/app?genome=${encodeURIComponent(e.id)}">Use on /app</a>
-      <a class="btn sm" href="/run?genome=${encodeURIComponent(e.id)}">Run it here</a>
       <button class="btn sm" data-copy="${esc(e.id)}">Copy id</button>
     </div></article>`;
 }

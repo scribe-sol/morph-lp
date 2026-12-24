@@ -20,6 +20,7 @@ export interface GenomeChoice {
   source: "link" | "board" | "file";
   problems: string[];       // what normalizeGenome clamped or dropped
   entry?: any;              // the board entry (results, copies, owner, pool), when known
+  setup?: any;              // the rest of that keeper's setup (netlify/lib/copysetup.mjs), from ?genome= / ?copy= links
 }
 
 export const validGenomeId = (s: string | null | undefined) => !!s && GENOME_ID.test(s);
@@ -41,7 +42,6 @@ export function shapeHtml(g: any): string {
 export function resultsHtml(r: any): string {
   if (!r) return "";
   const bits: string[] = [];
-  if (r.vsHoldPct != null) bits.push(`${r.vsHoldPct >= 0 ? "+" : ""}${plain(r.vsHoldPct)}% vs holding`);
   if (r.feesPerSolDay != null) bits.push(`${fmtSmall(Number(r.feesPerSolDay))} SOL fees per SOL a day`);
   if (r.generations != null) bits.push(`${Math.round(r.generations)} generations`);
   if (r.days != null) bits.push(`${plain(r.days, 1)} days`);
@@ -71,7 +71,7 @@ export async function fetchGenome(id: string): Promise<GenomeChoice> {
   if (!r.ok) throw new Error(j?.error || "Couldn't read the genome.");
   const { genome, problems } = normalizeGenome(j.genome);
   if (!genome) throw new Error(`That isn't a usable genome (${problems.join("; ")}).`);
-  return { genome, id, source: "link", problems, entry: j.entry };
+  return { genome, id, source: "link", problems, entry: j.entry, setup: j.setup };
 }
 
 // A file genome handed from one page to the next (e.g. /app → /keeper), in this browser only
@@ -158,7 +158,7 @@ export function genomePicker(box: HTMLElement, opts: { onChange: (c: GenomeChoic
       board = Array.isArray(j?.genomes) ? j.genomes.slice(0, 30) : [];
       sel.innerHTML = `<option value="">${board.length ? "Top genomes on Copy-Swarm…" : "No genomes on Copy-Swarm yet"}</option>` + board.map((e, i) => {
         const r = e.results || {};
-        const tail = [r.vsHoldPct != null ? `${r.vsHoldPct >= 0 ? "+" : ""}${plain(r.vsHoldPct)}% vs holding` : "", r.days != null ? `${plain(r.days, 1)} days` : ""].filter(Boolean).join(", ");
+        const tail = r.days != null ? `${plain(r.days, 1)} days` : "";
         return `<option value="${i}">${esc(String(e.name || "Untitled").slice(0, 40))} · ${esc(shortGenomeId(e.id))}${tail ? ` (${esc(tail)})` : ""}</option>`;
       }).join("");
       if (current?.id) { const i = board.findIndex((e) => e.id === current!.id); if (i >= 0) sel.value = String(i); }

@@ -8,7 +8,7 @@ const out = "site/dist";
 // and unregisters itself) and pages unregister any service worker instead of registering one (site/pwa.ts).
 const SW_OFF = process.env.MORPH_SW_OFF === "1";
 mkdirSync(out, { recursive: true });
-for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu", "metrics", "bond", "lock", "run", "genomes", "discover", "telegram", "arena", "atlas"]) {
+for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu", "metrics", "bond", "lock", "run", "genomes", "discover", "telegram", "agent", "arena", "atlas"]) {
   buildSync({ entryPoints: [`site/${name}.ts`], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${name}.js`, define: { __SW_OFF__: JSON.stringify(SW_OFF) } });
 }
 // Pages load faster: the Google Fonts stylesheet no longer holds up the first paint (it loads alongside and the text
