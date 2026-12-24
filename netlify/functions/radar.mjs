@@ -11,6 +11,7 @@ import { PublicKey } from "@solana/web3.js";
 import dlmmPkg from "../lib/dlmm-sdk.cjs";
 import { creatorOf } from "../lib/creator.mjs";
 import { handleCached, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
+import { LOCK_PROGRAMS, decodeLock } from "../lib/lock.mjs";
 
 const { wrapPosition, createProgram, LBCLMM_PROGRAM_IDS } = dlmmPkg;
 const LB = new PublicKey(LBCLMM_PROGRAM_IDS["mainnet-beta"]);
@@ -74,11 +75,11 @@ export default handleCached(300, async (req) => {
       return { address: p.address, owner: p.owner, valueSol: toSol(x, y), locked, unlock: locked ? unlockAt(p) : null };
     }).filter((p) => p.valueSol > 1e-9);
   }
-  // 2b) positions owned by a Morph Liquidity Bond are locked until the bond's unlock date, whatever the position says
+  // 2b) positions owned by a Morph Liquidity Bond or an Evolving Lock are locked until its unlock date, whatever the position says
   const bonds = await readBonds(conn, [...new Set(positions.map((p) => p.owner))], pool);
   for (const p of positions) {
     const b = bonds.get(p.owner);
-    if (b && b.unlockAt > Date.now()) { p.locked = true; p.unlock = Math.min(p.unlock || Infinity, b.unlockAt); p.bond = true; }
+    if (b && b.unlockAt > Date.now()) { p.locked = true; p.unlock = b.unlockAt === Infinity ? p.unlock : Math.min(p.unlock || Infinity, b.unlockAt); p.bond = true; }
   }
   const total = positions.reduce((t, p) => t + p.valueSol, 0);
   const owners = new Map();
@@ -119,7 +120,7 @@ export default handleCached(300, async (req) => {
 
   // 5) the flags, in plain words
   const share = (v) => (total > 0 ? Math.round((v / total) * 100) : 0);
-  const big = ranked[0];
+  const big = ranked.find((o) => !(o.lockedSol >= o.valueSol * 0.999)); // the biggest holder that could pull: a lock can't
   const flags = [], notes = [];
   if (big && total > 0) {
     const pct = share(big.valueSol), who = big.owner === dev ? "the wallet that launched the coin" : "one wallet";
@@ -141,7 +142,7 @@ export default handleCached(300, async (req) => {
     top: ranked.slice(0, 5).map((o) => ({ owner: o.owner, valueSol: r4(o.valueSol), sharePct: share(o.valueSol), lockedSol: r4(o.lockedSol), positions: o.positions, dev: o.owner === dev })),
     lockedSol: r4(lockedSol), lockedPct: share(lockedSol), nextUnlock,
     mintAuthority: mintLive, freezeAuthority: freezeLive,
-    bonds: [...bonds.values()].filter((b) => b.unlockAt > Date.now()).map((b) => ({
+    bonds: [...bonds.values()].filter((b) => !b.evolving && b.unlockAt > Date.now()).map((b) => ({
       ...b, valueSol: r4(positions.filter((p) => p.owner === b.bond).reduce((t, p) => t + p.valueSol, 0)),
     })),
     drains, watchingSince: history[0]?.day || null,
@@ -152,13 +153,18 @@ export default handleCached(300, async (req) => {
 // A bond account (simple lock): 8-byte discriminator, then dev, lb_pair, mint_x, mint_y, vault_x, vault_y (32 each),
 // id u64, lock_days u16, created_at i64, unlock_at i64, sealed bool (see bond/programs/morph-bond/src/lib.rs).
 // Liquidity in a bond's positions can't be removed before unlock_at, sealed or not; sealed means its shape is final.
-async function readBonds(conn, owners, pool) {
+export async function readBonds(conn, owners, pool) {
   const out = new Map();
   if (!BOND_PROGRAM || !owners.length) return out;
   for (let i = 0; i < owners.length; i += 100) {
     const keys = owners.slice(i, i + 100);
     const infos = await conn.getMultipleAccountsInfo(keys.map((k) => new PublicKey(k))).catch(() => []);
     infos.forEach((a, j) => {
+      if (a?.owner.toBase58() === LOCK_PROGRAMS["mainnet-beta"]) { // an Evolving Lock: a keeper may reshape it, nobody can take it out early
+        const l = decodeLock(a.data);
+        if (l && l.lbPair.toBase58() === pool) out.set(keys[j], { evolving: true, unlockAt: l.permanent ? Infinity : l.unlockAt * 1000 });
+        return;
+      }
       if (!a || a.owner.toBase58() !== BOND_PROGRAM || a.data.length < 244) return;
       const d = a.data;
       if (BOND_DISC.some((v, k) => d[k] !== v)) return;
