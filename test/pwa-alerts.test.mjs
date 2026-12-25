@@ -330,7 +330,7 @@ test("kill switch: build.ts ships sw-off.js and tells pages to unregister when M
   const b = src("site/build.ts"), pw = src("site/pwa.ts");
   assert.match(b, /process\.env\.MORPH_SW_OFF === "1"/);
   assert.match(b, /SW_OFF \? readFileSync\("site\/sw-off\.js"/);
-  assert.match(b, /define: \{ __SW_OFF__: JSON\.stringify\(SW_OFF\) \}/);
+  assert.match(b, /define: \{ __SW_OFF__: JSON\.stringify\(SW_OFF\)[,\s}]/);
   assert.match(pw, /__SW_OFF__\) \{[\s\S]*?getRegistrations\(\)\.then\(\(rs\) => rs\.forEach\(\(r\) => r\.unregister\(\)\)\)[\s\S]*?return;/);
   assert.match(src("site/sw.js").split("\n")[0], /^\/\/ Kill switch: .*MORPH_SW_OFF=1/);
 });
