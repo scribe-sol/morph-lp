@@ -14,7 +14,9 @@ const SW_OFF = process.env.MORPH_SW_OFF === "1";
 // other pages between <!--pad--> and <!--/pad--> are left out.
 const PAD_OPEN = process.env.MORPH_PAD_OPEN === "1" && PAD_READY, padOnly = (f: string) => !PAD_OPEN && /^pad\./.test(f);
 // Morph Perps (paper trading, /perps): closed until MORPH_PERPS_OPEN=1 (netlify/lib/perpstest.mjs). Closed: no page and no menu entry.
-const closed = (f: string) => padOnly(f) || (!PERPS_OPEN && /^perps\./.test(f));
+// MORPH Eats (/eats): the same, until MORPH_EATS_OPEN=1. The owner's private copy, with his button, is built whenever he has a private page.
+const EATS_OPEN = process.env.MORPH_EATS_OPEN === "1";
+const closed = (f: string) => padOnly(f) || (!EATS_OPEN && /^eats\./.test(f)) || (!PERPS_OPEN && /^perps\./.test(f));
 const padParts = (html: string, open = PAD_OPEN) => html.replace(/<!--pad-->([\s\S]*?)<!--\/pad-->/g, open ? "$1" : "");
 mkdirSync(out, { recursive: true });
 // Solana's web3.js, which builds and reads what wallets sign: served from our own site, never from someone else's. It must be
@@ -23,8 +25,8 @@ const WEB3_SHA384 = "DjHoHg45N+L5RZPO5p+uK874TyHExfoonwFDUKKpozAERZGg+SY8y+ntxvW
 if (createHash("sha384").update(web3).digest("base64") !== WEB3_SHA384) throw new Error("@solana/web3.js isn't the file this site was checked with. Nothing was built.");
 writeFileSync(`${out}/web3.js`, web3);
 for (const f of readdirSync(out)) if (closed(f) || /^t-[0-9a-f]{24}\b/.test(f)) rmSync(`${out}/${f}`, { force: true });
-for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu", "metrics", "bond", "lock", "run", "genomes", "discover", ...(PAD_OPEN ? ["pad"] : []), ...(PERPS_OPEN ? ["perps"] : []), "telegram", "agent", "arena", "atlas"]) {
-  buildSync({ entryPoints: [`site/${name}.ts`], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${name}.js`, define: { __SW_OFF__: JSON.stringify(SW_OFF), __PAD_OPEN__: JSON.stringify(PAD_OPEN), __PERPS_OPEN__: JSON.stringify(PERPS_OPEN), __PAD_TEST__: "null", __PERPS_KEY__: '""', __PRIVATE_PAGE__: "false" } });
+for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu", "metrics", "bond", "lock", "run", "genomes", "discover", ...(PAD_OPEN ? ["pad"] : []), ...(PERPS_OPEN ? ["perps"] : []), ...(EATS_OPEN ? ["eats"] : []), "telegram", "agent", "arena", "atlas"]) {
+  buildSync({ entryPoints: [`site/${name}.ts`], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${name}.js`, define: { __SW_OFF__: JSON.stringify(SW_OFF), __PAD_OPEN__: JSON.stringify(PAD_OPEN), __PERPS_OPEN__: JSON.stringify(PERPS_OPEN), __PAD_TEST__: "null", __PERPS_KEY__: '""', __EATS_OPEN__: JSON.stringify(EATS_OPEN), __EATS_KEY__: '""', __PRIVATE_PAGE__: "false" } });
 }
 // Pages load faster: the Google Fonts stylesheet no longer holds up the first paint (it loads alongside and the text
 // shows in the fallback font until Geist arrives, as display=swap already allowed), and styles.css is minified.
@@ -52,6 +54,10 @@ if (!PAD_OPEN && PAD_READY && TEST_KEY) for (const [name, page] of [["pad-owner"
   if (name === "pad-owner") continue; // (a script, not a page)
   const html = padParts(readFileSync(`site/${name}.html`, "utf8"), true).replace("<head>", '<head>\n<meta name="robots" content="noindex">').replace(`<script src="/${name}.js"></script>`, `<script src="/${page}.js"></script>${name === "launch" ? `\n<script src="/${TEST_KEY}-owner.js"></script>` : ""}`).replace(/href="\/pad"/g, `href="/${TEST_KEY}-coin.html"`).replace(/href="\/launch"/g, `href="/${TEST_KEY}.html"`);
   writeFileSync(`${out}/${page}.html`, versioned(fastHtml(html)));
+}
+if (TEST_KEY) {
+  buildSync({ entryPoints: ["site/eats.ts"], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${TEST_KEY}-eats.js`, define: { __SW_OFF__: JSON.stringify(SW_OFF), __EATS_KEY__: JSON.stringify(TEST_KEY), __PRIVATE_PAGE__: "true" } });
+  writeFileSync(`${out}/${TEST_KEY}-eats.html`, versioned(fastHtml(readFileSync("site/eats.html", "utf8").replace("<head>", '<head>\n<meta name="robots" content="noindex">\n<meta name="referrer" content="no-referrer">').replace('<script src="/eats.js">', `<script src="/web3.js"></script>\n<script src="/${TEST_KEY}-eats.js">`))));
 }
 // The private paper perps page (netlify/lib/perpstest.mjs), only while /perps is closed.
 if (PERPS_KEY) {

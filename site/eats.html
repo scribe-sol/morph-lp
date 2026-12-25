@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MORPH Eats</title>
+<meta name="description" content="A cut of Morph's launchpad fees buys MORPH and burns it. Every buy is listed here with its transaction.">
+<meta property="og:site_name" content="Morph">
+<meta property="og:type" content="website">
+<meta property="og:title" content="MORPH Eats">
+<meta property="og:description" content="A cut of Morph's launchpad fees buys MORPH and burns it. Every buy is listed here with its transaction.">
+<meta property="og:url" content="https://morphliquidity.fun/eats">
+<meta property="og:image" content="https://morphliquidity.fun/og/default.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="MORPH Eats">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/logo.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0b0a0f">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+.eh{margin:28px 0 6px}.eh h1{font-size:clamp(30px,4.6vw,46px);margin:0}
+.nums{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:20px 0 8px}@media(max-width:820px){.nums{grid-template-columns:1fr 1fr}}
+.nums .card{padding:16px}.nums small{display:block;color:var(--mute);margin-bottom:6px}.nums b{font-size:clamp(17px,2.2vw,24px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.eat{display:grid;grid-template-columns:1.3fr 1fr 1.3fr auto;gap:4px 16px;align-items:center;padding:14px 16px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:inherit;text-decoration:none;margin-top:10px;font-size:15px}.eat:hover{border-color:var(--acc)}
+.eat span{color:var(--mute);font-size:14px}.eat b{font-variant-numeric:tabular-nums;font-weight:600}.eat .go{color:var(--acc)}@media(max-width:620px){.eat{grid-template-columns:1fr auto}.eat b:nth-of-type(2){grid-row:2;grid-column:1}.eat b:nth-of-type(1){grid-row:1;grid-column:1}.eat span{grid-row:3;grid-column:1}.eat .go{grid-row:1;grid-column:2}}
+.how{padding-left:20px;max-width:720px}.how li{margin:8px 0}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo-light.png" alt="Morph" width="95" height="44"></a>
+  <div><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
+</nav></header>
+<main class="wrap">
+  <div class="eh"><h1>MORPH Eats</h1></div>
+  <p class="mute" style="max-width:640px">A cut of Morph's launchpad fees buys MORPH and burns it. Every buy is listed here with its transaction.</p>
+  <div class="nums">
+    <div class="card"><small>Eaten so far</small><b id="eaten">–</b></div>
+    <div class="card"><small>MORPH burned</small><b id="burned">–</b></div>
+    <div class="card"><small>Of all MORPH</small><b id="pct">–</b></div>
+    <div class="card"><small>Waiting to be eaten</small><b id="waiting">–</b></div>
+  </div>
+  <p class="small mute" id="note" role="status"></p>
+  <h2 style="margin-top:22px;font-size:26px">Every buy</h2>
+  <div id="list"><p class="mute">Loading…</p></div>
+  <h2 style="margin-top:30px;font-size:26px">How it works</h2>
+  <ul class="how small mute" style="margin-bottom:48px">
+    <li>The cut is <b id="cut">–</b> of the launchpad fees Morph receives (<b id="fees">–</b> so far). A coin creator's own half isn't touched.</li>
+    <li>Only the launchpad pays in today. Perps and credit aren't open.</li>
+    <li>The owner approves each buy by hand. It isn't automatic, and nobody can say when the next one is.</li>
+    <li>Buying and burning is one transaction: both happen, or neither. It burns the least MORPH the buy is sure to bring. It usually brings up to about 1% more, and that extra stays in Morph's wallet.</li>
+    <li>The buys go through Morph's main pool on Meteora. Morph's owner has liquidity in that pool too, so part of the SOL spent goes to his side of it.</li>
+    <li>A buy is only listed after the site has read it from Solana and checked it. Nothing here is a promise about MORPH's price.</li>
+  </ul>
+</main>
+<footer><div class="wrap"><span>Morph · not financial advice · coins can lose all their value</span><span><a href="/docs">Docs</a></span></div></footer>
+<script src="/eats.js"></script>
+<script src="/menu.js" defer></script>
+</body>
+</html>
