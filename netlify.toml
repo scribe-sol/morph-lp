@@ -29,6 +29,11 @@
   status = 200
 
 [[redirects]]
+  from = "/eats"
+  to = "/eats.html"
+  status = 200
+
+[[redirects]]
   from = "/perps"
   to = "/perps.html"
   status = 200
