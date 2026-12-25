@@ -2,7 +2,7 @@
 import { walletButton, flow, b64ToBytes, canWalletSend, walletSendOne, relayOne, walletMoved, userRejected } from "./wallet";
 import { isAddr } from "./launch-next.mjs";
 import { cleanLinks } from "../netlify/lib/links.mjs";
-import { facts, feeNow, GRAD_LINE, lockLine, LOCK_POOL } from "../netlify/lib/morphterms.mjs";
+import { facts, feeNow, GRAD_LINE, lockLine, LOCK_POOL, TEST_LINE } from "../netlify/lib/morphterms.mjs";
 declare const solanaWeb3: any;
 declare const __PAD_TEST__: { key: string } | null; // the private test page (netlify/lib/morphtest.mjs), or null
 const TEST = __PAD_TEST__, PAGE = TEST ? `/${TEST.key}-coin.html` : "/pad", T = TEST ? `t=${TEST.key}` : "";
@@ -18,9 +18,20 @@ const walletBtn = walletButton($("wallet"), (w) => { wallet = w?.provider ?? nul
 const get = (u: string) => fetch(u).then(async (r) => { const j = await r.json().catch(() => null); if (!r.ok) throw Object.assign(new Error(j?.error || "Couldn't read Solana just now."), { status: r.status }); return j; });
 const post = async (b: any) => { const r = await fetch("/api/morph-trade", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(TEST ? { ...b, t: TEST.key } : b) }), j = await r.json().catch(() => null); if (!r.ok) throw new Error(j?.error || "Something went wrong. Nothing was sent."); return j; };
 const title = (x: any) => x.name || `${x.mint.slice(0, 4)}…${x.mint.slice(-5)}`;
-const LOCKS: any = { ready: "Set up for Evolving Lock", missing: "Lock pool not open", low: "Meteora's pool", wrong: "Meteora's pool" }; // where its liquidity goes at graduation (not shown after it: this page doesn't read whether the lock is made yet)
+const LOCKS: any = { ready: "Set up for Evolving Lock", missing: "Lock pool not open", low: "No Evolving Lock", wrong: "No Evolving Lock" }; // where its liquidity goes at graduation (after it: where(), from chain)
 const STAGE: any = { curve: "On the curve", graduating: "Graduating", graduated: "Graduated" };
 const who = (x: any, tag: string) => `<div class="who"><img src="${esc(x.image || "/logo.png")}" alt="" onerror="this.onerror=null;this.src='/logo.png'"><div><${tag}>${esc(title(x))}</${tag}><small>${x.symbol ? `$${esc(x.symbol)} · ` : ""}${STAGE[x.stage]}</small></div></div>`;
+const sol = (v: number | null, d = "Couldn't be read") => (typeof v === "number" ? `${fmt(v)} SOL` : d);
+/** After graduation: where the liquidity is, or what its lock is waiting for (netlify/lib/morphlocked.mjs). */
+function where(w: any) {
+  if (!w) return `<p class="small mute">Where its liquidity is couldn't be read from Solana just now. Trying again…</p>`;
+  const out = (u: string, t: string) => `<a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`, both = (s: number | null, n: number | null) => (typeof s === "number" && typeof n === "number" ? `${fmt(s)} SOL<br>${big(n)} coins` : "Couldn't be read"), scan = (a: string) => `https://solscan.io/account/${a}`;
+  const lock = w.locks.length ? `<div class="line"><span>In its Morph Evolving Lock<br>${w.locks.map((a: string) => `<a href="/lock?a=${esc(a)}">Lock</a> · ${out(scan(a), "Solscan")}`).join("<br>")} · ${out(`https://app.meteora.ag/dlmm/${w.pool}`, "Pool")}</span><b>${both(w.sol, w.coins)}</b></div>` : "";
+  const meteora = `<div class="line"><span>Locked in Meteora's pool<br>${out(`https://app.meteora.ag/dammv2/${w.meteora.pool}`, "Pool")} · ${out(scan(w.meteora.pool), "Solscan")}</span><b>${both(w.meteora.sol, w.meteora.coins)}</b></div>`;
+  const [head, text] = w.state === "making" ? [w.noLock ? "Not locked yet" : "Making its Evolving Lock", w.waiting] : w.state === "locked" ? ["Locked for good", "Nobody can withdraw this liquidity. The amounts change as people trade."] : ["Locked for good in Meteora's pool", "It didn't get an Evolving Lock, so all of its liquidity is in Meteora's permanent lock instead. Nobody can withdraw it."];
+  const wait = w.state === "making" ? `<p class="small mute">The rest is in the same pool, held by Morph's graduation program until it's locked.${w.noLock ? "" : ` If the lock isn't made by ${new Date(w.fallbackAt).toLocaleDateString("en-US", { month: "long", day: "numeric" })}, anyone can lock all of it for good in Meteora's pool instead. ${out(`https://app.meteora.ag/dlmm/${w.pool}`, "See the lock pool")}`}</p>` : "";
+  return `<div class="where"><b class="head">${head}</b><p class="small">${esc(text)}</p>${lock}${meteora}${wait}</div>`;
+}
 const LOTS = 15; // from this % in the creator's wallet, the page warns
 const bar = (x: any) => `<div class="bar"><i style="width:${Math.max(1, x.progress * 100)}%"></i></div>`;
 
@@ -28,7 +39,7 @@ const know = (upgrade: string | null) => { $("facts").innerHTML = facts(upgrade)
 async function list() {
   try {
     const d = await get(`/api/morph-coins${T && `?${T}`}`); know(d.upgrade);
-    $("grid").innerHTML = d.coins.length ? d.coins.map((x: any) => `<a class="coin" href="${PAGE}?coin=${esc(x.mint)}">${who(x, "b")}<div class="line"><span>Market cap</span><b>${big(x.capSol)} SOL</b></div>${bar(x)}<div class="line"><span>${x.stage === "curve" ? "To graduation" : STAGE[x.stage]}</span><b>${pct(x.progress)}</b></div>${x.stage === "graduated" ? "" : `<div class="line"><span>Lock</span><b>${LOCKS[x.lock]}</b></div>`}</a>`).join("")
+    $("grid").innerHTML = d.coins.length ? d.coins.map((x: any) => `<a class="coin" href="${PAGE}?coin=${esc(x.mint)}">${who(x, "b")}<div class="line"><span>Market cap</span><b>${typeof x.capSol === "number" ? `${big(x.capSol)} SOL` : "–"}</b></div>${x.stage === "graduated" ? "" : `${bar(x)}<div class="line"><span>${x.stage === "curve" ? "To graduation" : STAGE[x.stage]}</span><b>${pct(x.progress)}</b></div>`}${x.stage === "graduated" ? "" : `<div class="line"><span>Lock</span><b>${LOCKS[x.lock]}</b></div>`}</a>`).join("")
       : `<p class="mute">${d.ready ? "No coins yet. Yours can be the first." : "Launches open soon."}</p>`;
   } catch (e: any) { if (!$("grid").querySelector(".coin")) $("grid").innerHTML = `<p class="mute">${esc(e.message)} Trying again…</p>`; }
 }
@@ -38,13 +49,14 @@ function drawInfo() {
   const mine = me && me === c.creator, l = cleanLinks(info), link = (u: string, t: string) => (u ? `<a class="btn soft" href="${esc(u)}" target="_blank" rel="noopener nofollow ugc">${t}</a>` : "");
   const links = link(l.website, "Website") + link(l.twitter, "X") + link(l.telegram, "Telegram");
   $("info").innerHTML = `${who(c, "h1")}<p class="addr">${esc(c.mint.slice(0, -5))}<mark>${esc(c.mint.slice(-5))}</mark> <button class="btn soft" type="button" id="copy" style="min-height:32px;padding:0 12px;font-size:13px">Copy</button></p>
+    ${c.testLaunch ? `<p><span class="pill pill-info">${TEST_LINE}</span></p>` : ""}
     ${info?.description ? `<p class="desc">${esc(info.description)}</p>` : ""}${links ? `<div class="links">${links}</div>` : ""}
-    <div class="line"><span>Market cap</span><b>${fmt(c.capSol)} SOL</b></div><div class="line"><span>Price</span><b>${fmt(c.priceSol)} SOL</b></div>
-    ${bar(c)}<div class="line"><span>${c.stage === "curve" ? `${fmt(c.raisedSol)} of ${fmt(c.needSol)} SOL to graduation` : STAGE[c.stage]}</span><b>${pct(c.progress)}</b></div>
+    <div class="line"><span>Market cap</span><b>${sol(c.capSol)}</b></div><div class="line"><span>Price</span><b>${sol(c.priceSol)}</b></div>
+    ${c.stage === "graduated" ? where(c.where) : `${bar(c)}<div class="line"><span>${c.stage === "curve" ? `${fmt(c.raisedSol)} of ${fmt(c.needSol)} SOL to graduation` : STAGE[c.stage]}</span><b>${pct(c.progress)}</b></div>`}
     <div class="line"><span>Trading fee now</span><b>${c.stage === "graduated" ? "1%" : `${(feeNow(c.terms, c.openedAt) / 100).toFixed(2).replace(/\.?0+$/, "")}%`}</b></div>
     ${c.stage !== "graduated" ? `<div class="line"><span>Graduates at</span><b>${big(c.terms.gradCapSol)} SOL market cap</b></div><p class="small mute">${c.stage === "curve" ? "It trades on its curve now. " : ""}${lockLine(c.lock)}</p>${c.lock === "missing" ? `<p><button class="btn soft" type="button" id="lockpool">Open its lock pool</button> <small class="mute">Anyone can. It costs about ${LOCK_POOL.rentSol} SOL.</small></p>` : ""}` : ""}
     <div class="line"><span>Creator's wallet holds<br><a class="addr" href="https://solscan.io/account/${esc(c.creator)}" target="_blank" rel="noopener">${esc(c.creator.slice(0, 4))}…${esc(c.creator.slice(-4))}</a></span><b${c.creatorPct >= LOTS ? ' class="warn"' : ""}>${typeof c.creatorPct !== "number" ? "Couldn't be read" : `${c.creatorPct > 0 && c.creatorPct < 0.01 ? "under 0.01" : +c.creatorPct.toFixed(2)}% of all coins`}</b></div>${c.creatorPct >= LOTS ? '<p class="small warn">That is a lot for one wallet. If it sells, the price can drop hard.</p>' : ""}
-    ${mine ? `<div class="line" style="margin-top:14px;align-items:center"><span>Your creator fees: <b>${fmt(c.creatorFeesSol)} SOL</b></span>${c.creatorFeesSol > 0 ? '<button class="btn soft" type="button" id="claim">Claim</button>' : ""}</div>` : ""}
+    ${mine ? `<div class="line" style="margin-top:14px;align-items:center"><span>Your creator fees${c.stage === "graduated" ? " left from the curve" : ""}: <b>${fmt(c.creatorFeesSol)} SOL</b></span>${c.creatorFeesSol > 0 ? '<button class="btn soft" type="button" id="claim">Claim</button>' : ""}</div>` : ""}
     <p class="small"><a href="https://solscan.io/token/${esc(c.mint)}" target="_blank" rel="noopener">Solscan</a> · <a href="https://jup.ag/tokens/${esc(c.mint)}" target="_blank" rel="noopener">Jupiter</a></p>`;
   const open = c.stage === "curve";
   $("quick").style.display = open ? "" : "none"; $("amount").disabled = !open; if (!busy) $("go").disabled = !open;
@@ -59,7 +71,8 @@ async function details() {
 }
 async function load() {
   try { const d = await get(`/api/morph-coins?mint=${coin}${T && `&${T}`}`); c = d.coin; know(d.upgrade); drawInfo(); details(); }
-  catch (e: any) { if (!c) { $("info").innerHTML = `<p>${esc(e.status === 404 ? "This coin wasn't launched on Morph Liquidity." : e.message)}</p>`; $("trade").hidden = true; return; } }
+  catch (e: any) { if (!c || e.status === 410) { c = null; $("banner").hidden = true; $("banner").removeAttribute("src"); // (410: hidden by the owner, also while somebody looks at it)
+    $("info").innerHTML = `<p>${esc(e.status === 404 ? "This coin wasn't launched on Morph Liquidity." : e.message)}</p>`; $("trade").hidden = true; return; } }
   $("trade").hidden = false;
 }
 async function balance() { const from = me; const b = from ? await get(`/api/balance?owner=${from}&mint=${coin}`).catch(() => null) : null; if (from === me) { have = b; drawSide(); } }
