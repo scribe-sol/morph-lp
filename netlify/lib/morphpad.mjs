@@ -2,17 +2,17 @@
 // program. This file builds each launch from its creator's terms (morphterms.mjs), reads coins, and builds unsigned
 // transactions. Nothing here signs with a wallet or sends.
 import "./shim.mjs";
-import { Keypair, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { Keypair, PublicKey, SYSVAR_CLOCK_PUBKEY, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import BN from "bn.js";
 import {
-  DynamicBondingCurveClient, buildCurveWithMarketCap, deriveDbcPoolAddress, deriveDammV2PoolAddress, getCurrentPoint,
+  DynamicBondingCurveClient, buildCurveWithMarketCap, deriveDbcPoolAddress, deriveDammV2PoolAddress,
   ActivationType, BaseFeeMode, CollectFeeMode, DammV2DynamicFeeMode, MigratedCollectFeeMode, MigrationFeeOption, MigrationOption,
   SwapMode, TokenAuthorityOption, TokenDecimal, TokenType,
 } from "@meteora-ag/dynamic-bonding-curve-sdk";
 import { createProgram, deriveLbPairWithPresetParamWithIndexKey, DLMM, HttpError, LBCLMM_PROGRAM_IDS } from "./dlmm.mjs";
 import { TEST_KEY, TEST_MIN_RAISE, TEST_WALLETS } from "./morphtest.mjs";
-import { BOUNDS, checkConfig, FIXED, GRAD_PDA, GRAD_PROGRAM, LOCK_POOL, PAD_READY, paysLock, readTerms, SUPPLY, TERMS } from "./morphterms.mjs";
+import { BOUNDS, checkConfig, FIXED, GRAD_PDA, GRAD_PROGRAM, LOCK_POOL, PAD_READY, paysLock, readTerms, SUPPLY, TERMS, TEST_COINS } from "./morphterms.mjs";
 
 export const DBC = "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN";
 export const SOL_MINT = new PublicKey("So11111111111111111111111111111111111111112");
@@ -35,7 +35,12 @@ export function curveConfig(t = TERMS) {
   });
 }
 export const client = (conn) => new DynamicBondingCurveClient(conn, "confirmed");
-export { BN, Keypair, SwapMode, deriveDbcPoolAddress, deriveDammV2PoolAddress, getCurrentPoint };
+export { BN, Keypair, SwapMode, deriveDbcPoolAddress, deriveDammV2PoolAddress };
+/** The chain's own clock (the SDK's getCurrentPoint asks for the time of a block that often isn't there yet, and fails). */
+const chainNow = async (conn, activationType) => {
+  const d = (await conn.getAccountInfo(SYSVAR_CLOCK_PUBKEY)).data;
+  return new BN(String(activationType === ActivationType.Slot ? d.readBigUInt64LE(0) : d.readBigInt64LE(32)));
+};
 
 /** The graduation program and the pool preset are set, and belong together. Nothing works without them, in any mode. */
 const READY = PAD_READY && PublicKey.findProgramAddressSync([Buffer.from("authority")], new PublicKey(GRAD_PROGRAM))[0].toBase58() === GRAD_PDA;
@@ -156,8 +161,9 @@ async function coinsOf(conn, recs, { test = false, minRaise } = {}) {
   return recs.flatMap((r) => { const pool = String(poolOf(r.mint, r.config)), cfg = cfgs.get(r.config), v = cfg && readAcc(got.get(pool), "virtualPool", conn); return v ? [{ coin: { ...describe(v, cfg, pool), lock: test || paysLock(readTerms(cfg)) ? lockStateOf(got.get(String(lockPoolOf(r.mint))), r.mint) : "low" }, v, cfg }] : []; });
 }
 export async function readCoin(conn, recs, mode) {
-  const [x] = recs.length ? await coinsOf(conn, recs, mode) : []; if (!x) return null;
-  return { ...x.coin, creatorFeesSol: Number(x.v.poolState.creatorQuoteFee.toString()) / 1e9, v: x.v, cfg: x.cfg, cl: client(conn) };
+  const testLaunch = TEST_COINS.includes(recs[0]?.mint); // (raised less than anyone's coin may, so the open launchpad's rules would leave it out)
+  const [x] = recs.length ? await coinsOf(conn, recs, testLaunch ? { test: true, minRaise: 0 } : mode) : []; if (!x) return null;
+  return { ...x.coin, ...(testLaunch ? { testLaunch } : {}), creatorFeesSol: Number(x.v.poolState.creatorQuoteFee.toString()) / 1e9, v: x.v, cfg: x.cfg, cl: client(conn) };
 }
 /** How much of the supply the creator's wallet holds now, in %, or null when it can't be read. */
 export async function creatorHolds(conn, coin) {
@@ -170,7 +176,7 @@ export const listCoins = async (conn, recs, mode) => (await coinsOf(conn, recs, 
 /** What a buy (SOL in) or sell (coins in) gives right now, and the least it may give. amount: whole units. */
 export async function quoteTrade(conn, coin, { side, amount, slippageBps = 300 }) {
   const sell = side === "sell", amountIn = sell ? new BN(BigInt(Math.floor(amount * 10 ** DECIMALS)).toString()) : lamports(amount);
-  const currentPoint = await getCurrentPoint(conn, coin.cfg.activationType);
+  const currentPoint = await chainNow(conn, coin.cfg.activationType);
   // a buy may be filled in part: the last one before graduation takes only what the curve still sells
   const swapMode = sell ? SwapMode.ExactIn : SwapMode.PartialFill;
   const q = coin.cl.pool.swapQuote2({ virtualPool: coin.v, config: coin.cfg, swapBaseForQuote: sell, amountIn, swapMode, slippageBps, hasReferral: false, currentPoint });

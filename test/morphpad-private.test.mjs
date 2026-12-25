@@ -123,7 +123,7 @@ test("a slow confirmation is told apart from a failure, and keeps its signature"
   globalThis.fetch = async () => new Response(JSON.stringify({ state: "failed", err: "x" })); await assert.rejects(waitConfirmed(sig, 50), (e) => !e.pending); globalThis.fetch = real;
 });
 test("wording: set up for a lock, not promised one; what happens otherwise is said once", () => {
-  for (const x of [mt.GRAD_LINE, mt.lockLine("ready")]) { assert.match(x, /set up to go into a Morph Evolving Lock/); assert.match(x, /Someone can block that lock by keeping their own liquidity in the way, and it waits while the price is over 2\.5 times the graduation price\. If it isn't made within 7 days, all of the liquidity is locked for good in Meteora's pool instead\. Either way nobody can withdraw it\./); assert.ok(!/goes into a Morph Evolving Lock/.test(x)); }
+  for (const x of [mt.GRAD_LINE, mt.lockLine("ready")]) { assert.match(x, /set up to go into a Morph Evolving Lock/); assert.match(x, /Someone can block that lock by keeping their own liquidity in the way, and it waits while the price is over 2\.5 times the graduation price\. If it isn't made, after 7 days anyone can lock all of the liquidity for good in Meteora's pool instead\. Once it's locked, either way, nobody can withdraw it\./); assert.ok(!/goes into a Morph Evolving Lock/.test(x)); }
   assert.ok(!mt.facts("").some((x) => /7 days|2\.5/.test(x)), "not repeated in the notes");
   const launch = readFileSync(new URL("../site/launch.ts", import.meta.url), "utf8"); assert.equal(launch.split("GRAD_LINE").length - 1, 2, "imported, and shown once");
 });

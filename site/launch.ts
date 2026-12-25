@@ -35,6 +35,8 @@ const walletBtn = walletButton($("wallet"), (c) => { wallet = c?.provider ?? nul
 async function connect() { return (await walletBtn.connect()) ? wallet : null; }
 
 
+/** Solana turned a transaction away because it was signed too late: it can't land any more. */
+const inWords = (e: any) => { const m = String(e?.message ?? e); return /approval took too long and the transaction expired|blockhash not found|block height exceeded/i.test(m) ? "The approval took too long and the transaction expired. Nothing was sent. Press Launch again." : m; };
 async function launch(e: Event) {
   e.preventDefault();
   $("log").innerHTML = "";
@@ -76,7 +78,7 @@ async function launch(e: Event) {
     }).catch((e: any) => {
       if (e?.sigs?.length) launched(j.mint, symbol.toUpperCase());
       if (e?.sigs?.length) log(`Your coin was created: <code>${esc(j.mint)}</code> (<a href="${v.page(esc(j.mint))}" target="_blank" rel="noopener">see it on ${v.label}</a>). Don't press Launch again: that would make a second coin.`, "ok");
-      throw Object.assign(new Error(e?.sigs?.length ? `${e?.message ?? e} (${e.sigs.length} of ${txs.length} went through)` : String(e?.message ?? e)), { code: e?.code });
+      throw Object.assign(new Error(e?.sigs?.length ? `${e?.message ?? e} (${e.sigs.length} of ${txs.length} went through)` : inWords(e)), { code: e?.code });
     });
     const lastSig = sigs[sigs.length - 1] || "";
     const mint = esc(j.mint);
@@ -109,13 +111,15 @@ async function launchMorph(name: string, symbol: string, devBuy: number) {
   const { terms, ok } = chosen();
   if (!ok) { $("custom").open = true; return log("Fix the numbers in Customize launch first.", "err"); }
   if (devBuy >= raisedFor(terms)) return log(`Your first buy has to be less than the ${num(raisedFor(terms), 1)} SOL the coin graduates at.`, "err");
-  if (!confirm(`Launch ${name} ($${symbol.toUpperCase()}) on Morph Liquidity${devBuy > 0 ? ` with a first buy of ${devBuy} SOL` : ""}?\n\n${$("means").textContent}${getsLock(terms) ? "" : `\n\n${LOW_LINE}`}\n\nThese numbers can't be changed after the launch. Your wallet will ask you to approve it.`)) return;
+  const ask = (approvals: string) => confirm(`Launch ${name} ($${symbol.toUpperCase()}) on Morph Liquidity${devBuy > 0 ? ` with a first buy of ${devBuy} SOL` : ""}?\n\n${$("means").textContent}${getsLock(terms) ? "" : `\n\n${LOW_LINE}`}\n\nThese numbers can't be changed after the launch. ${approvals}`);
   const w = wallet, from = me, same = () => { if (me !== from || walletMoved(w, from)) throw new Error("Your wallet changed. Nothing more was sent. Press Launch again."); };
   const read = (t: string) => solanaWeb3.VersionedTransaction.deserialize(b64ToBytes(t));
-  launching = true; sync();
-  let step = "";
+  launching = true; sync(); log("Checking your launch settings…");
+  let step = "", made = ""; // made: the address held for this launch, while nothing has been sent
   try {
     const key = solanaWeb3.Keypair.generate(), s = await api({ publicKey: from, terms, newConfig: key.publicKey.toBase58() });
+    if (!ask(s.tx ? `Your wallet will ask you to approve two things: first saving these new settings on Solana (about ${num(s.costSol, 4)} SOL), then the launch.` : "Your wallet will ask you to approve it.")) return log("Cancelled. Nothing was launched.");
+    same();
     if (s.tx) { // (settings nobody has used before go on Solana first)
       log(`Step 1 of 2: saving your launch settings on Solana. This costs about ${num(s.costSol, 4)} SOL. Approve it in your wallet…`);
       await signEachInOrder({ provider: w, txs: [read(s.tx)], keys: [key], owner: from, freshen: (t: any) => freshenTx(t, siteBlockhash), send: (t: any) => { log("Saving…"); return relayOne(t); } });
@@ -123,13 +127,13 @@ async function launchMorph(name: string, symbol: string, devBuy: number) {
     }
     log("Saving the image and details…");
     same();
-    const j = await api({ publicKey: from, config: s.config, name, symbol, description: $("desc").value, twitter: $("twitter").value, telegram: $("telegram").value, website: $("website").value, image: imageData, banner: bannerData || undefined, devBuySol: devBuy });
+    const j = await api({ publicKey: from, config: s.config, name, symbol, description: $("desc").value, twitter: $("twitter").value, telegram: $("telegram").value, website: $("website").value, image: imageData, banner: bannerData || undefined, devBuySol: devBuy }); made = j.mint;
     if (j.buyLater && !confirm(`Your first buy doesn't fit in the launch transaction. It comes right after, as a trade like anyone else's: it pays the opening fee (up to ${num(terms.openFeeBps / 100)}% at first), and others can buy before you.\n\nYou'll see the exact numbers before you approve it, and you can skip it. Launch now?`)) return log("Cancelled. Nothing was launched.", "err");
     log(`${s.tx ? "Step 2 of 2: the launch" : "The launch"} takes about ${num(j.costSol, 3)} SOL${devBuy > 0 ? (j.buyLater ? `, and your ${devBuy} SOL first buy comes after it` : ` in all, with your ${devBuy} SOL first buy`) : ""}.${getsLock(terms) ? " That includes opening the coin's lock pool." : ""} Approve it in your wallet…`);
     same();
     const mint = esc(j.mint), tx = read(j.tx);
     const [sig] = await signEachInOrder({ provider: w, txs: [tx], owner: from, freshen: (t: any) => freshenTx(t, siteBlockhash), send: async (t: any) => {
-      log("Sending…");
+      log("Sending…"); made = "";
       const r = await api({ mint: j.mint, signed: bytesToB64(t.serialize()) });
       step = " It may still go through: look at your wallet on Solscan before you launch again.";
       return waitConfirmed(r.sig);
@@ -139,8 +143,8 @@ async function launchMorph(name: string, symbol: string, devBuy: number) {
     log(`Coin address: <code>${mint}</code>. Your next steps are below.`);
     launched(j.mint, symbol.toUpperCase());
     if (j.buyLater) await firstBuy(w, from, j.mint, devBuy, terms);
-  } catch (e: any) { log(esc(`${e?.message ?? e}${step}`), "err"); }
-  finally { launching = false; sync(); }
+  } catch (e: any) { log(esc(`${inWords(e)}${step}`), "err"); }
+  finally { launching = false; sync(); if (made) api({ mint: made, publicKey: from, drop: true }).catch(() => {}); } // (said no in the wallet: the address is free for the next person)
 }
 /** The first buy, when it didn't fit in the launch: an ordinary trade, with its real numbers shown first. */
 async function firstBuy(w: any, from: string, mint: string, sol: number, terms: any) {
@@ -296,7 +300,7 @@ function drawNext(s: any) {
     const own = venue() === "morph"; $("go").textContent = `Launch on ${VENUE[venue()].label}`; $("go").disabled = launching || (own && !padOpen);
     $("venuenote").textContent = venue() === "launchlab" ? "Built with Raydium's own SDK. The coin trades on a SOL curve, then graduates into a Raydium pool with creator fees paid in SOL." : venue() === "stonkfun" ? "Launched on StonkFun's platform, which runs on Raydium LaunchLab. The coin trades on a SOL curve and graduates into a Raydium pool. Pairing with tokenized stocks like SPYx is coming next." : venue() === "pump" ? "Built through PumpPortal. The coin trades on pump.fun's curve, then moves to PumpSwap." : __PAD_OPEN__ ? `Our own launchpad. Your coin's address ends in "morph", it trades on its curve here on Morph until it graduates, and you earn half of the trading fees left after Meteora's share. ${GRAD_LINE}` : "";
     $("quoterow").hidden = venue() !== "stonkfun";
-    if (__PAD_OPEN__) for (const id of ["bannerrow", "custom", "means"]) $(id).hidden = !own;
+    if (__PAD_OPEN__) for (const id of ["bannerrow", "custom", "means", "twice"]) $(id).hidden = !own;
   };
   document.querySelectorAll('input[name="venue"]').forEach((el) => el.addEventListener("change", () => { picked = true; sync(); }));
   $("gradgo").addEventListener("click", flow(async () => { const m = $("gradcoin").value.trim(); if (!isAddr(m)) { $("gradnote").textContent = "That isn't a coin address."; return; } if (__PAD_OPEN__ && m.endsWith("morph")) { $("gradnote").textContent = "This works for pump.fun and LaunchLab coins only for now. Add liquidity to a Morph Liquidity coin after it graduates."; return; } if (!wallet && !(await connect())) return; await showGrad(m); }));

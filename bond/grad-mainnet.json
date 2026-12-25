@@ -11,5 +11,15 @@
   "treasury": "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX",
   "owner": "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX",
   "authorityPda": "5M6zFGk9Le63RVXPRYA2aTVonUJwa2o6mfUvmbg32298",
-  "minRaiseSol": 1
+  "minRaiseSol": 1,
+  "nextVersion": {
+    "buffer": "FiHFYDuzMv4UWbJPSP2zm6TQgg2zUGP9JZ2RNtPLZtKL",
+    "commit": "1eecf7116c497977ba5a7f5db93961279ea1803d",
+    "sha256": "3043a1c6f629fc10124fb1e8e590fa612fade552ef7cebe1a9e6fd2ab5b3b18a",
+    "minRaiseSol": 20,
+    "keeper": "EWe48T9x5cts29hUxUjVtQV7j2ztVpTPMFMjyKx7qbZP",
+    "treasury": "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX",
+    "owner": "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX",
+    "refundTo": "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX"
+  }
 }

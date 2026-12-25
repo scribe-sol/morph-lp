@@ -34,7 +34,8 @@ let added = 0;
 for (let i = 0; i < mints.length; i += BATCH) {
   const batch = mints.slice(i, i + BATCH), at = Date.now(), sig = sign(null, Buffer.from(`${at}.${JSON.stringify(batch)}`), key).toString("base64");
   // redirect "error": the keys only ever go to the address typed above
-  const r = await fetch(url, { method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify({ mints: batch, at, sig }) }).catch(() => null);
+  let r; for (;;) { r = await fetch(url, { method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify({ mints: batch, at, sig }) }).catch(() => null);
+    if (r?.status !== 429 || Date.now() - at > 4 * 60_000) break; console.log("The site asks for a pause. Going on in 30 seconds."); await new Promise((ok) => setTimeout(ok, 30_000)); }
   const n = r?.ok ? (await r.json().catch(() => null))?.added : null; // (only a count is shown: never the server's own text)
   if (!Number.isInteger(n)) stop(`The site refused or didn't answer (${r?.status ?? "no connection"}) after ${added} new. ${r?.status === 403 ? "Check MORPH_STOCK_KEY and this PC's clock." : "Run it again: what went in already stays."}`);
   added += n;

@@ -6,6 +6,8 @@
 import { ComputeBudgetProgram } from "@solana/web3.js";
 import { connection, handle, HttpError, livePriority, pubkey, withPriority } from "../lib/dlmm.mjs";
 import { buildClaim, buildLockPool, buildTrade, padMode, quoteTrade, readCoin } from "../lib/morphpad.mjs";
+import { calm } from "../lib/calm.mjs";
+import { mustShow } from "../lib/hidden.mjs";
 import { LOCK_POOL } from "../lib/morphterms.mjs";
 import { records } from "../lib/morphmints.mjs";
 import { PublicKey } from "@solana/web3.js";
@@ -14,7 +16,8 @@ export default handle(async (req) => {
   if (req.method !== "POST") throw new HttpError(405, "POST only");
   const b = await req.json().catch(() => null), mode = padMode(b?.t);
   if (!mode) throw new HttpError(404, "Not found.");
-  const mint = pubkey(b.mint, "coin").toBase58(), side = b.side;
+  calm(req, "trade", 60);
+  const mint = pubkey(b.mint, "coin").toBase58(), side = b.side; mustShow(mint);
   const conn = await connection(), coin = await readCoin(conn, await records(mint), mode);
   if (!coin) throw new HttpError(404, "Not a Morph Liquidity coin.");
   const owner = b.publicKey ? pubkey(b.publicKey, "wallet") : null;
@@ -46,4 +49,4 @@ export default handle(async (req) => {
   const { tx, q } = await buildTrade(conn, coin, { ...trade, owner, seenMin });
   return ship(tx, { out: q.out, minOut: q.minOut, feeSol: q.feeSol });
 });
-export const config = { path: "/api/morph-trade" };
+export const config = { path: "/api/morph-trade", rateLimit: { windowSize: 60, windowLimit: 90, aggregateBy: ["ip", "domain"] } };

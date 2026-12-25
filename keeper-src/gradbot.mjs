@@ -14,7 +14,8 @@
 //                                // makes the first trade; what's left is taken back. It never trades there itself. 0: off
 //     "maxOffers": 3, "maxOfferSolPerDay": 0.5, // offers a day per coin, and for all of them: a budget of their own
 //     "claimHours": 24, "minClaimSol": 0.02, "reshape": {}, "site": "...",
-//     "coins": ["<mint>"] }      // coins to take whatever they earn, also with a raise under the site's smallest (test coins)
+//     "coins": ["<mint>"] }      // coins to take whatever they earn, also with a raise under the site's smallest (test coins).
+//                                // Every other coin has to be on the site: a stranger's in morph-grad is left alone
 //
 // What to do next is read from the chain every round, so it can stop anywhere and carry on. gradbot-state.json only holds
 // what the chain doesn't know: coins seen, attempts, SOL spent today, the lookup table. No key or RPC URL is ever printed.
@@ -52,6 +53,13 @@ export const DEFAULTS = { live: false, maxSolPerDay: 3, maxAttempts: 3, seedSol:
 const START_SOL = 1.2; // a coin costs about 0.15 to 0.3 SOL, mostly rent
 const stop = (exit, m) => Object.assign(new Error(m), { exit });
 
+const secrets = new Set(), BUSY = /(^|: )429\b|-32429|too many requests|rate.?limit(?!er)/i;
+/** The RPC's address, and each part of it that could be a key, never gets past plain(), however an error quotes it. */
+export function hideRpc(url) { for (const x of [url, ...url.split(/[/?&=@:#]+/).filter((x) => x.length >= 8)]) for (const y of [x, x.toLowerCase(), encodeURIComponent(x), (() => { try { return decodeURIComponent(x); } catch { return x; } })()]) secrets.add(y); }
+/** A line for the log: no part of the RPC's address, and no raw answer of a server ("429 Too Many Requests: {...}"). */
+export const plain = (m) => [...secrets].sort((a, b) => b.length - a.length).reduce((t, x) => t.replaceAll(x, "(hidden)"), String(m)).replace(/(?<![.\w])([45]\d\d)\b[\w ]*:\s*[{<[].*/s, (_, n) => (n === "429" ? "the RPC is busy (too many requests)" : `the RPC had a problem (${n})`));
+const errorText = (e, max) => { const m = String(e?.message ?? e); return BUSY.test(m) ? "the RPC is busy (too many requests)" : cleanErrorText(plain(m), max); };
+
 /** A coin's record in morph-grad (its Grad account). */
 export function decodeGrad(d) {
   const at = (o) => new PublicKey(d.subarray(o, o + 32));
@@ -88,6 +96,7 @@ export function credit(state, lamports, day) { if (state.day === day) state.spen
 const today = () => new Date().toISOString().slice(0, 10);
 
 export async function gradbot({ dir, cfg, key, say, once = false, lost = () => false }) {
+  hideRpc(cfg.rpc);
   const o = { ...DEFAULTS, ...cfg }, me = key.publicKey, conn = new Connection(o.rpc, "confirmed"), GRAD = pk(o.program), preset = pk(o.preset || LOCK_POOL.preset);
   const treasury = pk(o.treasury), US = pda(["authority"], GRAD), dbc = client(conn), dlmmProgram = createProgram(conn), dammEvent = pda(["__event_authority"], DAMM);
   const file = join(dir, "gradbot-state.json"), state = (() => { for (const f of [file, `${file}.new`]) try { return JSON.parse(readFileSync(f, "utf8")); } catch { /* the other copy, or a new one */ } return {}; })();
@@ -208,7 +217,8 @@ export async function gradbot({ dir, cfg, key, say, once = false, lost = () => f
     // today's limit must cover the whole way, or an opened lock could go unfilled
     const missing = (await conn.getMultipleAccountsInfo(binArraysFor(x.pairKey, x.pair.activeId - 75, x.pair.activeId + 75))).filter((a) => !a).length;
     const cost = (g ? 0 : rent(370, 165, 165)) + rent(LOCK_ACCOUNT_SIZE, 165, 165, 8120, 8120) + missing * rent(10136) + 0.02e9;
-    if (old >= 5 * DAY) c.hold = { until: now + 3600, lamports: cost }; // close to its 7 days: newer coins leave it this much
+    const why = g ? notNow({ grad: g, now, price: x.damm.price, pair: x.pair }) : "not registered yet";
+    if (old >= 5 * DAY) c.hold = why ? undefined : { until: now + 3600, lamports: cost }; // close to its 7 days, and its lock could open now: newer coins leave it this much
     if (o.live) {
       const left = room(state, o.maxSolPerDay, today()) - ahead, has = (await conn.getBalance(me)) - 0.01e9 - ahead;
       if (cost > left) { c.cappedAt = now; waiting++; return news(`needs about ${sol(cost)} SOL, over what's left of today's ${o.maxSolPerDay} SOL limit; it carries on when there is room`); }
@@ -221,7 +231,6 @@ export async function gradbot({ dir, cfg, key, say, once = false, lost = () => f
       mkAta(x.dev, x.mint), mkAta(x.dev, SOL_MINT)]);
     if (now - g.lastAt >= 330) return void await observe();
     if (await seed(x)) return;
-    const why = notNow({ grad: g, now, price: x.damm.price, pair: x.pair });
     if (why) return news(`waiting: ${why}`);
     const t = await table(), back = await jump(x, rightBin(x.pair, x.damm.price));
     if (!t) return;
@@ -231,7 +240,7 @@ export async function gradbot({ dir, cfg, key, say, once = false, lost = () => f
     try {
       await clear(x, `${name}: open lock ${lock.toBase58()}`, [...back, gradIx("open_lock", [s(me, true), w(x.record), r(x.damm.key), r(x.pairKey), w(x.dev), w(lock), r(x.mint), r(SOL_MINT), w(vaultPda(LOCK, lock, x.mint)), w(vaultPda(LOCK, lock, SOL_MINT)),
         w(ata(x.dev, x.mint)), w(ata(x.dev, SOL_MINT)), w(pda(["sol", lock], GRAD)), w(pda(["coin", lock], GRAD)), r(eventAuthority()), r(DLMM_ID), r(LOCK), r(TOKEN_ID), r(SystemProgram.programId), r(SYSVAR_RENT_PUBKEY)], u64(id))], t);
-    } catch (e) { if (o.live && !(await get(lock))) { c.attempts--; c.hold = before; save(); } throw e; } // it didn't open: not an attempt
+    } catch (e) { if (o.live && !(await get(lock))) { c.attempts--; c.hold = /somebody's liquidity/.test(e.message) ? undefined : before; save(); } throw e; } // it didn't open: not an attempt
   }
 
   /** Moves the lock pool over empty bins to `bin`: free, open to anyone, not a trade. No instruction when it's there. */
@@ -350,7 +359,15 @@ export async function gradbot({ dir, cfg, key, say, once = false, lost = () => f
     await split();
   }
 
-  const errors = new Map(); let waiting = 0; // coins that failed: { n, until }; coins over today's limit this round
+  /** Coins launched on the site from a moment on, oldest first: { coins: [{ mint, pool, at }], next }. Anything but a clear answer is an error. */
+  async function site(since) {
+    const r = await fetch(`${o.site}/api/morph-coins?since=${since}`, { signal: AbortSignal.timeout(20_000) }), j = await r.json().catch(() => null);
+    if (!r.ok || !Array.isArray(j?.coins)) throw new Error(r.status === 404 ? "the launchpad is closed" : `the site answered ${r.status}`);
+    if (j.next === undefined) throw new Error("the site is older than this bot: it needs its update first");
+    return j;
+  }
+
+  const errors = new Map(); let busy = 0, limited = false, waiting = 0; // coins that failed: { n, until }; rounds in a row the RPC was too busy; coins over today's limit this round
   async function round() {
     if (!byte) {
       if (!(await get(GRAD))?.executable) throw new Error("morph-grad isn't at the address in gradbot.json");
@@ -358,9 +375,17 @@ export async function gradbot({ dir, cfg, key, say, once = false, lost = () => f
     }
     const has = await conn.getBalance(me); if (has < 0.2e9) sayNew("low", `Low on SOL: ${sol(has)} left. Send some to ${me.toBase58()}.`); else said.delete("low");
     for (const mint of o.coins) state.coins[mint] ??= {};
-    // a new or lost state file: every coin with a record in morph-grad
-    if (!state.known) { for (const a of await conn.getProgramAccounts(GRAD, { filters: [{ dataSize: 370 }] })) state.coins[String(decodeGrad(a.account.data).mint)] ??= {}; state.known = true; }
-    if (o.site) try { for (const coin of (await (await fetch(`${o.site}/api/morph-coins`, { signal: AbortSignal.timeout(20_000) })).json()).coins || []) state.coins[coin.mint] ??= { vpool: coin.pool }; } catch { /* the coins it knows are enough for now */ }
+    if (o.site) try {
+      // everything new since the last look, 10 minutes of overlap included; a new or lost state file starts at the very first coin.
+      // Only coins launched through the site are in there, so strangers' coins with a record in morph-grad are left alone
+      for (let next = Math.max(0, (state.since ?? 0) - 600_000); next !== null;) {
+        const j = await site(next);
+        for (const c of j.coins) { (state.coins[c.mint] ??= {}).vpool = c.pool; // (an address whose first launch never landed can come again: the newest is the one)
+          state.since = Math.max(state.since ?? 0, c.at); }
+        next = j.next;
+      }
+      state.known = true; said.delete("site");
+    } catch (e) { sayNew("site", `The site's coins can't be looked up (${errorText(e)}). Until they can, it only takes care of the coins ${state.known ? "it already knows" : "named in \"coins\" in gradbot.json: this folder has no record of earlier ones"}.`); }
     // open locks first, then the coin closest to its 7 days
     const now = Number((await get(SYSVAR_CLOCK_PUBKEY)).data.readBigInt64LE(32)), held = (c) => (c.hold?.until > now ? c.hold : null);
     const known = Object.entries(state.coins).sort(([, a], [, b]) => !!held(b)?.open - !!held(a)?.open || (a.at ?? Infinity) - (b.at ?? Infinity) || 0), infos = [];
@@ -376,7 +401,7 @@ export async function gradbot({ dir, cfg, key, say, once = false, lost = () => f
       } catch (e) {
         if (e?.exit) throw e;
         const n = (errors.get(mint)?.n ?? 0) + 1; errors.set(mint, { n, until: Date.now() + Math.min(300, o.everySec * 2 ** (n - 1)) * 1000 - 1000 });
-        sayNew(`${mint}!`, `${mint.slice(0, 8)}: ${cleanErrorText(e?.message ?? e).replace(`${mint.slice(0, 8)}: `, "")}`);
+        sayNew(`${mint}!`, `${mint.slice(0, 8)}: ${errorText(e).replace(`${mint.slice(0, 8)}: `, "")}`); limited ||= BUSY.test(e?.message);
       } finally { ahead += held(c)?.lamports ?? 0; }
     }
     ahead = 0;
@@ -389,9 +414,11 @@ export async function gradbot({ dir, cfg, key, say, once = false, lost = () => f
   for (let fails = 0;;) {
     if (lost()) throw stop(3, "another copy was started in this folder, so this one stops");
     beat = Date.now();
-    try { await round(); fails = 0; said.delete("round"); } catch (e) { if (e?.exit) throw e; fails++; sayNew("round", `This round failed, trying again: ${cleanErrorText(e?.message ?? e)}`); }
+    limited = false;
+    try { await round(); fails = 0; said.delete("round"); } catch (e) { if (e?.exit) throw e; fails++; sayNew("round", `This round failed, trying again: ${errorText(e)}`); }
+    busy = limited ? busy + 1 : 0;
     if (once) return;
-    await sleep(Math.min(300, o.everySec * 2 ** fails) * 1000);
+    await sleep(Math.min(300, o.everySec * 2 ** Math.max(fails, busy)) * 1000);
   }
 }
 
@@ -420,8 +447,11 @@ export function ownKey(dir, say) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const dir = process.argv[2] || ".", say = (m) => { const line = `${new Date().toLocaleString()}  ${m}`; console.log(line); try { appendFileSync(join(dir, "gradbot-log.txt"), line + "\n"); } catch { /* the screen has it */ } };
-  process.on("unhandledRejection", (e) => say(`Something failed in the background: ${cleanErrorText(e?.message ?? e)}`));
+  const dir = process.argv[2] || ".", say = (m) => { const line = `${new Date().toLocaleString()}  ${plain(m)}`; console.log(line); try { appendFileSync(join(dir, "gradbot-log.txt"), line + "\n"); } catch { /* the screen has it */ } };
+  process.on("unhandledRejection", (e) => say(`Something failed in the background: ${errorText(e)}`));
+  process.on("uncaughtException", (e) => { say(`Stopped: ${errorText(e)}`); process.exit(1); });
+  // libraries write here too, raw: web3.js a line for each of its own retries when the RPC is busy
+  console.error = console.warn = (...a) => { const m = a.map((x) => x?.message ?? x).join(" "); if (!/^Server responded with 429/.test(m)) say(errorText(m)); };
   try {
     const held = await takeLock(join(dir, "gradbot.lock"), { say });
     if (!held) throw stop(3, "another copy is already running in this folder");
@@ -429,5 +459,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (missing.length) throw stop(2, `gradbot.json still needs ${missing.map((k) => (k === "rpc" ? '"rpc" (or "rpcFile")' : `"${k}"`)).join(", ")}. This bot's wallet is ${key.publicKey.toBase58()}: morph-grad has to be built with it as the keeper. Send ${START_SOL} SOL to it to start with, enough for the first few coins.`);
     await gradbot({ dir, cfg, key, say, once: process.argv.includes("--once"), lost: held.lost });
     process.exit(0);
-  } catch (e) { say(`Stopped: ${cleanErrorText(e?.message ?? e, 600)}`); process.exit(e?.exit ?? 1); }
+  } catch (e) { say(`Stopped: ${errorText(e, 600)}`); process.exit(e?.exit ?? 1); }
 }
