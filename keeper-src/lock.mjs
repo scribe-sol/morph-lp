@@ -30,5 +30,5 @@ export async function takeLock(file, { say = () => {}, beatMs = BEAT, watchMs = 
   const taken = () => { const c = read(file); return !!c && c.id !== id; };
   if (taken()) return null;
   setInterval(() => { if (lost || (lost = taken())) return; beat(); }, beatMs).unref();
-  return { lost: () => lost };
+  return { lost: () => (lost ||= taken()) }; // looks now: after a PC slept, the last beat can be long ago
 }

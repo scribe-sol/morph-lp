@@ -46,12 +46,15 @@ export function describeElock(o) {
 /** Bins for a move of `pct` percent at this bin step (at least 1). */
 export const binsFor = (pct, binStep) => Math.max(1, Math.ceil(Math.log(1 + pct / 100) / Math.log(1 + Math.max(1, binStep) / 10_000)));
 
+/** How far from the price the program lets a reshape put liquidity: 4x either way (depth_band_bins in morph-lock). */
+export const depthBand = (binStep) => { const s = Math.min(10_000, Math.max(1, binStep)); return Math.max(1, Math.floor((13_863 * 20_000) / (s * (20_000 - s)))); };
+
 /**
  * One roll, or null. positions: [{ key, lo, hi, bins: [{ binId, x: bigint, y: bigint }] }] (the lock's positions).
- * side "x" (coin, lift the lowest chunk) or "y" (SOL, drop the highest chunk). Returns { removes, adds, side, from, to }
+ * side "x" (coin, lift the lowest chunk) or "y" (SOL, drop the highest chunk). min/max: the bins an add may reach. Returns { removes, adds, side, from, to }
  * where removes are per position ({ position, lo, hi }) and the one add is inside one position, capped at ALL.
  */
-export function planRoll({ positions, active, side, chunk }) {
+export function planRoll({ positions, active, side, chunk, min = -Infinity, max = Infinity }) {
   const held = [];
   for (const p of positions) for (const b of p.bins) {
     const amt = side === "x" ? b.x : b.y;
@@ -73,6 +76,7 @@ export function planRoll({ positions, active, side, chunk }) {
     else if (from[0] > lo) { target = positions.filter((p) => p.lo < from[0]).sort((a, b) => b.hi - a.hi)[0]; to = target && [Math.max(lo, target.lo), Math.min(from[0] - 1, target.hi)]; }
     if (!to || to[1] >= from[0] || to[1] >= active) return null;
   }
+  to = [Math.max(to[0], min), Math.min(to[1], max)];
   if (to[0] > to[1]) return null;
   const removes = positions
     .filter((p) => p.lo <= from[1] && p.hi >= from[0] && p.bins.some((b) => b.binId >= from[0] && b.binId <= from[1] && (side === "x" ? b.x : b.y) > 0n))
@@ -85,7 +89,7 @@ export function planRoll({ positions, active, side, chunk }) {
 }
 
 /** The roll to make now, or null. samples: [{ t, active }] the keeper's recent readings (any order). */
-export function elockDecide({ o, samples, now, positions, active, binStep, last = 0 }) {
+export function elockDecide({ o, samples, now, positions, active, binStep, anchor = active, last = 0 }) {
   if (!o.on || now - last < o.cooldownMin * MIN) return null;
   const hour = samples.filter((s) => now - s.t <= 60 * MIN).sort((a, b) => a.t - b.t)[0];
   if (!hour) return null;
@@ -94,8 +98,9 @@ export function elockDecide({ o, samples, now, positions, active, binStep, last 
     const bins = positions.flatMap((p) => p.bins).filter((b) => (side === "x" ? b.x > 0n && b.binId > active : b.y > 0n && b.binId < active)).map((b) => b.binId);
     return bins.length ? (side === "x" ? Math.min(...bins) - active : active - Math.max(...bins)) : Infinity;
   };
-  if (o.rollAsks && move >= pump && edge("x") <= chunk) return planRoll({ positions, active, side: "x", chunk });
-  if (o.rollBids && -move >= pump && edge("y") <= chunk) return planRoll({ positions, active, side: "y", chunk });
+  const reach = { min: Math.max(anchor, active) - depthBand(binStep), max: active + depthBand(binStep) };
+  if (o.rollAsks && move >= pump && edge("x") <= chunk) return planRoll({ positions, active, side: "x", chunk, ...reach });
+  if (o.rollBids && -move >= pump && edge("y") <= chunk) return planRoll({ positions, active, side: "y", chunk, ...reach });
   return null;
 }
 
@@ -140,7 +145,7 @@ export async function elockRound({ o, me, chain, signer, send, say, get, put, no
   if (r.unlocked) return void once("saidUnlocked", `Evolving Lock: unlocked; nothing to reshape (the dev can remove and withdraw).`);
   if (!r.sealed) return; // the dev is still placing it
   if (r.lockKeeper !== me && r.lockDev !== me) return void once("saidNotKeeper", `Evolving Lock: this wallet isn't the lock's keeper (${r.lockKeeper || "none"}); not reshaping.`);
-  const plan = elockDecide({ o, samples, now, positions: r.positions, active: r.active, binStep: r.binStep, last: st.last });
+  const plan = elockDecide({ o, samples, now, positions: r.positions, active: r.active, binStep: r.binStep, anchor: r.anchor, last: st.last });
   if (!plan) return;
   const { ratchetOk } = await import("../netlify/lib/lock.mjs");
   const amounts = (p) => p.side === "x" ? { x: p.moved, y: 0n } : { x: 0n, y: p.moved };
