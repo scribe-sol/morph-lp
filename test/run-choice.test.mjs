@@ -32,7 +32,7 @@ test("/keeper: both buttons side by side in one card, hosted first and primary, 
   const html = src("site/keeper.html"), k = src("site/keeper.ts");
   assert.match(html, /<div id="log"><\/div>\n\s*<div id="hrun" class="card" hidden><\/div>\n\s*<div id="kset" hidden>/);
   assert.match(html, /<button class="btn primary" type="button" id="dl" hidden>Download my keeper<\/button>/, "EVM and the Hook keep it in Keeper settings");
-  assert.match(html, /<script src="https:\/\/unpkg\.com\/@solana\/web3\.js@1\.99\.0\/lib\/index\.iife\.min\.js"><\/script>\n<script src="\/keeper\.js"><\/script>/, "the deposit is a web3.js Transaction");
+  assert.match(html, /<script src="\/web3\.js"><\/script>\n<script src="\/keeper\.js"><\/script>/, "the deposit is a web3.js Transaction");
   assert.ok(!/Advanced/.test(html), "nothing hidden under Advanced");
   assert.match(k, /<div class="runpick"><span><button class="btn primary" type="button" id="hgo"\$\{hosted && !full \? "" : " disabled"\}>\$\{full \? "Full right now" : esc\(HOSTED_LABEL\)\}<\/button>\$\{hostedHelp\(\)\}<\/span><span id="hdlslot"><\/span><\/div>/);
   assert.match(k, /dl\.className = "btn"; dl\.textContent = DOWNLOAD_LABEL; dl\.hidden = false; slot\.appendChild\(dl\); slot\.insertAdjacentHTML\("beforeend", downloadHelp\(\)\);/);

@@ -22,7 +22,7 @@ export function elockChain({ rpc, o, me }) {
       const { userPositions } = await dlmm.getPositionsByUserAndLbPair(lock.address);
       const now = Date.now() / 1000;
       return {
-        program: program.toBase58(), active: dlmm.lbPair.activeId, binStep: dlmm.lbPair.binStep,
+        program: program.toBase58(), active: dlmm.lbPair.activeId, binStep: dlmm.lbPair.binStep, anchor: lock.anchorBin,
         lockKeeper: lock.keeper.equals(PublicKey.default) ? null : lock.keeper.toBase58(), lockDev: lock.dev.toBase58(),
         sealed: lock.sealed, unlocked: !lock.permanent && now >= lock.unlockAt,
         positions: userPositions.map((p) => ({

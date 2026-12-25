@@ -124,7 +124,7 @@ export const canWalletSend = (provider, owner, txs) =>
   typeof provider?.signAndSendTransaction === "function" && txs.length > 0 && txs.every((t) => walletOnly(t, owner));
 
 /** Waits for /api/status to confirm a signature. Throws if it failed on chain or hasn't confirmed in time
- *  (that error carries pending: true). @param {string} sig @param {number} [ms] @returns {Promise<string>} */
+ *  (that error carries pending: true and the sig). @param {string} sig @param {number} [ms] @returns {Promise<string>} */
 export async function waitConfirmed(sig, ms = 60000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -133,7 +133,7 @@ export async function waitConfirmed(sig, ms = 60000) {
     if (r?.state === "failed") throw new Error(`the transaction failed on chain (${typeof r.err === "string" ? r.err : JSON.stringify(r.err)})`);
     await new Promise((ok) => setTimeout(ok, 1500));
   }
-  throw Object.assign(new Error(`it was sent but hasn't confirmed after ${Math.round(ms / 1000)} s. Look it up on Solscan before trying again: ${sig}`), { pending: true });
+  throw Object.assign(new Error(`it was sent but hasn't confirmed after ${Math.round(ms / 1000)} s. Look it up on Solscan before trying again: ${sig}`), { pending: true, sig });
 }
 
 /** The wallet signs and broadcasts one transaction; resolves with its signature once it's confirmed.

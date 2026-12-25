@@ -1,21 +1,35 @@
-import { walletButton, flow, b64ToBytes, signEachInOrder, relayOne, freshenTx, siteBlockhash, canWalletSend, walletSendOne } from "./wallet";
+import { walletButton, flow, b64ToBytes, bytesToB64, waitConfirmed, signEachInOrder, walletMoved, relayOne, freshenTx, siteBlockhash, canWalletSend, walletSendOne } from "./wallet";
 import { launches, nextSteps, nextWait, pickPool, rememberLaunch, isAddr } from "./launch-next.mjs";
 import { gradSteps, startConfirm, shareConfirm } from "./launch-grad.mjs";
 import { signHosted, listKeepers, keeperFor, waitForKeeper, sendDeposit, keeperFunds, startOptions, hostedErrorText, parseAmount, depositReview, retryWarning } from "./hosted-flow.mjs";
 import { cleanHostedOptions } from "../netlify/lib/hosted.mjs";
+import { cleanTerms, facts, FIXED, GRAD_LINE, LOCK_POOL, LOOKUP_TABLE, LOW_LINE, paysLock, raisedFor, TERMS } from "../netlify/lib/morphterms.mjs";
 import { checkPoolTx, checkShareTx, cleanPct } from "../netlify/lib/gradcheck.mjs";
 // Launch flow (pump.fun or Raydium LaunchLab): metadata + unsigned tx(s) from our server,
 // signatures from the new mint key and the user's wallet.
 declare const solanaWeb3: any;
+declare const __PAD_OPEN__: boolean; // site/build.ts: whether this page offers our own launchpad (Morph Liquidity)
+declare const __PAD_TEST__: { key: string; minRaise: number } | null; // the private test page (netlify/lib/morphtest.mjs), or null
+const TEST = __PAD_TEST__, COIN_PAGE = TEST ? `/${TEST.key}-coin.html` : "/pad", asTest = TEST ? { t: TEST.key } : {}, getsLock = (t: any) => !!TEST || paysLock(t);
 const $ = (id: string) => document.getElementById(id)! as any;
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const log = (html: string, cls = "") => { $("log").insertAdjacentHTML("beforeend", `<div class="${cls}">${html}</div>`); };
 let wallet: any = null, me = "";
-let imageData = "";
+let imageData = "", bannerData = "";
+/** The banner, cut to 3:1 and made small enough to send. */
+async function fitBanner(f: File) {
+  const im = await createImageBitmap(f), c = document.createElement("canvas"), w = Math.min(im.width, im.height * 3), h = w / 3;
+  c.width = 1500; c.height = 500;
+  c.getContext("2d")!.drawImage(im, (im.width - w) / 2, (im.height - h) / 2, w, h, 0, 0, 1500, 500);
+  for (const q of [0.88, 0.75, 0.6, 0.4]) { const d = c.toDataURL("image/jpeg", q); if (d.length < 640_000) return d; }
+  throw new Error("too big");
+}
 const SOL = "So11111111111111111111111111111111111111112";
 let nextMint = "", nextPools: string[] = [], nextBig = "", nextRun = 0, nextTimer: any = 0;
-const venue = (): "pump" | "launchlab" | "stonkfun" => { const v = (document.querySelector('input[name="venue"]:checked') as any)?.value; return v === "launchlab" || v === "stonkfun" ? v : "pump"; };
-const VENUE = { pump: { label: "pump.fun", api: "/api/pump-create", page: (m: string) => `https://pump.fun/coin/${m}` }, launchlab: { label: "Raydium LaunchLab", api: "/api/launchlab-create", page: (m: string) => `https://raydium.io/launchpad/token/?mint=${m}` }, stonkfun: { label: "StonkFun", api: "/api/launchlab-create", page: (m: string) => `https://solscan.io/token/${m}` } } as const;
+const venue = (): "morph" | "pump" | "launchlab" | "stonkfun" => { const v = (document.querySelector('input[name="venue"]:checked') as any)?.value; return v === "morph" || v === "launchlab" || v === "stonkfun" ? v : "pump"; };
+let launching = false, picked = false, sync = () => {}; // sync: the page's words and button follow the chosen launchpad
+let padOpen = false; // Morph Liquidity (our own launchpad) takes launches right now
+const VENUE = { morph: { label: __PAD_OPEN__ ? "Morph Liquidity" : "", api: "", page: (_: string) => "" }, pump: { label: "pump.fun", api: "/api/pump-create", page: (m: string) => `https://pump.fun/coin/${m}` }, launchlab: { label: "Raydium LaunchLab", api: "/api/launchlab-create", page: (m: string) => `https://raydium.io/launchpad/token/?mint=${m}` }, stonkfun: { label: "StonkFun", api: "/api/launchlab-create", page: (m: string) => `https://solscan.io/token/${m}` } } as const;
 
 const walletBtn = walletButton($("wallet"), (c) => { wallet = c?.provider ?? null; me = c?.address ?? ""; showNext(); if (G.mint) showGrad(); });
 async function connect() { return (await walletBtn.connect()) ? wallet : null; }
@@ -29,10 +43,11 @@ async function launch(e: Event) {
   if (!imageData) return log("Choose an image for the coin.", "err");
   if (!wallet && !(await connect())) return;
   const devBuy = Number($("devbuy").value) || 0;
+  if (__PAD_OPEN__ && venue() === "morph") return launchMorph(name, symbol, devBuy);
   const v = VENUE[venue()];
   const ok = confirm(`Launch ${name} ($${symbol.toUpperCase()}) on ${v.label}${devBuy > 0 ? ` with a first buy of ${devBuy} SOL` : ""}? Your wallet will ask you to approve it.`);
   if (!ok) return;
-  const btn = $("go"); btn.disabled = true;
+  launching = true; sync();
   try {
     const mintKp = solanaWeb3.Keypair.generate();
     log("Saving the image and details…");
@@ -70,7 +85,77 @@ async function launch(e: Event) {
     launched(j.mint, symbol.toUpperCase());
   } catch (err: any) {
     log(esc(err?.message ?? err), "err");
-  } finally { btn.disabled = false; }
+  } finally { launching = false; sync(); }
+}
+
+// ---------- Morph Liquidity: our own launchpad ----------
+const api = async (b: any) => { const r = await fetch("/api/morph-launch", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...b, ...asTest }) }), j = await r.json().catch(() => null); if (!r.ok || !j) throw new Error(j?.error || "The server didn't answer. Check your wallet on Solscan before you launch again."); return j; };
+const FIELDS = Object.keys(TERMS) as (keyof typeof TERMS)[], isPct = (k: string) => k.endsWith("Bps");
+const num = (v: number, d = 2) => v.toLocaleString("en-US", { maximumFractionDigits: d });
+/** The numbers in Customize launch, checked, with what's wrong written under each. */
+function chosen() {
+  const raw = Object.fromEntries(FIELDS.map((k) => { const v = $(`t-${k}`).value.trim(); return [k, v === "" ? NaN : isPct(k) ? Number(v) * 100 : Number(v)]; }));
+  const c = cleanTerms(raw, TEST?.minRaise) as { terms: typeof TERMS; errors: Record<string, string> };
+  for (const k of FIELDS) $(`e-${k}`).textContent = c.errors[k] || "";
+  return { ...c, ok: !Object.keys(c.errors).length };
+}
+function means() {
+  const { terms: t, ok } = chosen(), need = raisedFor(t), fee = t.feeBps / 1e4;
+  $("lowfee").hidden = !ok || getsLock(t);
+  $("means").textContent = !ok ? "Some launch settings need a fix. Open Customize launch."
+    : `Your coin opens at a market cap of ${num(t.startCapSol)} SOL and graduates at ${num(t.gradCapSol)} SOL (${num(t.gradCapSol / t.startCapSol, 1)}x), once about ${num(need, 1)} SOL is in its curve. Each trade costs ${num(fee * 100)}%: on a 1 SOL trade that's ${num(fee, 4)} SOL, and you get ${num(fee * 0.8 * (FIXED.creatorPct / 100), 4)} of it.${t.openSec ? ` The fee opens at ${num(t.openFeeBps / 100)}% and falls to ${num(fee * 100)}% over the first ${t.openSec} seconds. ${LOOKUP_TABLE || !getsLock(t) ? `Your own first buy pays ${num(fee * 100)}%.` : "Your own first buy comes right after the launch and pays the fee of that moment."}` : ""}`;
+}
+async function launchMorph(name: string, symbol: string, devBuy: number) {
+  const { terms, ok } = chosen();
+  if (!ok) { $("custom").open = true; return log("Fix the numbers in Customize launch first.", "err"); }
+  if (devBuy >= raisedFor(terms)) return log(`Your first buy has to be less than the ${num(raisedFor(terms), 1)} SOL the coin graduates at.`, "err");
+  if (!confirm(`Launch ${name} ($${symbol.toUpperCase()}) on Morph Liquidity${devBuy > 0 ? ` with a first buy of ${devBuy} SOL` : ""}?\n\n${$("means").textContent}${getsLock(terms) ? "" : `\n\n${LOW_LINE}`}\n\nThese numbers can't be changed after the launch. Your wallet will ask you to approve it.`)) return;
+  const w = wallet, from = me, same = () => { if (me !== from || walletMoved(w, from)) throw new Error("Your wallet changed. Nothing more was sent. Press Launch again."); };
+  const read = (t: string) => solanaWeb3.VersionedTransaction.deserialize(b64ToBytes(t));
+  launching = true; sync();
+  let step = "";
+  try {
+    const key = solanaWeb3.Keypair.generate(), s = await api({ publicKey: from, terms, newConfig: key.publicKey.toBase58() });
+    if (s.tx) { // (settings nobody has used before go on Solana first)
+      log(`Step 1 of 2: saving your launch settings on Solana. This costs about ${num(s.costSol, 4)} SOL. Approve it in your wallet…`);
+      await signEachInOrder({ provider: w, txs: [read(s.tx)], keys: [key], owner: from, freshen: (t: any) => freshenTx(t, siteBlockhash), send: (t: any) => { log("Saving…"); return relayOne(t); } });
+      step = " Your settings are saved, so pressing Launch again skips that step.";
+    }
+    log("Saving the image and details…");
+    same();
+    const j = await api({ publicKey: from, config: s.config, name, symbol, description: $("desc").value, twitter: $("twitter").value, telegram: $("telegram").value, website: $("website").value, image: imageData, banner: bannerData || undefined, devBuySol: devBuy });
+    if (j.buyLater && !confirm(`Your first buy doesn't fit in the launch transaction. It comes right after, as a trade like anyone else's: it pays the opening fee (up to ${num(terms.openFeeBps / 100)}% at first), and others can buy before you.\n\nYou'll see the exact numbers before you approve it, and you can skip it. Launch now?`)) return log("Cancelled. Nothing was launched.", "err");
+    log(`${s.tx ? "Step 2 of 2: the launch" : "The launch"} takes about ${num(j.costSol, 3)} SOL${devBuy > 0 ? (j.buyLater ? `, and your ${devBuy} SOL first buy comes after it` : ` in all, with your ${devBuy} SOL first buy`) : ""}.${getsLock(terms) ? " That includes opening the coin's lock pool." : ""} Approve it in your wallet…`);
+    same();
+    const mint = esc(j.mint), tx = read(j.tx);
+    const [sig] = await signEachInOrder({ provider: w, txs: [tx], owner: from, freshen: (t: any) => freshenTx(t, siteBlockhash), send: async (t: any) => {
+      log("Sending…");
+      const r = await api({ mint: j.mint, signed: bytesToB64(t.serialize()) });
+      step = " It may still go through: look at your wallet on Solscan before you launch again.";
+      return waitConfirmed(r.sig);
+    } });
+    step = "";
+    log(`Launched. <a href="${COIN_PAGE}?coin=${mint}">See it on Morph Liquidity</a> · <a href="https://solscan.io/tx/${esc(sig)}" target="_blank" rel="noopener">transaction</a>`, "ok");
+    log(`Coin address: <code>${mint}</code>. Your next steps are below.`);
+    launched(j.mint, symbol.toUpperCase());
+    if (j.buyLater) await firstBuy(w, from, j.mint, devBuy, terms);
+  } catch (e: any) { log(esc(`${e?.message ?? e}${step}`), "err"); }
+  finally { launching = false; sync(); }
+}
+/** The first buy, when it didn't fit in the launch: an ordinary trade, with its real numbers shown first. */
+async function firstBuy(w: any, from: string, mint: string, sol: number, terms: any) {
+  const ask = async (more: any) => { const r = await fetch("/api/morph-trade", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mint, side: "buy", amount: sol, slippage: 3, ...more, ...asTest }) }), j = await r.json().catch(() => null); if (!r.ok || !j) throw new Error(j?.error || "The server didn't answer."); return j; };
+  try {
+    log("Getting your first buy ready…");
+    let q: any = null;
+    for (let i = 0; i < 4 && !q; i++) { if (i) await new Promise((ok) => setTimeout(ok, 1500)); q = await ask({}).catch((e) => { if (i === 3) throw e; return null; }); } // (the coin is a moment old)
+    if (!confirm(`Buy now with ${sol} SOL? You get about ${num(q.out, 0)} coins, at least ${num(q.minOut, 0)}. The fee is ${num(q.feeSol, 4)} SOL (${num((100 * q.feeSol) / sol, 1)}%).${terms.openSec ? ` It falls to ${num(terms.feeBps / 100)}% within ${terms.openSec} seconds of opening.` : ""}`)) throw new Error("Skipped.");
+    const j = await ask({ publicKey: from, minOut: q.minOut });
+    if (me !== from || walletMoved(w, from)) throw new Error("Your wallet changed.");
+    log("Approve your first buy in your wallet…");
+    await signEachInOrder({ provider: w, txs: [solanaWeb3.Transaction.from(b64ToBytes(j.tx))], owner: from, freshen: (t: any) => freshenTx(t, siteBlockhash), send: relayOne });
+    log("Bought.", "ok");
+  } catch (e: any) { log(`Your coin is live. Your first buy didn't go through (${esc(String(e?.message ?? e).replace(/\.$/, ""))}). You can buy on <a href="${COIN_PAGE}?coin=${esc(mint)}">your coin's page</a>.`, "err"); }
 }
 
 // What the wallet's last launched coin still needs (site/launch-next.mjs), read again while the tab is open.
@@ -79,7 +164,7 @@ const store = () => { try { return localStorage; } catch { return null; } }; // 
 let justLaunched: any = null; // shown even when it couldn't be stored
 function launched(mint: string, symbol: string) {
   justLaunched = { mint, owner: me, symbol };
-  $("gradcoin").value = mint; showGrad(mint);
+  if (!mint.endsWith("morph")) { $("gradcoin").value = mint; showGrad(mint); } // (not for Morph Liquidity coins yet)
   rememberLaunch(store(), justLaunched);
   showNext();
 }
@@ -207,13 +292,37 @@ function drawNext(s: any) {
 {
   // (preventDefault runs before the first await, so the form never submits itself)
   $("f").addEventListener("submit", flow(launch));
-  const sync = () => { const v = VENUE[venue()]; $("go").textContent = `Launch on ${v.label}`; $("venuenote").textContent = venue() === "launchlab" ? "Built with Raydium's own SDK. The coin trades on a SOL curve, then graduates into a Raydium pool with creator fees paid in SOL." : venue() === "stonkfun" ? "Launched on StonkFun's platform, which runs on Raydium LaunchLab. The coin trades on a SOL curve and graduates into a Raydium pool. Pairing with tokenized stocks like SPYx is coming next." : "Built through PumpPortal. The coin trades on pump.fun's curve, then moves to PumpSwap."; $("quoterow").hidden = venue() !== "stonkfun"; };
-  document.querySelectorAll('input[name="venue"]').forEach((el) => el.addEventListener("change", sync));
-  $("gradgo").addEventListener("click", flow(async () => { const m = $("gradcoin").value.trim(); if (!isAddr(m)) { $("gradnote").textContent = "That isn't a coin address."; return; } if (!wallet && !(await connect())) return; await showGrad(m); }));
+  sync = () => {
+    const own = venue() === "morph"; $("go").textContent = `Launch on ${VENUE[venue()].label}`; $("go").disabled = launching || (own && !padOpen);
+    $("venuenote").textContent = venue() === "launchlab" ? "Built with Raydium's own SDK. The coin trades on a SOL curve, then graduates into a Raydium pool with creator fees paid in SOL." : venue() === "stonkfun" ? "Launched on StonkFun's platform, which runs on Raydium LaunchLab. The coin trades on a SOL curve and graduates into a Raydium pool. Pairing with tokenized stocks like SPYx is coming next." : venue() === "pump" ? "Built through PumpPortal. The coin trades on pump.fun's curve, then moves to PumpSwap." : __PAD_OPEN__ ? `Our own launchpad. Your coin's address ends in "morph", it trades on its curve here on Morph until it graduates, and you earn half of the trading fees left after Meteora's share. ${GRAD_LINE}` : "";
+    $("quoterow").hidden = venue() !== "stonkfun";
+    if (__PAD_OPEN__) for (const id of ["bannerrow", "custom", "means"]) $(id).hidden = !own;
+  };
+  document.querySelectorAll('input[name="venue"]').forEach((el) => el.addEventListener("change", () => { picked = true; sync(); }));
+  $("gradgo").addEventListener("click", flow(async () => { const m = $("gradcoin").value.trim(); if (!isAddr(m)) { $("gradnote").textContent = "That isn't a coin address."; return; } if (__PAD_OPEN__ && m.endsWith("morph")) { $("gradnote").textContent = "This works for pump.fun and LaunchLab coins only for now. Add liquidity to a Morph Liquidity coin after it graduates."; return; } if (!wallet && !(await connect())) return; await showGrad(m); }));
   $("grad").addEventListener("click", (e: any) => { const b = e.target.closest?.("[data-grad]"); if (b) gradDo(b.dataset.grad); });
   const coinQ = new URLSearchParams(location.search).get("coin"); if (isAddr(coinQ)) { $("gradcoin").value = coinQ; showGrad(coinQ!); }
   const q = new URLSearchParams(location.search).get("venue"); if (q === "launchlab") ($("v-ll") as any).checked = true; if (q === "stonkfun") ($("v-sf") as any).checked = true;
   sync();
+  if (__PAD_OPEN__) {
+    const reset = () => { for (const k of FIELDS) $(`t-${k}`).value = String(isPct(k) ? TERMS[k] / 100 : TERMS[k]); means(); };
+    for (const k of FIELDS) $(`t-${k}`).addEventListener("input", means);
+    $("t-reset").addEventListener("click", reset); reset();
+    $("padterms").textContent = `Morph Liquidity runs on Meteora's bonding curve program. You choose the fee and the market caps, or keep the defaults. Meteora takes a fifth of each fee, and the coin's creator and Morph split the rest half and half. A coin that gets an Evolving Lock also opens an empty Meteora pool at launch (about ${LOCK_POOL.rentSol} SOL), which the lock goes into later.`;
+    $("lowfee").textContent = LOW_LINE;
+    fetch(`/api/morph-launch${TEST ? `?t=${TEST.key}` : ""}`).then((r) => (r.ok ? r.json() : null)).catch(() => null).then((j) => {
+      padOpen = !!j?.open; if (!padOpen) return; // (closed or out of addresses: it isn't offered)
+      $("padterms").insertAdjacentHTML("afterend", facts(j.upgrade).map((x) => `<li>${esc(x)}</li>`).join(""));
+      $("padvenue").hidden = false; document.querySelectorAll(".ifpad").forEach((el: any) => { el.hidden = false; });
+      if (!picked && !q && !launching) $("v-morph").checked = true;
+      sync();
+    });
+  $("banner").addEventListener("change", async () => {
+    const f: File | undefined = $("banner").files[0]; if (!f) return;
+    try { bannerData = await fitBanner(f); $("bannerpreview").src = bannerData; $("bannernote").textContent = f.name; }
+    catch { bannerData = ""; $("bannerpreview").removeAttribute("src"); $("bannernote").textContent = "That picture couldn't be used. Try another PNG, JPG or WebP."; }
+  });
+  }
   $("img").addEventListener("change", () => {
     const f: File | undefined = $("img").files[0];
     if (!f) return;

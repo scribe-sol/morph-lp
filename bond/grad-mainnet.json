@@ -1,0 +1,15 @@
+{
+  "cluster": "mainnet-beta",
+  "programId": "GuKanrrbjFFHsvQPWu7AxbV8WA7JH8g3jkuUifWEbyCu",
+  "deployedAt": "2026-12-25T04:23:40Z",
+  "commit": "fc4c4bcad70a53b04f6c3ea926aecc79259be457",
+  "sha256": "e1c8a2453960a8bd0f90c859373dff6d3d3f23b435264b2f9b75620ac84a7f43",
+  "upgradeable": true,
+  "review": "AI-reviewed (see bond/README.md). Not reviewed by a human audit firm.",
+  "upgradeAuthority": "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX",
+  "keeper": "EWe48T9x5cts29hUxUjVtQV7j2ztVpTPMFMjyKx7qbZP",
+  "treasury": "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX",
+  "owner": "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX",
+  "authorityPda": "5M6zFGk9Le63RVXPRYA2aTVonUJwa2o6mfUvmbg32298",
+  "minRaiseSol": 1
+}

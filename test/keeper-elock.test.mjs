@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Keypair, PublicKey, Transaction, ComputeBudgetProgram } from "@solana/web3.js";
-import { elockOpts, describeElock, planRoll, elockDecide, checkLockTx, elockRound, binsFor, ALL } from "../keeper-src/elock.mjs";
+import { elockOpts, describeElock, planRoll, elockDecide, checkLockTx, elockRound, binsFor, depthBand, ALL } from "../keeper-src/elock.mjs";
 import { ratchetOk, reshapeIx } from "../netlify/lib/lock.mjs";
 
 const LOCK = "Lock111111111111111111111111111111111111111";
@@ -133,4 +133,13 @@ test("round: reads, decides, guards, simulates, then signs and sends one reshape
   state = { elock: { samples: [{ t: now - 40 * 60_000, active: -10 }], last: 0 } };
   await elockRound({ ...io, chain: { ...chain, simulate: async () => "SolUp" } });
   assert.equal(sent.length, 1); assert.match(logs.at(-1), /would fail/);
+});
+
+test("rolls stay where the program allows them: 4x from the price, and from the highest price for SOL", () => {
+  assert.deepEqual([100, 200, 400].map(depthBand), [139, 70, 35]); // depth_band_bins in morph-lock
+  const o = elockOpts(cfg), samples = [{ t: 0, active: -2 }];
+  const up = elockDecide({ o, samples, now: 3e6, active: 0, binStep: 400, positions: [{ key: "P", lo: 1, hi: 70, bins: bins(1, 70, "x") }] });
+  assert.deepEqual([up.from, up.to], [[1, 2], [3, 35]]);
+  const down = elockDecide({ o: { ...o, rollBids: true }, samples: [{ t: 0, active: 2 }], now: 3e6, active: 0, anchor: 5, binStep: 400, positions: [{ key: "P", lo: -70, hi: -1, bins: bins(-70, -1, "y") }] });
+  assert.deepEqual([down.from, down.to], [[-2, -1], [-30, -3]]);
 });

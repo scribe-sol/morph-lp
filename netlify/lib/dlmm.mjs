@@ -6,6 +6,7 @@ import dlmmPkg from "./dlmm-sdk.cjs"; // CJS build: the SDK's ESM build has a br
 import { cleanErrorText } from "./errtext.mjs";
 export const DLMM = dlmmPkg.default ?? dlmmPkg;
 export const StrategyType = dlmmPkg.StrategyType;
+export const createProgram = dlmmPkg.createProgram;
 export const ActivationType = dlmmPkg.ActivationType;
 export const deriveCustomizablePermissionlessLbPair = dlmmPkg.deriveCustomizablePermissionlessLbPair;
 export const LBCLMM_PROGRAM_IDS = dlmmPkg.LBCLMM_PROGRAM_IDS;

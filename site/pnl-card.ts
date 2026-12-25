@@ -2,9 +2,9 @@
 // It never shows the wallet address. Numbers come from /api/pnl (Meteora's own indexer).
 import { toast } from "./wallet";
 
-const W = 1200, H = 675;
+export const W = 1200, H = 675;
 // Morph's dark brand, the same as the Truth Card (netlify/functions/og.mjs)
-const C = { bg: "#0b0a10", glow: "rgba(124,77,255,0.34)", card: "rgba(255,255,255,0.05)", line: "rgba(255,255,255,0.09)", ink: "#f5ede0", mute: "rgba(245,237,224,0.6)", acc: "#c4a8ff", up: "#c4a8ff", down: "#ff8a7a" };
+export const C = { bg: "#0b0a10", glow: "rgba(124,77,255,0.34)", card: "rgba(255,255,255,0.05)", line: "rgba(255,255,255,0.09)", ink: "#f5ede0", mute: "rgba(245,237,224,0.6)", acc: "#c4a8ff", up: "#c4a8ff", down: "#ff8a7a" };
 
 // plain decimals only, never scientific notation
 function num(x: number, fixed?: number) {
@@ -44,13 +44,13 @@ type Opts = { mode: "all" | "now"; unit: "SOL" | "USD"; hide: boolean };
 // each draw waits for fonts and the logo first; only the newest one paints (an older one finishing late
 // would paint over it, e.g. "Not indexed yet" on top of the real number)
 let drawGen = 0;
-async function draw(cv: HTMLCanvasElement, p: any, d: any, o: Opts) {
+/** An empty card in the site's style (also used by site/perps.ts), or null when a newer draw has started. */
+export async function cardFrame(cv: HTMLCanvasElement) {
   const gen = ++drawGen;
   await (document as any).fonts?.ready;
   const lg = await loadLogo();
-  if (gen !== drawGen) return;
+  if (gen !== drawGen) return null;
   const ctx = cv.getContext("2d")!; cv.width = W; cv.height = H;
-  const F = (w: number, s: number) => `${w} ${s}px Geist, Inter, system-ui, sans-serif`;
   ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
   const g = ctx.createRadialGradient(W * 0.82, H * 0.35, 0, W * 0.82, H * 0.35, W * 0.7);
   g.addColorStop(0, C.glow); g.addColorStop(1, "rgba(124,77,255,0)"); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
@@ -58,6 +58,24 @@ async function draw(cv: HTMLCanvasElement, p: any, d: any, o: Opts) {
   if (lg) ctx.drawImage(lg, 56, 44, 150, 150 * lg.height / lg.width);
   ctx.textAlign = "right"; ctx.fillStyle = C.acc; ctx.font = F(600, 26); ctx.fillText("morphliquidity.fun", W - 56, 84);
   ctx.textAlign = "left";
+  return ctx;
+}
+export const F = (w: number, s: number) => `${w} ${s}px Geist, Inter, system-ui, sans-serif`;
+/** Three boxes of a label and a number, and the footer line. */
+export function cardStats(ctx: CanvasRenderingContext2D, stats: [string, string][], foot = "Liquidity that evolves its own shape") {
+  const bw = (W - 112 - 2 * 20) / 3;
+  stats.forEach(([k, val], i) => {
+    const x = 56 + i * (bw + 20), y = 500;
+    ctx.fillStyle = C.card; round(ctx, x, y, bw, 108, 18); ctx.fill(); ctx.strokeStyle = C.line; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = C.mute; ctx.font = F(500, 22); ctx.fillText(k, x + 24, y + 40);
+    ctx.fillStyle = C.ink; ctx.font = F(600, 32); ctx.fillText(val.length > 18 ? val.slice(0, 17) + "…" : val, x + 24, y + 84);
+  });
+  ctx.fillStyle = C.mute; ctx.font = F(500, 20);
+  ctx.fillText(new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }), 58, H - 26);
+  ctx.textAlign = "right"; ctx.fillText(foot, W - 56, H - 26); ctx.textAlign = "left";
+}
+async function draw(cv: HTMLCanvasElement, p: any, d: any, o: Opts) {
+  const ctx = await cardFrame(cv); if (!ctx) return;
 
   const pair = `${p.symX} / ${p.symY}`;
   ctx.fillStyle = C.ink; ctx.font = F(700, 52); ctx.fillText(pair.length > 22 ? pair.slice(0, 21) + "…" : pair, 56, 212);
@@ -80,17 +98,22 @@ async function draw(cv: HTMLCanvasElement, p: any, d: any, o: Opts) {
   const stats: [string, string][] = !v ? [["Value now", money(usd ? p.valueSol * (d?.solPrice || 0) : p.valueSol)], ["Fees waiting", money(usd ? (p.feesSol || 0) * (d?.solPrice || 0) : p.feesSol || 0)], ["Range", p.inRange ? "In range" : "Out of range"]]
     : o.hide ? [["Range", p.inRange ? "In range" : "Out of range"], ["Positions", String(p.positions?.length ?? "–")], ["Bin step", String(p.binStep)]]
     : [["Value now", money(usd ? v.valueUsd : v.valueSol)], [o.mode === "all" ? "Fees earned" : "Fees waiting", money(usd ? v.feesUsd : v.feesSol)], ["Range", p.inRange ? "In range" : "Out of range"]];
-  const bw = (W - 112 - 2 * 20) / 3;
-  stats.forEach(([k, val], i) => {
-    const x = 56 + i * (bw + 20), y = 500;
-    ctx.fillStyle = C.card; round(ctx, x, y, bw, 108, 18); ctx.fill(); ctx.strokeStyle = C.line; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = C.mute; ctx.font = F(500, 22); ctx.fillText(k, x + 24, y + 40);
-    ctx.fillStyle = C.ink; ctx.font = F(600, 32); ctx.fillText(val.length > 18 ? val.slice(0, 17) + "…" : val, x + 24, y + 84);
-  });
+  cardStats(ctx, stats);
+}
 
-  ctx.fillStyle = C.mute; ctx.font = F(500, 20);
-  ctx.fillText(new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }), 58, H - 26);
-  ctx.textAlign = "right"; ctx.fillText("Liquidity that evolves its own shape", W - 56, H - 26); ctx.textAlign = "left";
+/** Copy, download or post a finished card. a: "copy", "dl" or "x". */
+export async function shareCard(cv: HTMLCanvasElement, a: string, name: string, text: string) {
+  const blob: Blob | null = await new Promise((ok) => cv.toBlob(ok, "image/png"));
+  if (!blob) return;
+  if (a === "dl") { const u = URL.createObjectURL(blob); const l = document.createElement("a"); l.href = u; l.download = name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); return; }
+  let copied = false;
+  try { await navigator.clipboard.write([new (window as any).ClipboardItem({ "image/png": blob })]); copied = true; } catch {}
+  if (a === "copy") { toast(copied ? "Card copied. Paste it anywhere." : "Your browser blocked copying. Use Download instead.", "info"); return; }
+  // phones: share the picture straight to the X app if the browser can
+  const file = new File([blob], name, { type: "image/png" });
+  if ((navigator as any).canShare?.({ files: [file] }) && /Mobi|Android|iPhone/i.test(navigator.userAgent)) { try { await (navigator as any).share({ files: [file], text }); return; } catch {} }
+  window.open(`https://x.com/intent/post?text=${encodeURIComponent(text)}`, "_blank", "noopener");
+  toast(copied ? "Card copied. Paste it into your post (Ctrl/Cmd+V)." : "Download the card and add it to your post.", "info");
 }
 
 export async function openPnl(p: any, owner: string) {
@@ -129,22 +152,9 @@ export async function openPnl(p: any, owner: string) {
     if (seg && t.tagName === "BUTTON") { (o as any)[seg.dataset.k!] = (t as HTMLButtonElement).value; seg.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === t)); redraw(); return; }
     const a = (t.closest("[data-a]") as HTMLElement | null)?.dataset.a; if (!a) return;
     const name = `morph-pnl-${String(p.symX).replace(/[^A-Za-z0-9]/g, "").slice(0, 12) || "pool"}.png`;
-    const blob: Blob | null = await new Promise((ok) => cv.toBlob(ok, "image/png"));
-    if (!blob) return;
-    if (a === "dl") { const u = URL.createObjectURL(blob); const l = document.createElement("a"); l.href = u; l.download = name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); }
-    if (a === "copy" || a === "x") {
-      let copied = false;
-      try { await navigator.clipboard.write([new (window as any).ClipboardItem({ "image/png": blob })]); copied = true; } catch {}
-      if (a === "copy") { toast(copied ? "Card copied. Paste it anywhere." : "Your browser blocked copying. Use Download instead.", "info"); return; }
-      // phones: share the picture straight to the X app if the browser can
-      const file = new File([blob], name, { type: "image/png" });
-      const v = o.mode === "all" ? d?.all : d?.now;
-      const line = v && v.pct != null ? `${pctTxt(v.pct)} on my ${p.symX} / ${p.symY} liquidity` : `My ${p.symX} / ${p.symY} liquidity`;
-      const text = `${line}, shaped by Morph.\n\nmorphliquidity.fun`;
-      if ((navigator as any).canShare?.({ files: [file] }) && /Mobi|Android|iPhone/i.test(navigator.userAgent)) { try { await (navigator as any).share({ files: [file], text }); return; } catch {} }
-      window.open(`https://x.com/intent/post?text=${encodeURIComponent(text)}`, "_blank", "noopener");
-      toast(copied ? "Card copied. Paste it into your post (Ctrl/Cmd+V)." : "Download the card and add it to your post.", "info");
-    }
+    const v = o.mode === "all" ? d?.all : d?.now;
+    const line = v && v.pct != null ? `${pctTxt(v.pct)} on my ${p.symX} / ${p.symY} liquidity` : `My ${p.symX} / ${p.symY} liquidity`;
+    await shareCard(cv, a, name, `${line}, shaped by Morph.\n\nmorphliquidity.fun`);
   });
   dlg.addEventListener("change", (e) => { const t = e.target as HTMLInputElement; if (t.dataset.k === "hide") { o.hide = t.checked; redraw(); } });
   dlg.addEventListener("cancel", () => dlg.remove());

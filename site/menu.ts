@@ -7,6 +7,8 @@
 // app alerts poller (site/alerts.ts) on every page, which does nothing unless alerts were turned on at /me#alerts.
 import { setupPwa, installMode, promptInstall, INSTALL_EVENT } from "./pwa";
 import { startAlerts } from "./alerts";
+declare const __PERPS_OPEN__: boolean; // the same for /perps
+declare const __PAD_OPEN__: boolean; // site/build.ts: whether our own launchpad is open
 setupPwa();
 startAlerts();
 
@@ -27,6 +29,8 @@ const MORE: [string, Item[]][] = [
   ["Your coin", [
     ["/agent", "Morph agent", "Say what you want, it helps you set it up"],
     ["/launch", "Launch a coin", "pump.fun, Raydium LaunchLab and more"],
+    ...(__PAD_OPEN__ ? [["/pad", "Morph launchpad", "Coins launched on Morph Liquidity"] as Item] : []),
+    ...(__PERPS_OPEN__ ? [["/perps", "Paper perps", "Go long or short with pretend SOL"] as Item] : []),
     ["/me", "My positions", "Claim, rebalance, close, PNL card"],
     ["/me#alerts", "App alerts", "Out of range, Guardian pulls, Truth Card"],
     ["/telegram", "Telegram bot", "Pool updates in your coin's group"],

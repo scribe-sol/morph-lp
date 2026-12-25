@@ -14,10 +14,9 @@ export function decodeText(buf) {
 
 const bytesOf = (s) => { try { return bs58.decode(s); } catch { return null; } };
 
-/** File contents → Keypair, or an Error that says what's wrong in plain words. who: "your wallet" / "your dev wallet"; want: the address it should be for. */
-export function readKey(buf, { who = "your wallet", want = null } = {}) {
-  const how = `In your wallet app, export ${who}'s private key and paste it into dev-key.txt (see README).`;
-  const fail = (m) => { throw new Error(`${m} ${how}`); };
+/** File contents → Keypair, or an Error that says what's wrong in plain words. who: "your wallet" / "your dev wallet"; want: the address it should be for; file, how: another file's name, and what to do about it. */
+export function readKey(buf, { who = "your wallet", want = null, file = "dev-key.txt", how = `In your wallet app, export ${who}'s private key and paste it into ${file} (see README).` } = {}) {
+  const fail = (m) => { throw new Error(`${m.replaceAll("dev-key.txt", file)} ${how}`); };
   // the download's placeholder line, when the key was pasted next to it instead of over it
   const text = decodeText(buf).replace(/PASTE YOUR (DEV )?WALLET PRIVATE KEY HERE( \(replace this whole line\))?/gi, " ").trim();
   if (!/[a-z0-9]/i.test(text)) fail("dev-key.txt is empty.");

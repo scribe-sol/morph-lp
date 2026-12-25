@@ -2,14 +2,29 @@
 // into netlify/dist-functions (fully self-contained, so Netlify ships them as-is).
 import { buildSync, transformSync } from "esbuild";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { PAD_READY } from "../netlify/lib/morphterms.mjs";
+import { PERPS_KEY, PERPS_OPEN } from "../netlify/lib/perpstest.mjs";
+import { TEST_KEY, TEST_MIN_RAISE } from "../netlify/lib/morphtest.mjs";
 const out = "site/dist";
 // MORPH_SW_OFF=1: the service worker kill switch. /sw.js becomes site/sw-off.js (no fetch handler; clears Morph's caches
 // and unregisters itself) and pages unregister any service worker instead of registering one (site/pwa.ts).
 const SW_OFF = process.env.MORPH_SW_OFF === "1";
+// Morph's launchpad: until it opens nothing on the site mentions it. Closed: no /pad page, no menu entry, and the parts of
+// other pages between <!--pad--> and <!--/pad--> are left out.
+const PAD_OPEN = process.env.MORPH_PAD_OPEN === "1" && PAD_READY, padOnly = (f: string) => !PAD_OPEN && /^pad\./.test(f);
+// Morph Perps (paper trading, /perps): closed until MORPH_PERPS_OPEN=1 (netlify/lib/perpstest.mjs). Closed: no page and no menu entry.
+const closed = (f: string) => padOnly(f) || (!PERPS_OPEN && /^perps\./.test(f));
+const padParts = (html: string, open = PAD_OPEN) => html.replace(/<!--pad-->([\s\S]*?)<!--\/pad-->/g, open ? "$1" : "");
 mkdirSync(out, { recursive: true });
-for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu", "metrics", "bond", "lock", "run", "genomes", "discover", "telegram", "agent", "arena", "atlas"]) {
-  buildSync({ entryPoints: [`site/${name}.ts`], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${name}.js`, define: { __SW_OFF__: JSON.stringify(SW_OFF) } });
+// Solana's web3.js, which builds and reads what wallets sign: served from our own site, never from someone else's. It must be
+// exactly this file (@solana/web3.js 1.99.0, lib/index.iife.min.js as published on npm), or the build stops.
+const WEB3_SHA384 = "DjHoHg45N+L5RZPO5p+uK874TyHExfoonwFDUKKpozAERZGg+SY8y+ntxvWd672b", web3 = readFileSync("node_modules/@solana/web3.js/lib/index.iife.min.js");
+if (createHash("sha384").update(web3).digest("base64") !== WEB3_SHA384) throw new Error("@solana/web3.js isn't the file this site was checked with. Nothing was built.");
+writeFileSync(`${out}/web3.js`, web3);
+for (const f of readdirSync(out)) if (closed(f) || /^t-[0-9a-f]{24}\b/.test(f)) rmSync(`${out}/${f}`, { force: true });
+for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu", "metrics", "bond", "lock", "run", "genomes", "discover", ...(PAD_OPEN ? ["pad"] : []), ...(PERPS_OPEN ? ["perps"] : []), "telegram", "agent", "arena", "atlas"]) {
+  buildSync({ entryPoints: [`site/${name}.ts`], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${name}.js`, define: { __SW_OFF__: JSON.stringify(SW_OFF), __PAD_OPEN__: JSON.stringify(PAD_OPEN), __PERPS_OPEN__: JSON.stringify(PERPS_OPEN), __PAD_TEST__: "null", __PERPS_KEY__: '""', __PRIVATE_PAGE__: "false" } });
 }
 // Pages load faster: the Google Fonts stylesheet no longer holds up the first paint (it loads alongside and the text
 // shows in the fallback font until Geist arrives, as display=swap already allowed), and styles.css is minified.
@@ -28,7 +43,21 @@ for (const f of files) {
   if (f.endsWith(".css")) writeFileSync(`${out}/${f}`, transformSync(readFileSync(`site/${f}`, "utf8"), { loader: "css", minify: true }).code);
   else if (/\.(png|jpg|webp|svg|txt|webmanifest)$/.test(f)) copyFileSync(`site/${f}`, `${out}/${f}`);
 }
-for (const f of files) if (f.endsWith(".html")) writeFileSync(`${out}/${f}`, versioned(fastHtml(readFileSync(`site/${f}`, "utf8"))));
+for (const f of files) if (f.endsWith(".html") && !closed(f)) writeFileSync(`${out}/${f}`, versioned(fastHtml(padParts(readFileSync(`site/${f}`, "utf8")))));
+// The private test pages (netlify/lib/morphtest.mjs), only while the launchpad is closed: the same two pages under a name
+// nothing links to, kept out of search engines.
+// The launch one also has the owner's two steps (site/pad-owner.ts).
+if (!PAD_OPEN && PAD_READY && TEST_KEY) for (const [name, page] of [["pad-owner", `${TEST_KEY}-owner`], ["launch", TEST_KEY], ["pad", `${TEST_KEY}-coin`]]) {
+  buildSync({ entryPoints: [`site/${name}.ts`], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${page}.js`, define: { __SW_OFF__: JSON.stringify(SW_OFF), __PAD_OPEN__: "true", __PRIVATE_PAGE__: "true", __PAD_TEST__: JSON.stringify({ key: TEST_KEY, minRaise: TEST_MIN_RAISE }) } });
+  if (name === "pad-owner") continue; // (a script, not a page)
+  const html = padParts(readFileSync(`site/${name}.html`, "utf8"), true).replace("<head>", '<head>\n<meta name="robots" content="noindex">').replace(`<script src="/${name}.js"></script>`, `<script src="/${page}.js"></script>${name === "launch" ? `\n<script src="/${TEST_KEY}-owner.js"></script>` : ""}`).replace(/href="\/pad"/g, `href="/${TEST_KEY}-coin.html"`).replace(/href="\/launch"/g, `href="/${TEST_KEY}.html"`);
+  writeFileSync(`${out}/${page}.html`, versioned(fastHtml(html)));
+}
+// The private paper perps page (netlify/lib/perpstest.mjs), only while /perps is closed.
+if (PERPS_KEY) {
+  buildSync({ entryPoints: ["site/perps.ts"], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${PERPS_KEY}.js`, define: { __SW_OFF__: JSON.stringify(SW_OFF), __PERPS_KEY__: JSON.stringify(PERPS_KEY), __PRIVATE_PAGE__: "true" } });
+  writeFileSync(`${out}/${PERPS_KEY}.html`, versioned(fastHtml(readFileSync("site/perps.html", "utf8").replace("<head>", '<head>\n<meta name="robots" content="noindex">\n<meta name="referrer" content="no-referrer">').replace('src="/perps.js"', `src="/${PERPS_KEY}.js"`))));
+}
 // the service worker (Install Morph as an app): its BUILD id is a hash of everything served from the site root, so each
 // deploy that changes anything is a new service worker with a fresh cache
 const rootFiles = readdirSync(out).filter((f) => f !== "sw.js" && /\.(html|js|css|png|jpg|webp|svg|webmanifest)$/.test(f)).sort();
@@ -62,7 +91,7 @@ mkdirSync(`${out}/guardian`, { recursive: true });
 buildSync({ entryPoints: ["guardian-src/guardian.mjs"], bundle: true, platform: "node", format: "esm", target: "node20", outfile: `${out}/guardian/morph-guardian.mjs`, logLevel: "error",
   banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" } });
 copyFileSync("guardian-src/install.sh", `${out}/guardian/install.sh`);
-console.log("site:", readdirSync(out).join(" "));
+console.log("site:", readdirSync(out).filter((f) => !f.startsWith("t-")).join(" "));
 
 const fnOut = "netlify/dist-functions";
 mkdirSync(fnOut, { recursive: true });

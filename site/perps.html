@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paper perps · Morph</title>
+<meta name="description" content="Go long or short on real coins at real Meteora prices, with pretend SOL. No wallet, no money.">
+<meta property="og:site_name" content="Morph">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Paper perps · Morph">
+<meta property="og:description" content="Go long or short on real coins at real Meteora prices, with pretend SOL. No wallet, no money.">
+<meta property="og:url" content="https://morphliquidity.fun/perps">
+<meta property="og:image" content="https://morphliquidity.fun/og/default.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Paper perps · Morph">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/logo.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0b0a0f">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+.phead{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:28px 0 6px}.phead h1{font-size:clamp(30px,4.6vw,46px)}
+.purse{display:flex;flex-wrap:wrap;align-items:center;gap:8px 26px;margin:16px 0 20px;font-size:15px;color:var(--mute)}.purse b{color:var(--ink);font-size:18px;font-variant-numeric:tabular-nums}.purse .btn{min-height:38px;padding:0 16px;font-size:14px;margin-left:auto}
+.desk{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:20px;align-items:start}@media(max-width:860px){.desk{grid-template-columns:minmax(0,1fr)}}
+.step{margin:0 0 18px}.step>label,.step>.lab{display:block;margin-bottom:6px;font-size:15px;color:var(--ink);font-weight:500}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.chips button{display:inline-flex;align-items:center;gap:8px;font:500 15px var(--font);min-height:42px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:var(--card-2);color:var(--ink);cursor:pointer;max-width:100%}
+.chips button:hover{border-color:var(--acc)}.chips button[aria-pressed=true]{background:var(--acc-soft);border-color:var(--acc);color:var(--acc-deep)}.chips img{width:22px;height:22px;border-radius:50%;object-fit:cover}
+.sides{display:grid;grid-template-columns:1fr 1fr;gap:10px}.sides button{font:600 18px/1.2 var(--font);padding:14px 10px;border-radius:14px;border:1.5px solid var(--line);background:var(--card-2);color:var(--ink);cursor:pointer}.sides small{display:block;font-weight:400;font-size:13.5px;color:var(--mute);margin-top:3px}
+.sides [data-side=long][aria-pressed=true]{border-color:var(--good);background:var(--good-soft)}.sides [data-side=short][aria-pressed=true]{border-color:var(--bad);background:var(--bad-soft)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.pick{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-top:12px;font-size:15px}.pick b{font-size:18px;overflow-wrap:anywhere}
+.say{margin:0;padding:0;list-style:none;display:grid;gap:12px;font-size:16px;line-height:1.45}.say b{font-weight:600}
+table.if{width:100%;border-collapse:collapse;font-size:15px;margin-top:14px;font-variant-numeric:tabular-nums}.if th{font-weight:400;color:var(--mute);text-align:left;font-size:13.5px}.if td,.if th{padding:7px 0;border-top:1px solid var(--line)}.if td+td,.if th+th{text-align:right}
+.up{color:var(--good)}.dn{color:var(--bad)}.fine{font-size:14px;color:var(--mute);line-height:1.5}.fine p{margin:8px 0}
+.plist{display:grid;gap:14px;margin:12px 0 26px}.row1{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 14px}.row1 b{font-size:18px;overflow-wrap:anywhere}
+.big{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums}.meter{height:8px;border-radius:99px;background:var(--line);overflow:hidden;margin:10px 0 6px}.meter i{display:block;height:100%;background:var(--acc)}
+.facts{display:flex;flex-wrap:wrap;gap:4px 22px;font-size:14.5px;color:var(--mute)}.facts b{color:var(--ink);font-weight:500;font-variant-numeric:tabular-nums}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.acts .btn{min-height:42px;padding:0 18px;font-size:15px}
+#msg{min-height:22px;margin:10px 0 0;overflow-wrap:anywhere}#msg.err{color:var(--bad)}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo-light.png" alt="Morph" width="95" height="44"></a>
+  <div><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
+</nav></header>
+<main class="wrap">
+  <div class="phead"><h1>Morph Perps</h1><span class="pill pill-info">Paper trading</span></div>
+  <p class="mute" style="max-width:640px">Go long or short on real coins at real Meteora prices, with pretend SOL. No wallet, no money, no prizes.</p>
+  <div class="purse"><span>Pretend balance <b id="bal">–</b></span><span>Total result <b id="res">–</b></span><button class="btn" type="button" id="reset">Start again</button></div>
+  <div class="desk">
+    <form class="card" id="f" autocomplete="off">
+      <div class="step"><label for="coin">1. Pick a coin</label><input id="coin" type="text" spellcheck="false" placeholder="Search, or paste an address"><div class="chips" id="list"></div><div class="pick" id="pick" hidden></div></div>
+      <div class="step"><span class="lab">2. Which way will it go?</span><div class="sides"><button type="button" data-side="long" aria-pressed="true">Long<small>I think it goes up</small></button><button type="button" data-side="short" aria-pressed="false">Short<small>I think it goes down</small></button></div></div>
+      <div class="two step">
+        <div><label for="size">3. Size, SOL</label><input id="size" type="number" min="0" step="any" inputmode="decimal"><p class="hint">Bigger pays more, and costs more rent.</p></div>
+        <div><label for="budget">4. Rent budget, SOL</label><input id="budget" type="number" min="0" step="any" inputmode="decimal"><p class="hint">The most you can lose.</p></div>
+      </div>
+      <details class="more"><summary>More</summary><div>
+        <div class="two"><div><label for="hours">Time limit, hours</label><input id="hours" type="number" min="1" max="72" step="1" value="24"><p class="hint">1 to 72.</p></div><div><label for="width">Range, %</label><input id="width" type="number" min="2" max="50" step="any" placeholder="Auto"><p class="hint">How far from the price. Auto is one usual move.</p></div></div>
+        <div class="fine" id="deep"></div>
+      </div></details>
+      <button class="btn primary block big" type="submit" id="go" disabled style="margin-top:14px">Open paper trade</button>
+      <p class="small" id="msg" role="status"></p>
+    </form>
+    <aside class="card"><h2 style="font-size:22px;margin-bottom:14px">What this trade does</h2><div id="tell"><p class="mute">Pick a coin to see it.</p></div>
+      <div class="fine" style="margin-top:16px;border-top:1px solid var(--line);padding-top:10px">
+        <p>No price can liquidate you. Your position ends when your rent or time runs out.</p>
+        <p>The most you can lose is the rent you put in, and you can lose all of it even if you're right about direction.</p>
+        <p><b style="color:var(--ink)">In our tests on past prices, 86% of trades lost.</b></p>
+      </div></aside>
+  </div>
+  <section id="open" hidden><h2 style="margin-top:34px;font-size:26px">Open positions</h2><p class="fine" id="when"></p><div class="plist" id="openlist"></div></section>
+  <section id="closed" hidden><h2 style="margin-top:20px;font-size:26px">Closed</h2><p class="fine" id="score"></p><div class="plist" id="closedlist"></div></section>
+  <details class="more" style="margin:26px 0 48px"><summary>How it works</summary><div class="fine" style="max-width:720px">
+    <p>You rent a slice of the liquidity next to a coin's price in its Meteora pool. A short rents the SOL just below the price, a long rents the coin just above it. If the price moves through your range you keep the difference, minus the pool's swap fees for closing.</p>
+    <p>Rent runs mostly while the price is inside your range, at 1.25 times the trading fees that slice would have earned. There is also a small minimum at all times, even outside the range: 0.2% of your size a day. So a busy hour costs more than a quiet one, and nobody can say exactly how long a budget lasts. Rent you don't use comes back.</p>
+    <p>In a real version, the pool's liquidity providers would earn rent in place of trading fees on the part they lend. Liquidity in Morph's Evolving Locks is never rented out.</p>
+    <p>Your positions are saved in this browser only, so clearing it removes them. They keep running while the page is closed: when you come back, Morph reads every 5 minutes of the pool's real trading since you opened, and works out the rent and the result. If a position ended while you were away, it closes at the worst price of the 5 minutes it ended in, through the pool as it was when you opened. It ends the same whenever you come back. If a piece of price history is missing, it's charged at the pool's usual pace, and we say so. After 60 days the price history is gone, so a position left that long closes as a full loss.</p>
+    <p>We count trades without names: side, coin, budget and result, added into daily totals. Nothing about you is kept.</p>
+    <p>This is a simulation. A real trade would also move the price, pay network costs and compete with bots.</p>
+  </div></details>
+</main>
+<footer><div class="wrap"><span>Morph · paper trading · not financial advice</span><span><a href="/docs">Docs</a></span></div></footer>
+<script src="/perps.js"></script>
+<script src="/menu.js" defer></script>
+</body>
+</html>

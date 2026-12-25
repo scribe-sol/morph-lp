@@ -14,7 +14,7 @@ import { escHtml as esc } from "./venues-view.mjs";
 import { atlasLegs, atlasPreviewHtml, atlasBinStep, atlasCheckAll, atlasCheckClose, atlasClosePreviewHtml, atlasCloseRequest, atlasCloseSteps, atlasCloseLanded, atlasCloseHalfway } from "./atlas-view.mjs";
 import { makeRaydiumGuard } from "../netlify/lib/venue-raydium-guard.mjs";
 
-const WEB3 = "https://unpkg.com/@solana/web3.js@1.99.0/lib/index.iife.min.js"; // as /app, /bond and /me load it
+const WEB3 = "/web3.js"; // our own copy, as /app, /bond and /me load it (site/build.ts)
 const W = () => window as any;
 function loadWeb3(): Promise<any> {
   if (W().solanaWeb3) return Promise.resolve(W().solanaWeb3);
