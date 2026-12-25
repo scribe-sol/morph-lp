@@ -47,6 +47,10 @@ on:
         description: 'morph-grad: empty = a new program. Its address = write a new version for it, which upgrade_authority then signs in his own wallet'
         required: false
         default: ''
+      changes:
+        description: 'An upgrade only: which of keeper, treasury, owner, upgrade_authority are meant to differ from grad-mainnet.json (their names, with spaces). Empty = none, and any difference stops the run'
+        required: false
+        default: ''
 permissions:
   contents: write
 jobs:
@@ -70,6 +74,7 @@ jobs:
       MODE: ${{ github.event.inputs.crate == 'morph-grad' && github.event.inputs.upgrade_program != '' && 'upgrade' || 'new' }}
       TARGET: ${{ github.event.inputs.upgrade_program }}
       MIN_RAISE_SOL: ${{ github.event.inputs.min_raise_sol }}
+      CHANGES: ${{ github.event.inputs.changes }}
       KEEPER: ${{ github.event.inputs.keeper }}
       TREASURY: ${{ github.event.inputs.treasury }}
       OWNER: ${{ github.event.inputs.owner }}
@@ -89,6 +94,17 @@ jobs:
           done
           # the keeper's key sits on a PC and signs all day: it must not be a key that can do anything else
           for K in TREASURY OWNER UPGRADE; do [ "$KEEPER" != "${!K}" ] || { echo "::error::the keeper needs a wallet of its own, not the $K one"; exit 1; }; done
+          # an upgrade keeps the live program's addresses: a mistyped keeper would strand every coin until the next upgrade
+          if [ $MODE = upgrade ]; then
+            BAD=0
+            for P in program:TARGET:programId keeper:KEEPER:keeper treasury:TREASURY:treasury owner:OWNER:owner upgrade_authority:UPGRADE:upgradeAuthority; do
+              IFS=: read -r N K F <<< "$P"; WAS=$(jq -r ".$F // empty" $REC)
+              [ "${!K}" != "$WAS" ] || continue
+              if [ $N != program ] && [[ " $CHANGES " == *" $N "* ]]; then echo "::warning::$N changes from ${WAS:-nothing} to ${!K}"
+              else echo "::error::$N is ${!K}, and $REC says ${WAS:-nothing}"; BAD=1; fi
+            done
+            [ $BAD = 0 ] || { echo "::error::Nothing was built. If a difference is meant, name it in the changes input"; exit 1; }
+          fi
           [[ "$MIN_RAISE_SOL" =~ ^[0-9]{1,2}$ ]] && [ "$MIN_RAISE_SOL" -ge 1 ] && [ "$MIN_RAISE_SOL" -le 20 ] || { echo "::error::min_raise_sol has to be from 1 to 20"; exit 1; }
           [ "$MIN_RAISE_SOL" = 20 ] || echo "::warning::This version takes raises from $MIN_RAISE_SOL SOL: for a private test only. Upgrade it to 20 before opening to anybody."
       - uses: dtolnay/rust-toolchain@stable
@@ -290,7 +306,7 @@ jobs:
           (cd .. && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
           echo "::notice title=New version ready::buffer $BUFFER, program $PROGRAM. $UPGRADE signs the upgrade; its SOL goes back to $REFUND"
           # the one printed here shows that it works; it is made again when it gets signed (a blockhash lasts about a minute)
-          SOLANA_RPC_URL=$RPC node upgrade-tx.mjs $PROGRAM $BUFFER $UPGRADE $REFUND | tee -a ${GITHUB_STEP_SUMMARY:-/dev/null}
+          SOLANA_RPC_URL=$RPC node upgrade-tx.mjs $PROGRAM $BUFFER $UPGRADE $REFUND $(sha256sum target/deploy/$SO.so | cut -d' ' -f1) | tee -a ${GITHUB_STEP_SUMMARY:-/dev/null}
       - name: Record it
         # recorded whenever the deploy step confirmed the program, even if the refund step timed out
         if: ${{ always() && steps.deploy.outcome == 'success' && github.event.inputs.confirm == 'MAINNET' }}
