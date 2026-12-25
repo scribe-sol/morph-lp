@@ -9,6 +9,7 @@
 // Nothing else is accepted, so there is one address per answer and no way around the cache.
 import { getStore } from "@netlify/blobs";
 import { handle, handleCached, HttpError, pubkey } from "../lib/dlmm.mjs";
+import { calm } from "../lib/calm.mjs";
 import { RULES } from "../lib/perps-engine.mjs";
 import { HOUR, MAX_OPEN, plan, SLOT } from "../lib/perps.mjs";
 import { count, isPool, poolFor, readCandles, readPool, remember } from "../lib/perps-read.mjs";
@@ -55,7 +56,7 @@ async function get(req) {
   const job = !k ? () => list(u.origin) : k === "pool" ? ((p) => async () => ({ reading: await read(p) }))(pubkey(v, "pool").toBase58())
     : k === "coin" ? ((c) => async () => ({ reading: await read(await remember(`coin:${c}`, 60e3, () => poolFor(c))) }))(pubkey(v, "coin address").toBase58())
       : k === "trades" ? ((all) => () => trades(all))(asked(v)) : k === "totals" && ["1", "7", "30"].includes(v) ? () => totals(Number(v)) : bad();
-  calm(req, "get", 60, k === "trades" ? new Set(v.split(",").map((s) => s.split(":")[0])).size : 1);
+  calm(req, "perps", 60, k === "trades" ? new Set(v.split(",").map((s) => s.split(":")[0])).size : 1);
   return job();
 }
 const totals = (n) => remember(`totals:${n}`, 300e3, async () => {
@@ -65,14 +66,8 @@ const totals = (n) => remember(`totals:${n}`, 300e3, async () => {
 });
 const live = handleCached(15, get), slow = handleCached(300, get), direct = handle(get);
 
-const hits = new Map(); // what each connection asked for in the last minute, in memory only (an IPv6 home is its first 4 groups)
-function calm(req, kind, most, n = 1) {
-  const ip = req.headers.get("x-nf-client-connection-ip") || "", key = `${kind}|${ip.includes(":") ? ip.split(":").slice(0, 4).join(":") : ip}`, now = Date.now(), h = hits.get(key);
-  if (hits.size > 5000) hits.clear();
-  if (!h || now - h.at > 60e3) hits.set(key, { at: now, n }); else if ((h.n += n) > most) throw new HttpError(429, "Too many at once. Wait a minute.");
-}
 const post = handle(async (req) => {
-  calm(req, "post", 20);
+  calm(req, "perps-post", 20);
   const raw = await req.text(); if (raw.length > 500) bad("That isn't a trade.");
   let e; try { e = JSON.parse(raw); } catch { bad("bad json"); }
   await count(store(), e, seen.has(e?.pool) || (await isPool(e?.pool)));
