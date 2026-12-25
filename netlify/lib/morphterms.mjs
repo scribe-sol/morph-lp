@@ -10,7 +10,7 @@ export const GRAD_PDA = "5M6zFGk9Le63RVXPRYA2aTVonUJwa2o6mfUvmbg32298";
 export const LOCK_POOL = Object.freeze({ preset: "Ak1mPM231mXP9e7GKNBdoSpyZRQ5nSpWuA2LH5xZKop2", binStep: 400, feeBps: 100, filterSecs: 60, rentSol: 0.035, startPrice: (t) => t.gradCapSol / SUPPLY });
 /** Optional address lookup table with Morph's own fixed accounts: with it a launch, its first buy and its lock pool fit in one
  *  transaction. Made once, frozen, by the owner on the private test page (morphowner.mjs). Empty or unreadable: the first buy follows as a trade of its own. */
-export const LOOKUP_TABLE = "";
+export const LOOKUP_TABLE = "9vUN2AquzVDRnqdrmQkJNjQtMbxUwHFhN1t2L65TcdYF";
 export const PAD_READY = !!(GRAD_PROGRAM && GRAD_PDA && LOCK_POOL.preset);
 export const SUPPLY = 1_000_000_000;
 
@@ -33,16 +33,16 @@ const CLIMB = [1414n, 4473n];
 /** morph-grad's own rules: above this many times its graduation price a coin waits for its lock; after this many days anyone may lock it in Meteora's pool. */
 export const MAX_RISE = 2.5, FALLBACK_DAYS = 7;
 const EVO = `${FIXED.evoPct}% of its liquidity is set up to go into a Morph Evolving Lock, and the other ${100 - FIXED.evoPct}% is locked for good in Meteora's pool.`;
-const ALL_METEORA = "all of its liquidity gets locked for good in Meteora's pool instead, and nobody can withdraw it.";
-const EITHER = `Someone can block that lock by keeping their own liquidity in the way, and it waits while the price is over ${MAX_RISE} times the graduation price. If it isn't made within ${FALLBACK_DAYS} days, all of the liquidity is locked for good in Meteora's pool instead. Either way nobody can withdraw it.`;
-export const GRAD_LINE = `When a coin graduates, ${EVO} ${EITHER} A coin whose trading fees are too small to pay for an Evolving Lock goes to Meteora's pool too.`;
+const ANYONE = `${FALLBACK_DAYS} days after it graduates anyone can lock all of its liquidity for good in Meteora's pool instead, and then nobody can withdraw it.`;
+const EITHER = `Someone can block that lock by keeping their own liquidity in the way, and it waits while the price is over ${MAX_RISE} times the graduation price. If it isn't made, after ${FALLBACK_DAYS} days anyone can lock all of the liquidity for good in Meteora's pool instead. Once it's locked, either way, nobody can withdraw it.`;
+export const GRAD_LINE = `When a coin graduates, ${EVO} ${EITHER} A coin whose trading fees are too small to pay for an Evolving Lock doesn't get one, and after ${FALLBACK_DAYS} days anyone can lock all of it in Meteora's pool.`;
 /** For a coin whose numbers bring in too little for Morph to pay for its Evolving Lock (paysLock). */
-export const LOW_LINE = "With these numbers the trading fees are too small to pay for a Morph Evolving Lock. The coin still launches and trades the same, but after graduation all of its liquidity is locked for good in Meteora's pool instead.";
+export const LOW_LINE = `With these numbers the trading fees are too small to pay for a Morph Evolving Lock. The coin still launches and trades the same, but it gets no Evolving Lock: ${FALLBACK_DAYS} days after graduation anyone can lock all of its liquidity for good in Meteora's pool instead.`;
 /** Which lock one coin gets: "low" (see paysLock), or its lock pool's state on chain, "ready", "missing" or "wrong". */
 export const lockLine = (state) => state === "ready" ? `When it graduates, ${EVO} ${EITHER}`
-  : state === "low" ? "This coin's trading fees are too small to pay for a Morph Evolving Lock. After graduation all of its liquidity is locked for good in Meteora's pool, and nobody can withdraw it."
-    : state === "wrong" ? `Someone opened this coin's lock pool the wrong way round, so it can't get a Morph Evolving Lock. When it graduates, ${ALL_METEORA}`
-      : `This coin's lock pool isn't open yet. It needs one to get a Morph Evolving Lock. Without it, ${ALL_METEORA}`;
+  : state === "low" ? `This coin's trading fees are too small to pay for a Morph Evolving Lock. ${ANYONE}`
+    : state === "wrong" ? `Someone opened this coin's lock pool the wrong way round, so it can't get a Morph Evolving Lock. ${ANYONE}`
+      : `This coin's lock pool isn't open yet. It needs one to get a Morph Evolving Lock. Without it, ${ANYONE}`;
 
 const HOLDER_LINE = "A creator, or anyone else, who holds a large share of a coin could still gain up to about 20% of the SOL it raised by pushing the price up around graduation. Later buyers would pay for that.";
 /** What people should know before launching or buying. upgrade: who can change morph-grad, read from chain: an address, "" for
@@ -52,6 +52,9 @@ export const facts = (upgrade) => [
     : `${upgrade ? `The graduation program can still be changed, by this Solana account: ${upgrade}.` : "Who can change the graduation program couldn't be read from Solana just now. Treat it as changeable."} Whoever controls that could take liquidity that has graduated but isn't locked yet. They can't take what is already in an Evolving Lock, or the ${100 - FIXED.evoPct}% locked in Meteora's pool.`,
   HOLDER_LINE,
 ];
+
+/** Coins the Morph team launched to test this on mainnet, with a smaller raise than anyone else's may have. Not in the list; their page says so. */
+export const TEST_COINS = ["43AVeo2dWrArVGKP2bFAGqK9wjh75Lj6WVqqoRQmorph"], TEST_LINE = "Test launch by the Morph team";
 
 /** SOL that has to be in the curve for a coin to graduate. */
 export const raisedFor = (t) => t.gradCapSol / (1 + Math.sqrt(t.gradCapSol / t.startCapSol));
