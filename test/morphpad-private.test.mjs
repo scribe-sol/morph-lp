@@ -99,11 +99,11 @@ test("the build: the public site is byte for byte the closed one; the two test p
   const build = join(dir, "site/build.ts"); writeFileSync(build, readFileSync(build, "utf8").split("const fnOut =")[0]);
   const make = (env) => { const out = execFileSync(process.execPath, [join(root, "node_modules/tsx/dist/cli.mjs"), "site/build.ts"], { cwd: dir, env: { ...process.env, ...env } }).toString(), d = join(dir, "site/dist"); return { out, files: new Map(readdirSync(d).filter((f) => /\.(html|js|css)$/.test(f) && f !== "sw.js").map((f) => [f, readFileSync(join(d, f), "utf8")])) }; };
   const test = make({}), closed = make({ MORPH_PAD_TEST_WALLETS: "" });
-  assert.deepEqual([...test.files.keys()].filter((f) => !closed.files.has(f)).sort(), [`${t}-coin.html`, `${t}-coin.js`, `${t}-owner.js`, `${t}.html`, `${t}.js`]);
-  for (const [f, v] of closed.files) { assert.equal(test.files.get(f), v, f); assert.ok(!v.includes(t) && !/^pad\./.test(f), f); }
+  assert.deepEqual([...test.files.keys()].filter((f) => !closed.files.has(f)).sort(), [`${t}-coin.html`, `${t}-coin.js`, `${t}-eats.html`, `${t}-eats.js`, `${t}-owner.js`, `${t}.html`, `${t}.js`]);
+  for (const [f, v] of closed.files) { assert.equal(test.files.get(f), v, f); assert.ok(!v.includes(t) && !/^(pad|eats)\./.test(f) && !/\/eats\b|MORPH Eats/.test(v), f); }
   assert.ok(!test.out.includes(t), "its name isn't in the build log"); assert.ok(!/v-morph|Customize launch/.test(closed.files.get("launch.html")));
   // the private pages never hand their own address to a wallet's site; the public ones still offer to open there
-  for (const f of [`${t}.js`, `${t}-coin.js`, `${t}-owner.js`]) assert.ok(!/phantom\.app\/ul|solflare\.com\/ul/.test(test.files.get(f)), f);
+  for (const f of [`${t}.js`, `${t}-coin.js`, `${t}-owner.js`, `${t}-eats.js`]) assert.ok(!/phantom\.app\/ul|solflare\.com\/ul/.test(test.files.get(f)), f);
   assert.match(closed.files.get("app.js"), /phantom\.app\/ul\/browse/); assert.match(closed.files.get("launch.js"), /solflare\.com\/ul/);
   // web3.js: our own copy of the published file, on every page that uses it, ahead of the page's script; nothing from another site
   const lib = readFileSync(join(root, "node_modules/@solana/web3.js/lib/index.iife.min.js"), "utf8"); assert.equal(test.files.get("web3.js"), lib);
@@ -113,9 +113,11 @@ test("the build: the public site is byte for byte the closed one; the two test p
     const tags = [...v.matchAll(/<script\b[^>]*\ssrc="([^"]+)"/g)].map((x) => x[1]); assert.ok(tags.every((x) => /^\/[^/]/.test(x)), `${f}: ${tags}`);
     const page = tags.findIndex((x) => users.includes(x.slice(1).split("?")[0]) && !/^\/(atlas|discover|coins)\.js/.test(x)); if (page >= 0) assert.match(tags.slice(0, page).join(" "), /\/web3\.js\?v=[0-9a-f]{10}/, f);
   }
+  // open: a page and a menu entry for everyone, without the owner's button
+  const open = make({ MORPH_EATS_OPEN: "1", MORPH_PAD_TEST_WALLETS: "" }).files; assert.ok(open.has("eats.html") && /"\/eats"/.test(open.get("menu.js"))); assert.ok(!/Feed MORPH/.test(open.get("eats.js")) && ![...open.keys()].some((f) => f.startsWith("t-")));
   writeFileSync(build, readFileSync(build, "utf8").replace('WEB3_SHA384 = "D', 'WEB3_SHA384 = "E')); assert.throws(() => make({}), /isn't the file this site was checked with/, "any other file stops the build");
   for (const f of [`${t}.html`, `${t}-coin.html`]) { const h = test.files.get(f); assert.match(h, /name="robots" content="noindex"/); assert.ok(!/href="\/(pad|launch)"/.test(h), "its links stay inside"); }
-  assert.match(test.files.get(`${t}.html`), /v-morph/); assert.ok(test.files.get(`${t}.html`).includes(`/${t}-owner.js`)); for (const v of closed.files.values()) assert.ok(!/morph-owner|Upgrade the graduation/.test(v)); assert.ok(test.files.get(`${t}.js`).includes(t) && test.files.get(`${t}-coin.js`).includes(t));
+  assert.match(test.files.get(`${t}.html`), /v-morph/); assert.match(test.files.get(`${t}-owner.js`), /Feed MORPH/); assert.match(test.files.get(`${t}-eats.js`), /Feed MORPH/); assert.match(test.files.get(`${t}-eats.html`), /name="robots" content="noindex"/); assert.ok(test.files.get(`${t}.html`).includes(`/${t}-owner.js`)); for (const v of closed.files.values()) assert.ok(!/morph-owner|Upgrade the graduation/.test(v)); assert.ok(test.files.get(`${t}.js`).includes(t) && test.files.get(`${t}-coin.js`).includes(t));
 });
 test("a slow confirmation is told apart from a failure, and keeps its signature", async () => {
   const { waitConfirmed } = await import("../site/wallet-core.mjs"), real = globalThis.fetch, sig = "5".repeat(88); after(() => { globalThis.fetch = real; });
