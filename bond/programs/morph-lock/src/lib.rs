@@ -37,7 +37,7 @@ use anchor_spl::token_interface::{
     transfer_checked, Mint, TokenAccount, TokenInterface, TransferChecked,
 };
 
-declare_id!("Lock111111111111111111111111111111111111111");
+declare_id!("G7KseUgHNWS49LvsJfhQbKsS3tLaNLUbQwsqCSUiUBkH"); // live on mainnet (lock-mainnet.json)
 
 declare_program!(dlmm_lock);
 pub use dlmm_lock as dlmm;
