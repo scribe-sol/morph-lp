@@ -10,7 +10,7 @@ export const GRAD_PDA = "5M6zFGk9Le63RVXPRYA2aTVonUJwa2o6mfUvmbg32298";
 export const LOCK_POOL = Object.freeze({ preset: "Ak1mPM231mXP9e7GKNBdoSpyZRQ5nSpWuA2LH5xZKop2", binStep: 400, feeBps: 100, filterSecs: 60, rentSol: 0.035, startPrice: (t) => t.gradCapSol / SUPPLY });
 /** Optional address lookup table with Morph's own fixed accounts: with it a launch, its first buy and its lock pool fit in one
  *  transaction. Made once, frozen, by the owner on the private test page (morphowner.mjs). Empty or unreadable: the first buy follows as a trade of its own. */
-export const LOOKUP_TABLE = "";
+export const LOOKUP_TABLE = "9vUN2AquzVDRnqdrmQkJNjQtMbxUwHFhN1t2L65TcdYF";
 export const PAD_READY = !!(GRAD_PROGRAM && GRAD_PDA && LOCK_POOL.preset);
 export const SUPPLY = 1_000_000_000;
 
