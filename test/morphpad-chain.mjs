@@ -13,8 +13,8 @@ registerHooks({
   resolve: (s, c, next) => s === "@netlify/blobs" ? { url: "test:blobs", shortCircuit: true } : next(s, c),
   load: (u, c, next) => {
     if (u === "test:blobs") return { format: "module", shortCircuit: true, source: `const m = globalThis.__blobs; let n = 0;
-      export const getStore = () => ({ async get(k, o) { const x = m.get(k); return x ? (o?.type === "json" ? JSON.parse(x.v) : x.v) : null; }, async getWithMetadata(k) { const x = m.get(k); return x ? { data: JSON.parse(x.v), etag: x.e } : null; },
-        async set(k, v) { m.set(k, { v, e: "e" + ++n }); }, async setJSON(k, v, o = {}) { const x = m.get(k); if ((o.onlyIfNew && x) || (o.onlyIfMatch && x?.e !== o.onlyIfMatch)) return { modified: false }; m.set(k, { v: JSON.stringify(v), e: "e" + ++n }); return { modified: true }; },
+      export const getStore = () => ({ async get(k, o) { const x = m.get(k); return x ? (o?.type === "json" ? JSON.parse(x.v) : x.v) : null; }, async getWithMetadata(k, o) { const x = m.get(k); return x ? { data: o?.type === "json" ? JSON.parse(x.v) : x.v, etag: x.e, metadata: x.md } : null; },
+        async set(k, v, o) { m.set(k, { v, e: "e" + ++n, md: o?.metadata }); }, async setJSON(k, v, o = {}) { const x = m.get(k); if ((o.onlyIfNew && x) || (o.onlyIfMatch && x?.e !== o.onlyIfMatch)) return { modified: false }; m.set(k, { v: JSON.stringify(v), e: "e" + ++n, md: o.metadata }); return { modified: true }; },
         async delete(k) { m.delete(k); }, async list({ prefix }) { return { blobs: [...m.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key })) }; } });` };
     const r = next(u, c);
     return u.endsWith("/morphterms.mjs") ? { ...r, source: String(r.source).replace(/GRAD_PROGRAM = "[^"]*"/, `GRAD_PROGRAM = "${PROGRAM}"`).replace(/GRAD_PDA = "[^"]*"/, `GRAD_PDA = "${PDA}"`).replace(/LOOKUP_TABLE = "[^"]*"/, `LOOKUP_TABLE = "${TABLE}"`) } : r;
@@ -26,10 +26,11 @@ const chain = new Map(), sent = [], SYS = "11111111111111111111111111111111", TO
 /** What a test may change: the wallet's balance, whether a send is refused, what the creator holds (null: can't be read). */
 const sim = { lamports: 10e9, failSend: false, held: [] };
 const wire = (a) => (a ? { owner: a.owner, lamports: a.lamports ?? 1e6, executable: false, rentEpoch: 0, data: [a.data.toString("base64"), "base64"] } : null), ctx = (value) => ({ context: { slot: 5 }, value });
+const CLOCK = Buffer.alloc(40); CLOCK.writeBigInt64LE(1_000n, 32); chain.set("SysvarC1ock11111111111111111111111111111111", { owner: "Sysvar1111111111111111111111111111111111111", data: CLOCK });
 const RPC = {
-  getLatestBlockhash: () => ctx({ blockhash: SYS, lastValidBlockHeight: 9 }), getBalance: () => ctx(sim.lamports), getEpochInfo: () => ({ epoch: 1, slotIndex: 0, slotsInEpoch: 1, absoluteSlot: 1 }), getRecentPrioritizationFees: () => [], getSlot: () => 5, getTokenAccountsByOwner: () => { if (!sim.held) throw new Error("busy"); return ctx(sim.held.map((h) => ({ pubkey: SYS, account: wire({ owner: TOKEN, data: Buffer.concat([Buffer.alloc(64), Buffer.from(new BigUint64Array([h]).buffer), Buffer.alloc(93)]) }) }))); }, getBlockTime: () => 1_000,
+  getLatestBlockhash: () => ctx({ blockhash: SYS, lastValidBlockHeight: 9 }), getBalance: () => ctx(sim.lamports), getEpochInfo: () => ({ epoch: 1, slotIndex: 0, slotsInEpoch: 1, absoluteSlot: 1 }), getRecentPrioritizationFees: () => [], getSlot: () => 5, getTokenAccountsByOwner: () => { if (!sim.held) throw new Error("busy"); return ctx(sim.held.map((h) => ({ pubkey: SYS, account: wire({ owner: TOKEN, data: Buffer.concat([Buffer.alloc(64), Buffer.from(new BigUint64Array([h]).buffer), Buffer.alloc(93)]) }) }))); }, getBlockTime: ([n]) => { throw new Error(`Block not available for slot ${n}`); }, // (as mainnet often answers for the newest one)
   getAccountInfo: ([k]) => ctx(wire(chain.get(k))), getMultipleAccounts: ([ks]) => ctx(ks.map((k) => wire(chain.get(k)))),
-  getProgramAccounts: ([p, o]) => [...chain].filter(([, a]) => a.owner === p && o.filters.every((f) => Buffer.from(bs(f.memcmp)).equals(a.data.subarray(f.memcmp.offset, f.memcmp.offset + bs(f.memcmp).length)))).map(([pubkey, a]) => ({ pubkey, account: wire(a) })),
+  getProgramAccounts: ([p, o]) => [...chain].filter(([, a]) => a.owner === p && o.filters.every((f) => f.dataSize ? a.data.length === f.dataSize : Buffer.from(bs(f.memcmp)).equals(a.data.subarray(f.memcmp.offset, f.memcmp.offset + bs(f.memcmp).length)))).map(([pubkey, a]) => ({ pubkey, account: wire(a) })),
   simulateTransaction: ([b64, o]) => { const t = VersionedTransaction.deserialize(Buffer.from(b64, "base64")); return ctx({ err: null, logs: [], accounts: o.accounts && o.accounts.addresses.map((k, i) => wire(i ? configFrom(t) : { owner: SYS, lamports: sim.lamports - 5e7, data: Buffer.alloc(0) })) }); },
   sendTransaction: ([b64]) => { if (sim.failSend) throw new Error("Transaction simulation failed: test"); sent.push(b64); return "1".repeat(64); },
 };
@@ -44,7 +45,7 @@ let ip = 0;
 const post = (b, f = "morph-launch") => fn(f, new Request("https://x/api", { method: "POST", headers: { "x-nf-client-connection-ip": `9.9.9.${++ip}` }, body: JSON.stringify(b) }));
 const rq = createRequire(import.meta.url), { BorshAccountsCoder } = rq("@coral-xyz/anchor"), conn = await dl.connection(), dbc = pad.client(conn).state.program;
 /** An account as its program stores it. fill: every field we don't name is zero. */
-const encode = (coder, name, obj) => { const x = coder.accountLayouts.get(name), b = Buffer.alloc(4000), n = x.layout.encode(obj, b); return Buffer.concat([Buffer.from(x.discriminator), b.subarray(0, n)]); };
+const encode = (coder, name, obj, size = 4000) => { const x = coder.accountLayouts.get(name), b = Buffer.alloc(size), n = x.layout.encode(obj, b); return Buffer.concat([Buffer.from(x.discriminator), b.subarray(0, n)]); };
 const blank = (coder, name, size) => { const d = Buffer.alloc(size); Buffer.from(coder.accountLayouts.get(name).discriminator).copy(d); return coder.decode(name, d); };
 const C = dbc.coder.accounts;
 /** What the curve program stores for a config made with these parameters. */

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import BN from "bn.js";
-import { apart, credit, decodeGrad, notNow, ownKey, readCfg, rightBin, room, spend } from "../keeper-src/gradbot.mjs";
+import { apart, credit, decodeGrad, hideRpc, notNow, ownKey, plain, readCfg, rightBin, room, spend } from "../keeper-src/gradbot.mjs";
 
 const Q = 2 ** 64, price = 1.04 ** -199.5 * Q, now = 1_000_000;
 const pair = (activeId = -200, ref = activeId, last = 1) => ({ activeId, binStep: 400, vParameters: { indexReference: ref, lastUpdateTimestamp: new BN(last) } });
@@ -56,6 +56,13 @@ test("settings: the RPC from another program's file, and no piece of either file
   assert.match(fails(), /can't be opened/); put("settings.json", '{"rpc":"https://x.y/?api-key=SECRET" "pool"'); assert.match(fails(), /can't be read/);
   put("settings.json", Buffer.from('\ufeff{"rpc":"https://x.y/?api-key=SECRET","pool":"z"}').toString()); assert.equal(readCfg(dir).cfg.rpc, "https://x.y/?api-key=SECRET"); assert.equal(readCfg(dir).missing.length, 0);
   put("gradbot.json", '{"rpc":"https://x.y/?api-key=SECRET",}'); assert.match(fails(), /can't be read/); put("gradbot.json", { rpc: "x.y/SECRET" }); assert.match(fails(), /https/); put("gradbot.json", { program: "SECRET" }); assert.match(fails(), /isn't an address/);
+});
+test("the log: a busy RPC in plain words, and no part of the RPC's address however it's quoted", () => {
+  assert.equal(plain('failed to get info: Error: 429 Too Many Requests:  {"jsonrpc":"2.0","error":{"code":429,\n"message":"x"}}\r\n'), "failed to get info: Error: the RPC is busy (too many requests)");
+  assert.equal(plain('503 Service Unavailable: <html>\nx</html>'), "the RPC had a problem (503)"); assert.equal(plain('429 : {"a":1}'), "the RPC is busy (too many requests)");
+  const own = 'A coin needs 0.429 SOL: {"Custom":4290} at 12:05'; assert.equal(plain(own), own);
+  hideRpc("https://My-Node.rpc.example/v2/PATHKEY123/?api-key=QUERY%2FKEY9&x=1");
+  for (const m of ["getaddrinfo ENOTFOUND my-node.rpc.example", "bad key PATHKEY123", "bad key QUERY/KEY9", "at https://My-Node.rpc.example/v2/PATHKEY123/?api-key=QUERY%2FKEY9&x=1"]) assert.ok(!/node|PATHKEY|KEY9/i.test(plain(m)), plain(m));
 });
 test("the folder for a PC: one file that runs with plain node, a start file that restarts it, and what each exit means", async () => {
   const { pack, startFile } = await import("../scripts/gradbot-pack.mjs"), dir = join(mkdtempSync(join(tmpdir(), "gradbot-")), "Bot (1)"), prog = "morph-graduation-bot.mjs"; mkdirSync(dir);

@@ -121,10 +121,11 @@ test("who can change the graduation program is read from chain; the preset is ch
   set({ filterPeriod: 10 }); await assert.rejects(pad.buildLockPool(conn, { payer: me.publicKey, mint: me.publicKey, priceSol: 1e-7 }), /preset/); chain.set(PRESET, keep);
 });
 test("sent: recorded and listed with its own numbers; a refused one isn't; another person's or a changed launch is refused", async () => {
-  m.clear(); const mint = stock(2001), key = newConfig({ gradCapSol: 600, feeBps: 200 }), r = await post({ ...coin, config: key, devBuySol: 1 }); assert.equal(r.mint, mint, r.error);
+  m.clear(); const mint = stock(2001), key = newConfig({ gradCapSol: 600, feeBps: 200 }), prepare = () => post({ ...coin, config: key, devBuySol: 1 }); let r = await prepare(); assert.equal(r.mint, mint, r.error);
   const signed = (who = me) => { const t = txOf(r); try { t.sign([who]); } catch { /* not a signer */ } return Buffer.from(t.serialize()).toString("base64"); };
   assert.equal((await post({ mint, signed: signed(Keypair.generate()) })).status, 400);
   sim.failSend = true; await post({ mint, signed: signed() }); sim.failSend = false; assert.equal((await mm.records()).length, 0);
+  assert.deepEqual([...m.keys()], [`free/${mint}`], "refused: its address is free again, and no picture stays"); r = await prepare(); assert.equal(r.mint, mint, r.error);
   const ok = await post({ mint, signed: signed() }); assert.equal(ok.status, 200, ok.error); assert.equal(sent.length, 1);
   assert.deepEqual((await mm.records()).map((x) => [x.mint, x.config]), [[mint, key]]);
   const list = () => fn("morph-coins", new Request("https://x/api/morph-coins")), page = () => fn("morph-coins", new Request(`https://x/api/morph-coins?mint=${mint}`));
@@ -156,5 +157,5 @@ test("a coin whose fees are too small for an Evolving Lock: no lock pool, never 
   poolAt(mint, key); await mm.addRecord({ mint, config: key, at: 1 }); chain.set(String(pad.lockPoolOf(mint)), { owner: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", data: encode(dlmmC, "lbPair", { ...blank(dlmmC, "lbPair", 1000), tokenXMint: new PublicKey(mint), tokenYMint: new PublicKey(SOL) }) });
   assert.equal((await fn("morph-coins", new Request("https://x/api/morph-coins"))).coins[0].lock, "low", "even when someone opens the pool");
   assert.match((await post({ mint, side: "lockpool", publicKey: coin.publicKey }, "morph-trade")).error, /doesn't need a lock pool/);
-  for (const l of [mt.lockLine("low"), mt.LOW_LINE]) assert.match(l, /too small to pay for a Morph Evolving Lock.*locked for good in Meteora's pool/);
+  for (const l of [mt.lockLine("low"), mt.LOW_LINE]) assert.match(l, /too small to pay for a Morph Evolving Lock.* 7 days after .*anyone can lock all of its liquidity for good in Meteora's pool/);
 });

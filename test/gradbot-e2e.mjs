@@ -61,9 +61,10 @@ const RPC = {
   },
   getSignatureStatuses: ([l]) => ctx(l.map((s) => (sigs.has(s) ? { slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" } : null))),
 };
-const srv = createServer((q, a) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => {
+let site = () => [404, { error: "Not found." }]; // the site's /api/morph-coins: closed, like before the launchpad opens
+const srv = createServer((q, a) => { let b = ""; if (q.method === "GET") { const [status, body] = site(Number(new URL(q.url, "http://x").searchParams.get("since"))); a.statusCode = status; return a.end(JSON.stringify(body)); } q.on("data", (d) => (b += d)).on("end", () => {
   const one = (x) => { try { if (!RPC[x.method]) throw new Error(`no ${x.method}`); return { jsonrpc: "2.0", id: x.id, result: RPC[x.method](x.params ?? []) }; } catch (e) { return { jsonrpc: "2.0", id: x.id, error: { code: -32002, message: e.message } }; } };
-  if (flaky && (calls = (calls * 48271 + 11) % 2147483647) / 2147483647 < flaky) { a.statusCode = calls % 2 ? 429 : 503; return a.end(`busy ${url}`); }
+  if (flaky && (calls = (calls * 48271 + 11) % 2147483647) / 2147483647 < flaky) { a.statusCode = flaky === 1 || calls % 2 ? 429 : 503; return a.end(`{"jsonrpc":"2.0","error":{"code":429,"message":"busy ${url} SECRETKEY"}}`); }
   const j = JSON.parse(b), out = JSON.stringify(Array.isArray(j) ? j.map(one) : one(j)); a.setHeader("content-type", "application/json"); a.end(out); }); });
 await new Promise((ok) => srv.listen(0, ok));
 const url = `http://localhost:${srv.address().port}/?api-key=SECRETKEY`; process.env.SOLANA_RPC_URL = url;
@@ -109,10 +110,10 @@ const unlocked = (dir, c) => Buffer.from(acc(stateOf(dir).coins[String(c.mint)].
 const locksOf = (c) => { const dev = PublicKey.findProgramAddressSync([Buffer.from("dev"), c.mint.toBuffer()], pk(P.grad))[0]; return all(P.lock, [{ memcmp: { offset: 8, bytes: dev.toBase58() } }]).map((a) => ({ address: a.address, ...decodeLock(a.data) })); };
 
 // ---------------------------------------------------------------- the bot, as its own process
-function folder(cfg, known = true) {
+function folder(cfg, known = true) { // known: not a new or lost state file
   const dir = mkdtempSync(join(tmpdir(), "gradbot-"));
   writeFileSync(join(dir, "keeper-key.txt"), bs58.encode(keeper.secretKey)); writeFileSync(join(dir, "dev-key.txt"), "never read"); writeFileSync(join(dir, "gradbot.json"), JSON.stringify({ rpc: url, program: P.grad, preset: P.preset, treasury: String(TREASURY), site: "", live: true, maxSolPerDay: 5, everySec: 1, minClaimSol: 0.005, ...cfg }));
-  if (known) writeFileSync(join(dir, "gradbot-state.json"), '{"known":true}'); // or it would take over the other tests' coins
+  if (known) writeFileSync(join(dir, "gradbot-state.json"), '{"known":true}');
   return dir;
 }
 let output = "";
@@ -239,7 +240,7 @@ if (on("m3")) {
   const c = await launch(usual), d = folder({ coins: [String(c.mint)] }); await c.fill(); wait(700); await run(d); await run(d); // registered
   flaky = 1; const b = live(d); await until(() => /This round failed/.test(b.out)); assert.equal(b.code, null);
   flaky = 0.3; wait(340); sent = []; await new Promise((r) => setTimeout(r, 25_000)); assert.equal(b.code, null, "still running"); flaky = 0;
-  await until(() => sent.length > 0); step(`an RPC that's down, then fails 3 in 10: the bot stays up and carries on (${(b.out.match(/failed|error|busy/gi) || []).length} errors)`);
+  await until(() => sent.length > 0); assert.match(b.out, /the RPC is busy \(too many requests\)/); assert.doesNotMatch(b.out, /jsonrpc|Server responded/); step(`an RPC that's down, then fails 3 in 10: the bot stays up and carries on (${(b.out.match(/failed|error|busy/gi) || []).length} errors)`);
   writeFileSync(join(d, "gradbot.lock"), JSON.stringify({ pid: 1, host: "x", id: "another copy", n: 1 })); wait(340); sent = []; await b.gone; assert.equal(b.code, 3); assert.equal(sent.length, 0); assert.match(b.out, /another copy was started/); step("another copy takes the folder: this one stops before it sends anything");
 }
 
@@ -253,8 +254,30 @@ if (on("one")) {
   const d2 = folder({ coins: [String(n.mint)] }); await run(d2); wait(60); assert.match(await run(d2), /BadTerms/); step("after the upgrade to 20: its fees still come in, and the next 1 SOL raise is refused");
 }
 
-// a lost state file: every coin with a record is found again
-if (on("lost")) { const d = folder({ live: false }, false), n = all(P.grad).filter((a) => a.data.length === 370).length; await run(d); assert.equal(Object.keys(stateOf(d).coins).length, n); step(`no state file: ${n} coins found again on chain`); }
+// R4-L3: a coin past its 5th day whose lock can't open (nobody traded; then somebody's coins in the way) holds nothing back
+if (on("l3")) {
+  const late = await launch(usual); await late.fill(); const early = folder({ coins: [String(late.mint)] }); wait(700); await run(early); wait(5.2 * DAY);
+  const young = await launch(usual); await young.fill(); wait(700); const d = folder({ coins: [String(late.mint), String(young.mint)] });
+  await drive(d, () => [late, young].every((c) => grad(d, c)?.count === 12 && offered(c))); wait(301); await young.dlmmSwap(false, 1_000 * 1e6);
+  setCfg(d, { maxSolPerDay: stateOf(d).spent / SOL + 0.18 }); // room for one lock
+  await drive(d, () => inLock(d, young), { max: 6 }); assert.equal(locksOf(late).length, 0); assert.ok(!stateOf(d).coins[String(late.mint)].hold); step("a late coin that can't open its lock holds nothing back: the newer one gets its lock");
+  setCfg(d, { maxSolPerDay: 5 }); wait(301); await late.dlmmSwap(false, 1_000 * 1e6); const p = pairOf(late).activeId, take = await late.wall(p + 3, 50_000 * 1e6); await late.dlmmSwap(true, 0.002 * SOL);
+  const out = await drive(d, (o) => /somebody's liquidity keeps the lock pool/.test(o), { max: 8 }); assert.ok(!stateOf(d).coins[String(late.mint)].hold, out); step("nor when somebody's liquidity is in the way"); await take();
+}
+
+// R4-L4: a lost state file. Only the site's coins and the ones in "coins" are taken, and the log says so while the site can't be asked
+if (on("lost")) {
+  const [ours, older, named, stranger] = [await launch(usual), await launch(usual), await launch(usual), await launch(usual)], all4 = [ours, older, named, stranger].map((c) => String(c.mint)), first = folder({ coins: all4 });
+  for (const c of [ours, older, named, stranger]) await c.fill(); wait(700); await run(first); await run(first); assert.ok(all4.every((m, i) => rec(first, [ours, older, named, stranger][i])), "all four are registered");
+  const d = folder({ live: false, coins: [String(named.mint)], site: `http://localhost:${srv.address().port}` }, false), has = () => Object.keys(stateOf(d).coins).sort();
+  let out = await run(d); assert.match(out, /can't be looked up \(the launchpad is closed\)\. .*named in "coins"/); assert.deepEqual(has(), [String(named.mint)]); assert.ok(!stateOf(d).known, "it asks again");
+  const coin = (c, at) => ({ mint: String(c.mint), pool: String(c.vpool), at }), down = (t) => (t ? [502, { error: "x" }] : [200, { coins: [coin(ours, 5e6)], next: 5e6 }]);
+  site = () => [200, { ready: true, coins: [] }]; assert.match(await run(d), /older than this bot/); assert.ok(!stateOf(d).known);
+  site = down; out = await run(d); assert.match(out, /can't be looked up \(the site answered 502\)/); assert.ok(!stateOf(d).known, "not sure about the others yet"); assert.deepEqual(has(), [ours, named].map((c) => String(c.mint)).sort());
+  const asked = []; site = (t) => { asked.push(t); return [200, t < 9e6 ? { coins: [coin(ours, 5e6)], next: 9e6 } : { coins: [coin(older, 9e6)], next: null }]; }; // two pages: the older coins are far past the newest 100
+  out = await run(d); assert.doesNotMatch(out, /looked up/); assert.ok(stateOf(d).known); assert.deepEqual(has(), [ours, older, named].map((c) => String(c.mint)).sort(), "a stranger's coin isn't taken"); assert.deepEqual(asked, [5e6 - 600_000, 9e6]); assert.equal(stateOf(d).since, 9e6);
+  site = () => [404, { error: "Not found." }]; step("no state file: named coins at once, the site's coins as soon as it answers, never a stranger's");
+}
 
 assert.ok(!output.includes("SECRETKEY") && !output.includes(bs58.encode(keeper.secretKey)), "no key or RPC URL in the log"); step("no key or RPC URL in any output: ok");
 console.log("PASS"); srv.close(); process.exit(0);

@@ -42,7 +42,7 @@ test("stock: only batches signed by the owner's key, only real addresses", async
   await assert.rejects(mm.addMints(mk([{ address: A, scalar: scalar(12345) }]), T, st), /doesn't check out/); // doesn't end in morph
   assert.equal(st.m.size, 0);
 });
-test("lease: one per wallet, never shared, let go after 10 minutes, launched ones never handed out again", async () => {
+test("lease: one per wallet, never shared, let go after 5 minutes, launched ones never handed out again", async () => {
   const st = await stocked(), o = { exists: no, st };
   const a = await mm.lease({ ...o, owner: "w1", now: T });
   assert.equal(await mm.lease({ ...o, owner: "w1", now: T + 1000 }), a);
@@ -116,7 +116,7 @@ test("lease: naming someone else's wallet doesn't touch their launch; a launch t
   await mm.dropLease(b, "w1", st2); assert.ok(!st2.m.has(`lease/${b}`) && st2.m.has(`free/${b}`));
 });
 test("trades: the fee shown is the whole fee, and the transaction never takes less than the buyer was shown", async () => {
-  const c = pad.curveConfig(), conn = { getSlot: async () => 1, getBlockTime: async () => 1_000 }, zero = new pad.BN(0);
+  const c = pad.curveConfig(), conn = { getAccountInfo: async () => { const data = Buffer.alloc(40); data.writeBigInt64LE(1_000n, 32); return { data }; } }, zero = new pad.BN(0);
   const coin = (up = 1) => ({ pool: PDA.toBase58(), cfg: { ...c, poolFees: { ...c.poolFees, dynamicFee: { initialized: 0 } }, quoteMint: pad.SOL_MINT, migrationSqrtPrice: c.curve[0].sqrtPrice }, cl: { pool: { swapQuote2: (x) => pad.client(new Connection("http://localhost:1")).pool.swapQuote2(x), swap2: async (x) => x } },
     v: { poolState: { sqrtPrice: c.sqrtStartPrice.muln(1000 * up).divn(1000), activationPoint: zero, baseReserve: new pad.BN("1000000000000000"), quoteReserve: zero, volatilityTracker: { volatilityAccumulator: zero } } } });
   const t = { side: "buy", amount: 1, slippageBps: 300 }, q = await pad.quoteTrade(conn, coin(), t);
