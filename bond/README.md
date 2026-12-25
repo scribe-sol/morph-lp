@@ -129,9 +129,9 @@ Only say there is a waiting period once these three check out.
 
 ## Known limits
 
-- **A lock is likely, not promised.** Anybody can block one for a few cents by keeping liquidity or trades between the lock pool's price and the coin's. The bot puts an empty pool back by itself and keeps trying, once a day after three locks in a row. If it never gets through, all of the liquidity is locked in Meteora's pool after 7 days.
+- **A lock is likely, not promised.** Anybody can block one for a few cents by keeping liquidity or trades between the lock pool's price and the coin's. The bot puts an empty pool back by itself and keeps trying, once a day after three locks in a row. If it never gets through, after 7 days anyone can lock all of the liquidity in Meteora's pool. The bot does that by itself, as long as it runs and has SOL.
 - Somebody who holds a lot of a coin can hold its price up for an hour, let it get its lock, and sell into it. With up to 150M coins that never pays more than selling to Meteora's pool. With 300M it can pay up to about 10% of what the curve raised, with 500M or more about 20%, and later holders lose it. Nobody else may sell during that hour. `attack_table_*` in the tests measures this.
-- A coin whose price stays above 2.5x its graduation price gets no lock while it does. After 7 days all of it is locked in Meteora's pool instead.
+- A coin whose price stays above 2.5x its graduation price gets no lock while it does. After 7 days anyone can lock all of it in Meteora's pool instead.
 - The lock needs somebody else's trade in the coin's lock pool, and at most one 4% step between that pool's price and where its last run of trades began.
 
 ## Launch terms
