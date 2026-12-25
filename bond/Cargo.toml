@@ -1,5 +1,5 @@
 [workspace]
-members = ["programs/morph-bond", "programs/morph-lock"]
+members = ["programs/morph-bond", "programs/morph-lock", "programs/morph-grad"]
 resolver = "2"
 
 [profile.release]
@@ -10,3 +10,6 @@ codegen-units = 1
 # The Evolving Lock is built for size: Solana charges rent by program size at deploy.
 [profile.release.package.morph-lock]
 opt-level = "s"
+
+[profile.release.package.morph-grad]
+opt-level = "z"
