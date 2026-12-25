@@ -69,7 +69,7 @@ Every push builds the on-chain program in GitHub Actions (`.github/workflows/bon
 
 # Graduation (morph-grad)
 
-**Status: not deployed. AI-reviewed; not reviewed by a human audit firm.**
+**Status: live on mainnet, upgradeable (`grad-mainnet.json`). AI-reviewed; not reviewed by a human audit firm.**
 
 When a launchpad coin's curve fills up, Meteora moves its liquidity into a DAMM v2 pool and gives the position to this program: 90% unlocked, 10% locked for good. The program moves the 90% into a permanent Evolving Lock, or, if that can't happen, locks it where it is. The steps are at the top of `programs/morph-grad/src/lib.rs`.
 
@@ -92,9 +92,11 @@ The keeper has a wallet of its own, made by the graduation bot (`keeper-src/grad
 - `min_raise_sol`: the smallest raise that build accepts. 20 for the public. The first deploy can use 1, so one small coin can go all the way for little money. It is a constant in the program, so only an upgrade changes it. Until then anybody who writes his own config can register a 1 SOL coin too, but the bot only gives a lock to coins the site lists or that are named in its `coins`.
 - `upgrade_program`: the address of the program that is already deployed. The run then doesn't deploy: it writes the new version to a buffer, checks it byte for byte, hands the buffer to `upgrade_authority` and prints an unsigned upgrade transaction. The upgrade key is never needed in the run. The buffer costs about as much SOL as the first deploy, and all of that goes back to `refund_to` when the wallet signs.
 
+An upgrade run stops when `keeper`, `treasury`, `owner` or `upgrade_authority` isn't the one in `grad-mainnet.json`, unless its name is in the `changes` input. The program has to be the one in that file, always. Once a new version is signed, move the values under `nextVersion` up in that file: the next upgrade is compared with them.
+
 So: deploy with 1, launch one coin through the site's private test mode, name it in the bot's `coins`, and wait until its lock is sealed. Then run it again with 20 and `upgrade_program`, sign, and only then open the site.
 
-The transaction holds a blockhash that lasts about a minute, so it is made again when it gets signed: `node bond/upgrade-tx.mjs <program> <buffer> <upgrade authority> <refund_to>`, or `upgradeTx` in that file from a page that asks the wallet to sign. It checks on chain that the wallet holds both the program and the buffer, simulates the upgrade and shows the new version's sha256, which must be the one the run printed. With a Squads multisig, use its Programs page with the same buffer.
+The transaction holds a blockhash that lasts about a minute, so it is made again when it gets signed: `node bond/upgrade-tx.mjs <program> <buffer> <upgrade authority> <refund_to> <sha256>`, or `upgradeTx` in that file from a page that asks the wallet to sign. It checks on chain that the wallet holds both the program and the buffer, refuses a buffer whose sha256 isn't the one given (the run prints it) and simulates the upgrade. With a Squads multisig, use its Programs page with the same buffer.
 
 ## Upgrade key
 
@@ -122,6 +124,7 @@ Only say there is a waiting period once these three check out.
 
 - Run one copy only, and never copy its folder: two copies would each keep their own daily limit.
 - Use your own RPC. The daily limit is counted from what the RPC says a transaction costs.
+- It takes the coins the site lists and the ones named in `coins`, no others. If `gradbot-state.json` is lost while the site can't be reached or the launchpad is closed, it says so in its log and takes only the named ones until the site answers.
 - Keep a copy of `keeper-key.txt` somewhere safe. If it is lost, the program has to be upgraded to a new keeper.
 
 ## Known limits
