@@ -1,5 +1,6 @@
 name: Liquidity Bond MAINNET deploy
 # Deploys the Bond to Solana MAINNET as an immutable program (--final: no upgrade key exists afterwards).
+# morph-grad is the exception: it stays upgradeable, by `upgrade_authority` only (bond/README.md, "Upgrade key").
 # A throwaway deploy key is made inside this run and discarded with the runner. The dev funds it with just
 # enough SOL for the program rent; whatever is left (and any half-written deploy buffer) is sent back to
 # `refund_to` at the end, whether the deploy worked or not. Nobody, including this repo, can change the
@@ -8,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       crate:
-        description: 'Which program: morph-bond (Liquidity Bond) or morph-lock (Evolving Lock)'
+        description: 'Which program: morph-bond (Liquidity Bond), morph-lock (Evolving Lock) or morph-grad (Graduation)'
         required: false
         default: 'morph-bond'
       confirm:
@@ -22,6 +23,30 @@ on:
         description: 'Rehearsals only: yes = kill the upload halfway, to prove the refund step gets everything back'
         required: false
         default: 'no'
+      keeper:
+        description: 'morph-grad: the graduation bot''s own wallet (it prints the address on its first run). Never the dev wallet'
+        required: false
+        default: ''
+      treasury:
+        description: 'morph-grad: gets Morph''s half of the fees'
+        required: false
+        default: 'DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX'
+      owner:
+        description: 'morph-grad: may replace a lock''s keeper, nothing else'
+        required: false
+        default: 'DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX'
+      upgrade_authority:
+        description: 'morph-grad: who can upgrade it'
+        required: false
+        default: 'DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX'
+      min_raise_sol:
+        description: 'morph-grad: the smallest raise it accepts, in whole SOL. 20 for the public; 1 only for a first private test'
+        required: false
+        default: '20'
+      upgrade_program:
+        description: 'morph-grad: empty = a new program. Its address = write a new version for it, which upgrade_authority then signs in his own wallet'
+        required: false
+        default: ''
 permissions:
   contents: write
 jobs:
@@ -33,10 +58,21 @@ jobs:
       run:
         working-directory: bond
     env:
-      CRATE: ${{ github.event.inputs.crate == 'morph-lock' && 'morph-lock' || 'morph-bond' }}
-      SO: ${{ github.event.inputs.crate == 'morph-lock' && 'morph_lock' || 'morph_bond' }}
-      REC: ${{ github.event.inputs.crate == 'morph-lock' && 'lock-mainnet.json' || 'mainnet.json' }}
-      NAME: ${{ github.event.inputs.crate == 'morph-lock' && 'Evolving Lock' || 'Liquidity Bond' }}
+      CRATE: ${{ github.event.inputs.crate == 'morph-lock' && 'morph-lock' || (github.event.inputs.crate == 'morph-grad' && 'morph-grad' || 'morph-bond') }}
+      SO: ${{ github.event.inputs.crate == 'morph-lock' && 'morph_lock' || (github.event.inputs.crate == 'morph-grad' && 'morph_grad' || 'morph_bond') }}
+      REC: ${{ github.event.inputs.crate == 'morph-lock' && 'lock-mainnet.json' || (github.event.inputs.crate == 'morph-grad' && 'grad-mainnet.json' || 'mainnet.json') }}
+      NAME: ${{ github.event.inputs.crate == 'morph-lock' && 'Evolving Lock' || (github.event.inputs.crate == 'morph-grad' && 'Graduation' || 'Liquidity Bond') }}
+      TESTS: ${{ github.event.inputs.crate == 'morph-grad' && '--features localtest' || '' }}
+      # who may upgrade it once it's deployed: nobody, but for morph-grad
+      UPGRADE: ${{ github.event.inputs.crate == 'morph-grad' && github.event.inputs.upgrade_authority || 'none' }}
+      FINAL: ${{ github.event.inputs.crate != 'morph-grad' && '--final' || '' }}
+      # upgrade: only a buffer is written, and handed to the upgrade key's wallet with an unsigned transaction
+      MODE: ${{ github.event.inputs.crate == 'morph-grad' && github.event.inputs.upgrade_program != '' && 'upgrade' || 'new' }}
+      TARGET: ${{ github.event.inputs.upgrade_program }}
+      MIN_RAISE_SOL: ${{ github.event.inputs.min_raise_sol }}
+      KEEPER: ${{ github.event.inputs.keeper }}
+      TREASURY: ${{ github.event.inputs.treasury }}
+      OWNER: ${{ github.event.inputs.owner }}
       NET: ${{ github.event.inputs.confirm == 'MAINNET' && 'mainnet' || (github.event.inputs.confirm == 'LOCAL' && 'local' || 'devnet') }}
       RPC: ${{ github.event.inputs.confirm == 'MAINNET' && 'https://api.mainnet-beta.solana.com' || (github.event.inputs.confirm == 'LOCAL' && 'http://127.0.0.1:8899' || 'https://api.devnet.solana.com') }}
       # LOCAL lists a dead server first, so the refund step has to get past RPC errors like the ones on mainnet
@@ -45,6 +81,16 @@ jobs:
       REFUND: ${{ github.event.inputs.refund_to }}
     steps:
       - uses: actions/checkout@v4
+      - name: Addresses (morph-grad)
+        if: ${{ github.event.inputs.crate == 'morph-grad' }}
+        run: |
+          for K in KEEPER TREASURY OWNER UPGRADE $([ $MODE = new ] || echo TARGET); do
+            [[ "${!K}" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "::error::$K isn't an address"; exit 1; }
+          done
+          # the keeper's key sits on a PC and signs all day: it must not be a key that can do anything else
+          for K in TREASURY OWNER UPGRADE; do [ "$KEEPER" != "${!K}" ] || { echo "::error::the keeper needs a wallet of its own, not the $K one"; exit 1; }; done
+          [[ "$MIN_RAISE_SOL" =~ ^[0-9]{1,2}$ ]] && [ "$MIN_RAISE_SOL" -ge 1 ] && [ "$MIN_RAISE_SOL" -le 20 ] || { echo "::error::min_raise_sol has to be from 1 to 20"; exit 1; }
+          [ "$MIN_RAISE_SOL" = 20 ] || echo "::warning::This version takes raises from $MIN_RAISE_SOL SOL: for a private test only. Upgrade it to 20 before opening to anybody."
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -58,7 +104,7 @@ jobs:
       - name: Tests must pass first
         run: |
           bash fetch-deps.sh
-          cargo test -p $CRATE -- --test-threads=1
+          cargo test -p $CRATE $TESTS -- --test-threads=1
       - name: Private validator (LOCAL rehearsal only)
         if: ${{ github.event.inputs.confirm == 'LOCAL' }}
         run: |
@@ -74,13 +120,34 @@ jobs:
           solana-keygen new --no-bip39-passphrase --silent -o /tmp/deployer.json
           solana-keygen new --no-bip39-passphrase --silent -o /tmp/program.json
           echo "DEPLOYER=$(solana-keygen pubkey /tmp/deployer.json)" >> $GITHUB_ENV
-          echo "PROGRAM=$(solana-keygen pubkey /tmp/program.json)" >> $GITHUB_ENV
+          PROGRAM=$(solana-keygen pubkey /tmp/program.json)
+          if [ $MODE = upgrade ]; then
+            PROGRAM=$TARGET
+            solana program show $PROGRAM --keypair /tmp/deployer.json | tee /tmp/show.txt
+            grep -q "Authority: $UPGRADE" /tmp/show.txt || { echo "::error::$UPGRADE can't upgrade $PROGRAM"; exit 1; }
+          fi
+          echo "PROGRAM=$PROGRAM" >> $GITHUB_ENV
+          # where the loader keeps the program itself, and its SOL
+          echo "PDATA=$(solana find-program-derived-address BPFLoaderUpgradeab1e11111111111111111111111 pubkey:$PROGRAM)" >> $GITHUB_ENV
       - name: Build with the mainnet program id
         run: |
           sed -i "s/declare_id!(\"[^\"]*\")/declare_id!(\"$PROGRAM\")/" programs/$CRATE/src/lib.rs
           grep -n declare_id programs/$CRATE/src/lib.rs
+          if [ $CRATE = morph-grad ]; then
+            for K in KEEPER TREASURY OWNER; do sed -i "s/pub const $K: Pubkey = PLACEHOLDER;/pub const $K: Pubkey = pubkey!(\"${!K}\");/" programs/$CRATE/src/lib.rs; done
+            sed -i "s/pub const MIN_RAISE: u64 = 20_000_000_000;/pub const MIN_RAISE: u64 = ${MIN_RAISE_SOL}_000_000_000;/" programs/$CRATE/src/lib.rs
+            grep -nE "pub const (KEEPER|TREASURY|OWNER|PRESET|LOCK_PROGRAM|MIN_RAISE): " programs/$CRATE/src/lib.rs
+            grep -q "pub const MIN_RAISE: u64 = ${MIN_RAISE_SOL}_000_000_000;" programs/$CRATE/src/lib.rs
+            echo "GRAD_PDA=$(solana find-program-derived-address $PROGRAM string:authority)" | tee -a $GITHUB_ENV
+          fi
           cargo build-sbf --manifest-path programs/$CRATE/Cargo.toml
           ls -la target/deploy/$SO.so
+          SIZE=$(stat -c %s target/deploy/$SO.so); LEN=$SIZE
+          if [ $MODE = upgrade ]; then
+            ROOM=$(grep -oE 'Data Length: [0-9]+' /tmp/show.txt | grep -oE '[0-9]+')
+            [ "$SIZE" -le "$ROOM" ] || { echo "::error::the new version has $SIZE bytes and the program has room for $ROOM: its wallet has to extend it first"; exit 1; }
+          elif [ $CRATE = morph-grad ]; then LEN=$((SIZE + 10240)); fi   # room for a later version to be a little bigger
+          echo "LEN=$LEN" >> $GITHUB_ENV
       - name: Preflight (before asking for any SOL)
         # The deploy reads the validator list and recent blockhashes from the RPC and sends straight to the
         # validators. Check that the RPC answers those now, so a broken RPC fails here, with nothing sent yet.
@@ -103,10 +170,10 @@ jobs:
       - name: Wait for funding (send SOL to the address printed here)
         run: |
           SIZE=$(stat -c %s target/deploy/$SO.so)
-          # the program's data account is exactly the program's size (--max-len $SIZE below, plus a 45-byte header);
+          # the program's data account is --max-len $LEN below, plus a 45-byte header (an upgrade only fills a buffer);
           # the upload buffer's SOL is handed back to the deployer before that account is paid for, so this is the peak
-          NEED=$(solana rent $((SIZE + 45)) --lamports | grep -o '[0-9][0-9_]*' | tr -d _ | tail -1)
-          NEED=${NEED:-$(((SIZE + 173) * 6960))}
+          NEED=$(solana rent $((LEN + 45)) --lamports | grep -o '[0-9][0-9_]*' | tr -d _ | tail -1)
+          NEED=${NEED:-$(((LEN + 173) * 6960))}
           # + the CLI's fee check (it budgets 1.4M compute units for each of ~420 upload transactions at the price
           #   below: 420 x (5000 + 1.4M x 50000 / 1e6) lamports = ~0.032 SOL) and the program account; the rest comes back
           NEED=$((NEED + 60000000))
@@ -123,7 +190,7 @@ jobs:
             sleep 30
           done
           echo "not funded in time"; exit 1
-      - name: Deploy (immutable)
+      - name: Deploy
         id: deploy
         # Sent straight to the validators (not through the public RPC, which rate-limits a 400-transaction upload).
         # If it can't finish in 25 minutes it stops, and the next step sends everything back.
@@ -132,7 +199,7 @@ jobs:
           if [ "$FAIL" = yes ]; then
             # rehearsal of a stuck upload: kill it as soon as a half-written buffer exists, so the refund step has
             # exactly what mainnet left behind. Ends green on purpose; the run only fails if the refund fails.
-            solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --buffer /tmp/buffer.json --keypair /tmp/deployer.json --final --with-compute-unit-price 50000 &
+            solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --buffer /tmp/buffer.json --keypair /tmp/deployer.json $FINAL --with-compute-unit-price 50000 &
             PID=$!
             for i in $(seq 1 240); do
               if solana program show --buffers --keypair /tmp/deployer.json 2>/dev/null | grep -qE '^ *[1-9A-HJ-NP-Za-km-z]{32,44} '; then echo "half-written buffer exists, stopping the upload"; break; fi
@@ -144,8 +211,22 @@ jobs:
             exit 0
           fi
           export RUST_LOG=solana_rpc_client=debug   # a refused send prints the RPC's code, reason and program logs
-          SIZE=$(stat -c %s target/deploy/$SO.so)
-          # Done only when the program reads back immutable. --buffer is fixed, so a retry resumes the same buffer
+          if [ $MODE = upgrade ]; then
+            # done when the buffer reads back as this build and belongs to the upgrade key's wallet
+            for i in 1 2 3; do
+              for U in $RPCS; do
+                SHOW=$(solana program show $BUFFER --keypair /tmp/deployer.json --url $U 2>&1) || true
+                case "$SHOW" in *"Authority: $UPGRADE"*) printf '%s\n' "$SHOW"; exit 0 ;; esac
+                { solana program write-buffer target/deploy/$SO.so --buffer /tmp/buffer.json --keypair /tmp/deployer.json --url $U --max-sign-attempts 50 --with-compute-unit-price 50000 \
+                  && solana program dump $BUFFER /tmp/written.so --keypair /tmp/deployer.json --url $U && cmp target/deploy/$SO.so /tmp/written.so \
+                  && solana program set-buffer-authority $BUFFER --new-buffer-authority $UPGRADE --buffer-authority /tmp/deployer.json --keypair /tmp/deployer.json --url $U; } \
+                  || echo "::warning::attempt $i via $U failed (reason above)"
+                sleep 10
+              done
+            done
+            echo "::error::the new version isn't in a buffer of $UPGRADE after 6 attempts"; exit 1
+          fi
+          # Done only when the program reads back with the right upgrade authority (none: immutable). --buffer is fixed, so a retry resumes the same buffer
           # (only missing chunks are written) and is never paid for twice; a send refused by preflight spends nothing.
           for i in 1 2 3; do
             for U in $RPCS; do
@@ -153,35 +234,46 @@ jobs:
               SHOW=$(solana program show $PROGRAM --keypair /tmp/deployer.json --url $U 2>&1) || true
               printf '%s\n' "$SHOW" | grep -vE 'DEBUG|TRACE' | grep -E 'Authority|Error|error' | head -2 || true
               case "$SHOW" in
-                *"Authority: none"*) printf '%s\n' "$SHOW"; exit 0 ;;
-                *"Authority: $DEPLOYER"*)   # deployed, but the --final step didn't land
-                  solana program set-upgrade-authority $PROGRAM --final --upgrade-authority /tmp/deployer.json --keypair /tmp/deployer.json --url $U ;;
+                *"Authority: $UPGRADE"*) printf '%s\n' "$SHOW"; exit 0 ;;
+                *"Authority: $DEPLOYER"*)   # deployed, but not handed over (or made final) yet
+                  HAND=--final; [ "$UPGRADE" = none ] || HAND="--new-upgrade-authority $UPGRADE --skip-new-upgrade-authority-signer-check"
+                  solana program set-upgrade-authority $PROGRAM $HAND --upgrade-authority /tmp/deployer.json --keypair /tmp/deployer.json --url $U ;;
                 *)
                   solana program deploy target/deploy/$SO.so --program-id /tmp/program.json --buffer /tmp/buffer.json \
-                    --keypair /tmp/deployer.json --url $U --final --max-len $SIZE --max-sign-attempts 50 --with-compute-unit-price 50000 ;;
+                    --keypair /tmp/deployer.json --url $U $FINAL --max-len $LEN --max-sign-attempts 50 --with-compute-unit-price 50000 ;;
               esac || echo "::warning::attempt $i via $U failed (reason above)"
               sleep 10
             done
           done
-          echo "::error::$PROGRAM is not deployed and immutable after 6 attempts"; exit 1
+          echo "::error::$PROGRAM is not deployed with upgrade authority $UPGRADE after 6 attempts"; exit 1
       - name: Send everything left back
-        # Must not give up: the deploy keys only live on this runner. Keeps trying, across two RPCs, until the
-        # buffer is closed and the deployer reads back empty. An error from an RPC is never taken as "empty".
+        # Must not give up: the deploy keys only live on this runner. Keeps trying, across two RPCs, until the buffer is
+        # closed, the program is either gone or in its final hands, and the deployer reads back empty. The deployer keeps its
+        # SOL until then: closing needs it for fees. An error from an RPC is never taken as an answer.
         if: always()
         timeout-minutes: 45
         run: |
           [ -f /tmp/deployer.json ] || exit 0
+          SETTLED=0   # answers in a row that nothing is left under the throwaway key
           for i in $(seq 1 80); do
             for U in $RPCS; do
-              solana program close $BUFFER --keypair /tmp/deployer.json --recipient $REFUND --bypass-warning --url $U >/dev/null 2>&1 || true
+              K="--keypair /tmp/deployer.json --url $U"
+              solana program close $BUFFER $K --recipient $REFUND --bypass-warning >/dev/null 2>&1 || true
               # the buffer's balance, only trusted when the RPC answered: 0 = closed, never made, or used by the deploy
               BUF=$(solana balance $BUFFER --lamports --url $U 2>/dev/null | awk '{print $1}')
+              [ $MODE = new ] || [ "$BUF" = 0 ] || ! solana program show $BUFFER $K 2>/dev/null | grep -q "Authority: $UPGRADE" || BUF=0   # an upgrade's buffer, handed over
+              # the program: 0 = never deployed or closed
+              DATA=0; [ $MODE = upgrade ] || DATA=$(solana balance $PDATA --lamports --url $U 2>/dev/null | awk '{print $1}')
+              if [ -n "$DATA" ] && [ "$DATA" != 0 ]; then
+                if solana program show $PROGRAM $K 2>/dev/null | grep -q "Authority: $UPGRADE"; then DATA=0
+                else solana program close $PROGRAM $K --recipient $REFUND --bypass-warning 2>&1 | grep -vE 'DEBUG|TRACE' | tail -2 || true; fi   # never got its real authority: undo it
+              fi
               BAL=$(solana balance $DEPLOYER --lamports --url $U 2>/dev/null | awk '{print $1}')
-              echo "try $i via $U: buffer=${BUF:-?} balance=${BAL:-?}"
-              # the buffer's SOL comes back first; the deployer is emptied only once no buffer is left (closing one costs a fee)
-              if [ "$BUF" = "0" ] && [ -n "$BAL" ] && [ "$BAL" -gt 0 ] 2>/dev/null; then
+              echo "try $i via $U: buffer=${BUF:-?} program=${DATA:-?} balance=${BAL:-?}"
+              if [ -n "$BUF" ] && [ -n "$DATA" ]; then if [ "$BUF$DATA" = 00 ]; then SETTLED=$((SETTLED+1)); else SETTLED=0; fi; fi
+              if [ $SETTLED -ge 2 ] && [ -n "$BAL" ] && [ "$BAL" -gt 0 ] 2>/dev/null; then
                 solana transfer --keypair /tmp/deployer.json --allow-unfunded-recipient --fee-payer /tmp/deployer.json --url $U $REFUND ALL || true
-              elif [ "$BAL" = "0" ] && [ "$BUF" = "0" ]; then
+              elif [ $SETTLED -ge 2 ] && [ "$BAL" = "0" ]; then
                 echo "everything is back at $REFUND"
                 [ "$NET" = mainnet ] || echo "rehearsal: $REFUND now holds $(solana balance $REFUND --url $RPC 2>/dev/null)"
                 exit 0
@@ -189,13 +281,27 @@ jobs:
               sleep 10
             done
           done
-          echo "::error::could not confirm the refund; the deployer was $DEPLOYER"; exit 1
+          echo "::error::could not confirm the refund; the deployer was $DEPLOYER, the program $PROGRAM, the buffer $BUFFER"; exit 1
+      - name: Upgrade transaction (for the upgrade key's wallet to sign)
+        if: ${{ always() && steps.deploy.outcome == 'success' && github.event.inputs.crate == 'morph-grad' && github.event.inputs.upgrade_program != '' }}
+        run: |
+          set -o pipefail
+          sha256sum target/deploy/$SO.so
+          (cd .. && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
+          echo "::notice title=New version ready::buffer $BUFFER, program $PROGRAM. $UPGRADE signs the upgrade; its SOL goes back to $REFUND"
+          # the one printed here shows that it works; it is made again when it gets signed (a blockhash lasts about a minute)
+          SOLANA_RPC_URL=$RPC node upgrade-tx.mjs $PROGRAM $BUFFER $UPGRADE $REFUND | tee -a ${GITHUB_STEP_SUMMARY:-/dev/null}
       - name: Record it
-        # recorded whenever the deploy step confirmed an immutable program, even if the refund step timed out
+        # recorded whenever the deploy step confirmed the program, even if the refund step timed out
         if: ${{ always() && steps.deploy.outcome == 'success' && github.event.inputs.confirm == 'MAINNET' }}
         run: |
           SHA=$(sha256sum target/deploy/$SO.so | cut -d' ' -f1)
-          printf '{\n  "cluster": "mainnet-beta",\n  "programId": "%s",\n  "deployedAt": "%s",\n  "commit": "%s",\n  "sha256": "%s",\n  "upgradeable": false,\n  "review": "AI-reviewed (see bond/README.md). Not reviewed by a human audit firm."\n}\n' "$PROGRAM" "$(date -u +%FT%TZ)" "$GITHUB_SHA" "$SHA" > $REC
+          [ $MODE = upgrade ] || printf '{\n  "cluster": "mainnet-beta",\n  "programId": "%s",\n  "deployedAt": "%s",\n  "commit": "%s",\n  "sha256": "%s",\n  "upgradeable": false,\n  "review": "AI-reviewed (see bond/README.md). Not reviewed by a human audit firm."\n}\n' "$PROGRAM" "$(date -u +%FT%TZ)" "$GITHUB_SHA" "$SHA" > $REC
+          if [ $MODE = upgrade ]; then   # not on chain until the wallet signs
+            jq --arg b "$BUFFER" --arg c "$GITHUB_SHA" --arg h "$SHA" --argjson m "$MIN_RAISE_SOL" --arg k "$KEEPER" --arg t "$TREASURY" --arg o "$OWNER" --arg s "$REFUND" '. + {nextVersion: {buffer: $b, commit: $c, sha256: $h, minRaiseSol: $m, keeper: $k, treasury: $t, owner: $o, refundTo: $s}}' $REC > /tmp/rec.json && mv /tmp/rec.json $REC
+          elif [ $CRATE = morph-grad ]; then
+            jq --arg u "$UPGRADE" --arg k "$KEEPER" --arg t "$TREASURY" --arg o "$OWNER" --arg a "$GRAD_PDA" --argjson m "$MIN_RAISE_SOL" '. + {upgradeable: true, upgradeAuthority: $u, keeper: $k, treasury: $t, owner: $o, authorityPda: $a, minRaiseSol: $m}' $REC > /tmp/rec.json && mv /tmp/rec.json $REC
+          fi
           cat $REC
           git checkout programs/$CRATE/src/lib.rs
           git config user.name "morph-bond"
