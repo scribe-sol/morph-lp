@@ -31,17 +31,22 @@
 textarea{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:100%;min-height:90px;resize:vertical}
 .drop{display:flex;gap:14px;align-items:center;border:1px dashed var(--line);border-radius:10px;padding:12px;background:var(--card);cursor:pointer}
 .drop img{width:72px;height:72px;border-radius:10px;object-fit:cover;background:var(--bg)}
+.drop img.wide{width:168px;height:56px}
+@media(max-width:560px){.drop img.wide{width:120px;height:40px}}
+.drop img:not([src]){display:none}
 .drop span{font-size:14px;color:var(--mute)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
 .card h3{margin-bottom:8px}
 .steps{margin:0;padding-left:20px;color:var(--mute);font-size:15px}
-.steps li{margin:6px 0}
+.steps li{margin:6px 0;overflow-wrap:anywhere}
 #log{font-size:14px;margin-top:12px}
 #log div{padding:3px 0}
 .err{color:var(--bad)}
 .ok{color:var(--acc)}
+#custom small.err{display:block;min-height:0;margin-top:4px;font-size:14px}#custom .row2{align-items:start;margin-bottom:14px}
 .venues{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
-@media(max-width:560px){.venues{grid-template-columns:minmax(0,1fr)}}
+<!--pad-->.venues:has(#padvenue:not([hidden])){grid-template-columns:repeat(2,minmax(0,1fr))}
+<!--/pad-->@media(max-width:560px){.venues<!--pad-->,.venues:has(#padvenue:not([hidden]))<!--/pad-->{grid-template-columns:minmax(0,1fr)}}
 .venues label{display:flex;gap:10px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--card);cursor:pointer;font-weight:500;margin:0}
 .venues input{accent-color:var(--acc);width:auto}
 .venues label:has(input:checked){border-color:var(--acc)}
@@ -63,7 +68,7 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
     <form class="form" id="f" autocomplete="off">
       <div>
         <label>Where to launch</label>
-        <div class="venues"><label><input type="radio" name="venue" value="pump" id="v-pump" checked> pump.fun</label><label><input type="radio" name="venue" value="launchlab" id="v-ll"> Raydium LaunchLab</label><label><input type="radio" name="venue" value="stonkfun" id="v-sf"> StonkFun</label></div>
+        <div class="venues"><!--pad--><label id="padvenue" hidden><input type="radio" name="venue" value="morph" id="v-morph"> Morph Liquidity</label><!--/pad--><label><input type="radio" name="venue" value="pump" id="v-pump" checked> pump.fun</label><label><input type="radio" name="venue" value="launchlab" id="v-ll"> Raydium LaunchLab</label><label><input type="radio" name="venue" value="stonkfun" id="v-sf"> StonkFun</label></div>
         <div id="venuenote"></div>
       </div>
       <input id="quote" type="hidden" value="SOL"><div id="quoterow" hidden></div>
@@ -77,16 +82,33 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
         <label class="drop" for="img"><img id="preview" alt=""><span id="imgnote">Choose a square PNG, JPG, GIF or WebP, under 4 MB</span></label>
         <input id="img" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
       </div>
-      <details class="more"><summary>Links and first buy (optional)</summary><div>
+      <!--pad--><div id="bannerrow" hidden>
+        <label>Banner (optional)</label>
+        <label class="drop" for="banner"><img id="bannerpreview" class="wide" alt=""><span id="bannernote">A wide picture for the top of your coin's page. 1500 x 500 fits best</span></label>
+        <input id="banner" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+      </div><!--/pad-->
       <div class="row2">
-        <div><label for="twitter">X / Twitter (optional)</label><input id="twitter" type="text" placeholder="https://x.com/…"></div>
-        <div><label for="telegram">Telegram (optional)</label><input id="telegram" type="text" placeholder="https://t.me/…"></div>
+        <div><label for="website">Website (optional)</label><input id="website" type="text" maxlength="200" placeholder="https://…"></div>
+        <div><label for="twitter">X / Twitter (optional)</label><input id="twitter" type="text" maxlength="200" placeholder="https://x.com/…"></div>
       </div>
+      <details class="more"><summary>Telegram and first buy (optional)</summary><div>
       <div class="row2">
-        <div><label for="website">Website (optional)</label><input id="website" type="text" placeholder="https://…"></div>
+        <div><label for="telegram">Telegram (optional)</label><input id="telegram" type="text" maxlength="200" placeholder="https://t.me/…"></div>
         <div><label for="devbuy">Your first buy, in SOL (optional)</label><input id="devbuy" type="number" min="0" max="50" step="0.01" value="0"></div>
       </div>
       </div></details>
+      <!--pad--><details class="more" id="custom" hidden><summary>Customize launch</summary><div>
+      <div class="row2">
+        <div><label for="t-startCapSol">Opening market cap, in SOL</label><input id="t-startCapSol" type="number" min="0" step="any" inputmode="decimal"><small class="err" id="e-startCapSol"></small></div>
+        <div><label for="t-gradCapSol">Graduation market cap, in SOL</label><input id="t-gradCapSol" type="number" min="0" step="any" inputmode="decimal"><small class="err" id="e-gradCapSol"></small></div>
+        <div><label for="t-feeBps">Trading fee, in %</label><input id="t-feeBps" type="number" min="0" step="any" inputmode="decimal"><small class="err" id="e-feeBps"></small></div>
+        <div><label for="t-openFeeBps">Opening fee against snipers, in %</label><input id="t-openFeeBps" type="number" min="0" step="any" inputmode="decimal"><small class="err" id="e-openFeeBps"></small></div>
+        <div><label for="t-openSec">Opening fee lasts, in seconds</label><input id="t-openSec" type="number" min="0" step="1" inputmode="numeric"><small class="err" id="e-openSec"></small></div>
+      </div>
+      <p class="small" id="lowfee" hidden></p>
+      <button class="btn soft" type="button" id="t-reset">Back to the defaults</button>
+      </div></details>
+      <p class="small mute" id="means" hidden></p><!--/pad-->
       <div><button class="btn primary" id="go" type="submit">Launch on pump.fun</button></div>
       <div id="log"></div>
     </form>
@@ -101,20 +123,21 @@ select{font:16px/1.4 Geist,sans-serif;padding:10px 14px;border-radius:8px;border
       <h3>What happens</h3>
       <ol class="steps">
         <li>Your image and details are stored on this site at a permanent link, which the coin points to.</li>
-        <li>A new coin address is created in your browser, and the launch transaction is built.</li>
+        <li>Your coin gets a new address<!--pad--><span class="ifpad" hidden> (on Morph Liquidity, one that ends in "morph")</span><!--/pad-->, and the launch transaction is built.</li>
         <li>Your wallet shows the transaction. Nothing happens until you approve it. Creating a coin costs a small SOL fee, plus your first buy if you set one.</li>
-        <li>The coin trades on its launchpad's curve (pump.fun or LaunchLab). This page then shows your next steps: add Morph liquidity, run it 24/7, and lock liquidity once someone has traded in the pool.</li>
+        <li>The coin trades on its launchpad's curve.<!--pad--><span class="ifpad" hidden> Morph Liquidity coins trade on the <a href="/pad">Morph launchpad</a>.</span><!--/pad--> This page then shows your next steps: add Morph liquidity, run it 24/7, and lock liquidity once someone has traded in the pool.</li>
       </ol>
     </div>
     <details class="more"><summary>Good to know</summary><ol class="steps">
+        <!--pad--><li class="ifpad" id="padterms" hidden></li><!--/pad-->
         <li>pump.fun launches are built by PumpPortal, a third-party pump.fun API, which charges a small fee on the first buy. LaunchLab launches are built with Raydium's own SDK; LaunchLab takes its usual platform and protocol fees.</li>
-        <li>Morph can't change a launchpad's own curve or the pool it graduates into. It adds a Meteora pool next to them.</li>
+        <li>Morph can't change another launchpad's curve or the pool it graduates into. It adds a Meteora pool next to them.</li>
         <li>Coins can lose all their value. Only spend what you can afford to lose.</li>
       </ol></details>
   </aside>
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice</span><span><a href="/app">App</a> · <a href="/docs">Docs</a></span></div></footer>
-<script src="https://unpkg.com/@solana/web3.js@1.99.0/lib/index.iife.min.js"></script>
+<script src="/web3.js"></script>
 <script src="/launch.js"></script>
 <script src="/menu.js" defer></script>
 </body>

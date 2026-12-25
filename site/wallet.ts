@@ -51,6 +51,7 @@ export async function findProvider(waitMs = 3000, name = "") {
   return p;
 }
 
+declare const __PRIVATE_PAGE__: boolean; // site/build.ts: true on the private test pages, whose address must not be handed to another site
 const isMobile = () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
 /** Connect, or explain why not. Returns the provider and its address, or null. use: the wallet to ask, if already known. */
@@ -59,7 +60,7 @@ export async function connectWallet(use?: any): Promise<Conn | null> {
   if (!p) {
     const here = encodeURIComponent(location.href), ref = encodeURIComponent(location.origin);
     toast(isMobile()
-      ? `No wallet in this browser. <a href="https://phantom.app/ul/browse/${here}?ref=${ref}">Open Morph inside Phantom</a> or <a href="https://solflare.com/ul/v1/browse/${here}?ref=${ref}">Solflare</a>.`
+      ? typeof __PRIVATE_PAGE__ !== "undefined" && __PRIVATE_PAGE__ ? "No wallet in this browser. Copy this page's address and open it in your wallet app's own browser." : `No wallet in this browser. <a href="https://phantom.app/ul/browse/${here}?ref=${ref}">Open Morph inside Phantom</a> or <a href="https://solflare.com/ul/v1/browse/${here}?ref=${ref}">Solflare</a>.`
       : `No Solana wallet found in this browser. Install <a href="https://phantom.app/download" target="_blank" rel="noopener">Phantom</a> or <a href="https://solflare.com/download" target="_blank" rel="noopener">Solflare</a>, then reload this page. (Claude's built-in browser can't use wallet extensions; open Morph in your own Chrome.)`, "err", 15000);
     return null;
   }
