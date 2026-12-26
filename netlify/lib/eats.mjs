@@ -11,6 +11,7 @@ import bs58 from "bs58";
 import { MEMO_ID, TOKEN22_ID, TOKEN_ID, ixDisc } from "./bond.mjs";
 import { burnIx } from "./burn.mjs";
 import { DLMM, HttpError, LBCLMM_PROGRAM_IDS, capCompute, livePriority, oneComputeBudget, snapCompute, withPriority } from "./dlmm.mjs";
+import { cleanErrorText } from "./errtext.mjs";
 import { GRAD_PROGRAM } from "./morphterms.mjs";
 import { TEST_KEY } from "./morphtest.mjs";
 import { fitCompute } from "./rebalance.mjs";
@@ -91,11 +92,32 @@ export async function change(store, fn) {
 }
 // (the last buy built is settled by the one that is exactly it; any other leaves it waiting)
 const withEat = (doc, eat) => (doc.eats.some((x) => x.sig === eat.sig) ? null : { ...doc, eats: [...doc.eats, eat].sort((a, b) => a.slot - b.slot), pending: doc.pending && eat.sol === doc.pending.sol && eat.burned === doc.pending.burned ? null : doc.pending });
-const TX = { maxSupportedTransactionVersion: 0, commitment: "confirmed" };
+const TX = { maxSupportedTransactionVersion: 1, commitment: "confirmed" }; // (the newest version @solana/web3.js 1.99 can decode)
+/** Whether a transaction in a format we can't decode is surely none of ours: the treasury didn't sign it, and its SOL, ordinary and
+ *  wrapped together, didn't drop. Every buy needs its signature. If it paid in a fee, that isn't counted: the budget is then too
+ *  small, never too big. Anything missing from the answer means no. */
+export function surelyForeign(r, e = EATS) {
+  const m = r?.transaction?.message, keys = [...(m?.accountKeys ?? []), ...(r?.meta?.loadedAddresses?.writable ?? []), ...(r?.meta?.loadedAddresses?.readonly ?? [])], signers = m?.header?.numRequiredSignatures, { preBalances: a, postBalances: b } = r?.meta ?? {};
+  if (!keys.every((k) => typeof k === "string") || !(signers >= 1) || !Array.isArray(a) || a.length !== keys.length || b?.length !== keys.length || !keys.includes(ata(e.treasury, WSOL))) return false;
+  const mine = keys.flatMap((k, i) => (k === e.treasury || k === ata(e.treasury, WSOL) ? [i] : [])), sum = (l) => mine.reduce((n, i) => n + l[i], 0);
+  return !keys.slice(0, signers).includes(e.treasury) && sum(b) >= sum(a);
+}
+/** One transaction, null when Solana doesn't have it, { foreign: true } for one in a future format that is surely none of ours. */
+async function fetchOne(conn, sig, e) {
+  try { return await conn.getTransaction(sig, TX); } catch (first) {
+    // refused, or not understood here: the plain answer, whatever its version, is enough to tell whether it can be ours.
+    // A format we do know only failed to arrive (it may be a fee): asked once more, never passed over
+    const r = await conn._rpcRequest("getTransaction", [sig, { ...TX, maxSupportedTransactionVersion: 255, encoding: "json" }]).catch(() => null);
+    if (r?.result?.version > TX.maxSupportedTransactionVersion) { if (surelyForeign(r.result, e)) return { foreign: true }; }
+    else { const again = await conn.getTransaction(sig, TX).catch(() => null); if (again) return again; }
+    console.error("eats: unreadable transaction", sig, cleanErrorText(first?.message ?? first, 300));
+    throw new HttpError(503, "One of the wallet's transactions can't be read right now, so nothing can be bought until it can. Try again in a minute.");
+  }
+}
 /** Transactions by signature, or an error: one that can't be read is never counted as empty. */
-async function fetchAll(conn, sigs) {
+async function fetchAll(conn, sigs, e) {
   const out = [];
-  for (let i = 0; i < sigs.length; i += 10) out.push(...(await Promise.all(sigs.slice(i, i + 10).map((s) => conn.getTransaction(s, TX)))));
+  for (let i = 0; i < sigs.length; i += 10) out.push(...(await Promise.all(sigs.slice(i, i + 10).map((s) => fetchOne(conn, s, e)))));
   if (out.some((t) => !t)) throw new HttpError(503, "Solana didn't return every transaction just now. Try again in a minute.");
   return out;
 }
@@ -113,9 +135,10 @@ async function step(conn, d, e) {
   const end = page.findIndex((x) => (d.to ? x.slot <= d.to.slot : x.blockTime && x.blockTime < e.since));
   if (d.to && (end < 0 ? !page.length : page[end].slot !== d.to.slot)) throw new HttpError(503, "Solana's history couldn't be read back to where it was left. Nothing can be bought until it can. Try again in a minute.");
   const list = end < 0 ? page : page.slice(0, end), final = d.walk ? 0 : list.findIndex((x) => x.confirmationStatus === "finalized"), head = final < 0 ? list : list.slice(0, final), rest = list.slice(head.length), take = rest.slice(0, AT_ONCE);
-  const newest = head.slice(0, AT_ONCE).filter((x) => !x.err), older = take.filter((x) => !x.err), txs = await fetchAll(conn, [...newest, ...older].map((x) => x.signature));
+  const newest = head.slice(0, AT_ONCE).filter((x) => !x.err), older = take.filter((x) => !x.err), txs = await fetchAll(conn, [...newest, ...older].map((x) => x.signature), e);
   let next = { ...d, read: d.read + take.length };
   txs.forEach((t, i) => {
+    if (t.foreign) return;
     const eat = readEat((newest[i] ?? older[i - newest.length]).signature, t, e).eat; if (eat) next = withEat(next, eat) ?? next;
     if (i >= newest.length) next.fees = String(BigInt(next.fees) + feesIn(t, e)); // a buy counts at once, a fee only when it's final
   });
@@ -137,7 +160,8 @@ export function budget(doc, e = EATS) { const left = (BigInt(doc.fees) * BigInt(
 
 /** Record one transaction, once it's on chain and passes. The same one twice changes nothing: { eat, added }. */
 export async function record(conn, store, sig, e = EATS) {
-  const t = await conn.getTransaction(sig, TX);
+  const t = await fetchOne(conn, sig, e);
+  if (t?.foreign) throw new HttpError(409, "That transaction wasn't signed by the treasury.");
   if (!t) throw new HttpError(404, "Solana doesn't have that transaction yet. Try again in a few seconds.");
   const { eat, why } = readEat(sig, t, e); if (!eat) throw new HttpError(409, why);
   let added = false;

@@ -3,12 +3,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { gunzipSync } from "node:zlib";
 import { Connection, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
 const TREASURY = "DyzQhrt18DbFpBd6WWiVw4gmffEKDDT7Bfb2e3vPpQqX";
-Object.assign(process.env, { MORPH_PAD_TEST_WALLETS: TREASURY, MORPH_EATS_OPEN: "" });
+// (for the endpoint: an RPC that answers what `rpc` says)
+let rpc = () => ({}); const srv = createServer((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const j = JSON.parse(b); r.setHeader("content-type", "application/json"); r.end(JSON.stringify(Array.isArray(j) ? j.map(rpc) : rpc(j))); }); }); await new Promise((ok) => srv.listen(0, ok)); srv.unref();
+Object.assign(process.env, { MORPH_PAD_TEST_WALLETS: TREASURY, MORPH_EATS_OPEN: "", SOLANA_RPC_URL: `http://localhost:${srv.address().port}/?api-key=SECRET` });
 registerHooks({ resolve: (s, c, next) => s === "@netlify/blobs" ? { url: "test:blobs", shortCircuit: true } : next(s, c), load: (u, c, next) => u === "test:blobs" ? { format: "module", shortCircuit: true, source: "export const getStore = () => globalThis.__store;" } : next(u, c) });
 const X = await import("../netlify/lib/eats.mjs"), { TEST_KEY } = await import("../netlify/lib/morphtest.mjs"), { default: api } = await import("../netlify/functions/eats.mjs"), { stillGood } = await import("../netlify/lib/swapquote.mjs");
 const F = JSON.parse(gunzipSync(readFileSync(new URL("./fixtures/eats.json.gz", import.meta.url)))), e = { ...X.EATS, ...F.e, since: 0 }, FEES = BigInt(F.fees), HALF = FEES / 2n, clone = structuredClone;
@@ -27,8 +30,11 @@ function world(list, o = {}) {
   const tokenAcc = (k, v) => { const base = acc[k]?.owner.startsWith("Token") ? acc[k] : F.accounts[k], d = Buffer.from(base.data, "base64"); d.writeBigUInt64LE(v, 64); return { ...base, data: d.toString("base64") }; };
   const RPC = {
     getAccountInfo: ([k]) => ctx(wire(acc[k])), getMultipleAccounts: ([ks]) => ctx(ks.map((k) => wire(acc[k]))), getLatestBlockhash: () => ctx({ blockhash: "11111111111111111111111111111111", lastValidBlockHeight: height + 150 }), getMinimumBalanceForRentExemption: () => RES, getSlot: () => 1e6, getBlockHeight: () => height, getEpochInfo: () => ({ epoch: 1, slotIndex: 0, slotsInEpoch: 1, absoluteSlot: 1e6, blockHeight: height }), getRecentPrioritizationFees: () => [], getProgramAccounts: () => [],
-    getSignaturesForAddress: ([a, p]) => { calls.list++; if (o.behind && p?.minContextSlot) throw new Error("Minimum context slot has not been reached"); let l = all.filter((t) => t.keys.includes(a)).reverse(); if (o.forgot && p?.before) { const at = all.findIndex((t) => t.sig === p.before); if (o.forgot(at)) return []; } if (p?.before) l = l.slice(l.findIndex((t) => t.sig === p.before) + 1); return l.slice(0, p?.limit ?? 1000).map((t) => ({ signature: t.sig, slot: t.slot, err: t.json.meta.err, memo: t.memo, blockTime: t.json.blockTime, confirmationStatus: t.status })); },
-    getTransaction: ([s]) => { calls.get++; const t = all.find((x) => x.sig === s); return t && !t.lost ? { ...t.json, slot: t.slot } : null; },
+    getSignaturesForAddress: ([a, p]) => { calls.list++; if (o.behind && p?.minContextSlot) throw new Error("Minimum context slot has not been reached"); let l = all.filter((t) => t.keys.includes(a)).reverse(); if (o.forgot && p?.before) { const at = all.findIndex((t) => t.sig === p.before); if (o.forgot(at)) return []; } if (p?.before) l = l.slice(l.findIndex((t) => t.sig === p.before) + 1); return l.slice(0, p?.limit ?? 1000).map((t) => ({ signature: t.sig, slot: t.slot, err: t.json.meta?.err ?? null, memo: t.memo, blockTime: t.json.blockTime, confirmationStatus: t.status })); },
+    getTransaction: ([s, c]) => { calls.get++; const t = all.find((x) => x.sig === s); if (t?.garbled) return { nonsense: true };
+      if (t?.busy > 0 && c?.maxSupportedTransactionVersion !== 255) { t.busy--; throw new Error("Node is busy"); }
+      if (typeof t?.json.version === "number" && t.json.version > (c?.maxSupportedTransactionVersion ?? -1)) throw new Error(`Transaction version (${t.json.version}) is not supported by the requesting client. Please try the request again with the following configuration parameter: "maxSupportedTransactionVersion": ${t.json.version}`); // (as an RPC says it)
+      return t && !t.lost ? { ...t.json, slot: t.slot } : null; },
     simulateTransaction: ([b64, c]) => { calls.sim++; const ks = c?.accounts?.addresses; if (!ks) return ctx({ err: null, logs: [], unitsConsumed: 50_000 }); const p = pays(Transaction.from(VersionedTransaction.deserialize(Buffer.from(b64, "base64")).message.serialize ? Buffer.concat([Buffer.from([1]), Buffer.alloc(64), Buffer.from(VersionedTransaction.deserialize(Buffer.from(b64, "base64")).message.serialize())]) : [])), a = acc[ks[1]], real = a?.owner.startsWith("Token"), was = BigInt(Math.max(0, (a?.lamports ?? 0) - RES)), d = { ...p, extra: 1n, fee: 5000, ...o.after };
       const end = (p.sync ? was : real ? bal(ks[1]) : 0n) + p.wrap - d.spent; return ctx({ err: d.err ?? null, logs: [], accounts: [{ ...wire(acc[ks[0]]), lamports: acc[ks[0]].lamports - d.fee - Number(p.wrap) - (real ? 0 : Math.max(0, RES - (a?.lamports ?? 0))) }, wire(tokenAcc(ks[1], end)), wire(withBal(ks[2], bal(ks[2]) + d.extra))] }); },
   };
@@ -153,6 +159,42 @@ test("the wrapped account was closed and somebody sent plain SOL to its address:
   }
   const all = world(past); all.squat(wsol, RENT + Number(HALF)); const q = await X.planEat(all.conn, blobs(), {}, e); assert.equal(q.wrapLamports, "0"); assert.ok((await build(all, blobs())).tx); assert.equal((await X.planEat(world(past).conn, blobs(), {}, e)).rentSol, 0);
 });
+/** The same transaction as version 1 (SIMD-0385): every address inline, no lookup tables, the compute budget in transactionConfig. */
+const CBP = "ComputeBudget111111111111111111111111111111";
+const asV1 = (x) => {
+  const y = clone(x), j = y.json, msg = j.transaction.message, at = []; msg.accountKeys = [...x.keys]; delete msg.addressTableLookups; delete j.meta.loadedAddresses;
+  msg.instructions = msg.instructions.filter((ix, i) => { const keep = msg.accountKeys[ix.programIdIndex] !== CBP; if (keep) at.push(i); return keep; }); j.meta.innerInstructions = j.meta.innerInstructions.map((g) => ({ ...g, index: at.indexOf(g.index) }));
+  msg.transactionConfig = { computeUnitLimit: 200000, heapSize: null, loadedAccountsDataSizeLimit: null, priorityFee: 5000 }; j.version = 1; return y;
+};
+test("version 1 transactions: a foreign one, one that pays in a fee and one of our buys are read like any other", async () => {
+  const st = blobs(), w = world([...F.feeTxs.map(asV1), asV1(F.deposit), asV1(F.eatTx)]); assert.ok(w.all.every((x) => x.json.version === 1)); await caught(w, st);
+  assert.equal(docOf(st).fees, F.fees); assert.equal(docOf(st).eats.length, 1); const old = blobs(); await caught(world([...past, F.eatTx]), old); assert.deepEqual(docOf(st), docOf(old), "the same record as from the older formats");
+  const { eat } = await X.record(w.conn, blobs(CLEAN), F.eatTx.sig, e); assert.equal(eat.sol, String(HALF)); await assert.rejects(X.record(w.conn, blobs(CLEAN), F.deposit.sig, e), /wasn't signed by the treasury/);
+  // only the foreign one: what the real wallet ran into
+  const x = world([...F.feeTxs, asV1(F.deposit)]); assert.ok((await X.planEat(x.conn, blobs(), {}, e)).quote); assert.equal((await fetchRaw(x, F.deposit.sig)).message.version, 1);
+});
+const fetchRaw = async (w, sig) => (await w.conn.getTransaction(sig, { maxSupportedTransactionVersion: 1 })).transaction;
+/** A transaction in a format from the future. f changes what the RPC says about it. */
+const future = (x, f = () => {}) => { const y = asV1(x), n = y.keys.length; y.json.version = 7; y.json.meta.preBalances = Array(n).fill(5e9); y.json.meta.postBalances = Array(n).fill(5e9); y.json.transaction.message.instructions = []; f(y.json, (k) => y.keys.indexOf(k)); return y; };
+test("a format nobody can decode yet: a stranger's doesn't lock the button, anything that could be ours does", async () => {
+  const look = (x) => { const st = blobs(); return X.planEat(world([...F.feeTxs, x]).conn, st, {}, e).then((q) => ({ q, d: docOf(st) })); }, stop = /can't be read right now, so nothing can be bought/;
+  // dust from a stranger: the treasury didn't sign, and nothing left it
+  const { q, d } = await look(future(F.deposit, (j, at) => { j.meta.postBalances[at(wsol)] += 7; })); assert.ok(q.quote); assert.equal(d.fees, F.fees, "never counted as a fee"); assert.equal(d.read, F.feeTxs.length + 1);
+  // a fee paid in that way is missed, not guessed: the budget is only smaller
+  const st = blobs(); await caught(world([...F.feeTxs.slice(1), future(F.feeTxs[0])]), st); assert.ok(BigInt(docOf(st).fees) < FEES);
+  // signed by the treasury (it could be a buy), or its SOL dropped, or something is missing from the answer: it blocks, and nothing is skipped
+  const deny = [future(F.eatTx), future(F.deposit, (j, at) => { j.meta.postBalances[at(wsol)] -= 1; }), future(F.deposit, (j) => { delete j.meta.postBalances; }), future(F.deposit, (j) => { j.meta.preBalances.pop(); }), future(F.deposit, (j) => { delete j.transaction.message.header; }), future(F.deposit, (j) => { j.transaction.message.accountKeys = ["x"]; }), future(F.deposit, (j) => { j.meta = null; }), { ...clone(F.deposit), garbled: true }, { ...clone(F.eatTx), garbled: true }];
+  for (const x of deny) { await assert.rejects(look(x), stop); const s1 = blobs(), w = world([...F.feeTxs, x]); await assert.rejects(build(w, s1), stop); assert.equal(docOf(s1), null, "nothing is written past it"); }
+  // one of our own buys, wrapped from ordinary SOL: the wrapped balance alone would look untouched
+  assert.equal(X.surelyForeign({ ...future(F.eatTx, (j, at) => { j.meta.postBalances[at(e.treasury)] -= Number(HALF); }).json }, e), false);
+});
+test("a fee whose first read fails is asked for again, never passed over as a stranger's", async () => {
+  const busy = (x, n) => { const y = clone(x), k = y.keys.length; y.json.meta.preBalances = Array(k).fill(5e9); y.json.meta.postBalances = Array(k).fill(5e9); y.busy = n; return y; };
+  for (const f of [(x) => x, asV1]) {
+    const st = blobs(); await caught(world([busy(f(F.feeTxs[0]), 1), ...F.feeTxs.slice(1)]), st); assert.equal(docOf(st).fees, F.fees, "counted in full");
+    const s2 = blobs(), w = world([busy(f(F.feeTxs[0]), 2), ...F.feeTxs.slice(1)]); await assert.rejects(X.planEat(w.conn, s2, {}, e), /can't be read right now/); assert.equal(docOf(s2), null, "nothing is written past it"); await caught(w, s2); assert.equal(docOf(s2).fees, F.fees, "and it's there the next time");
+  }
+});
 test("wrapping: exactly the missing part, shown first, and nothing else new in the transaction", async () => {
   const steps = (b) => Transaction.from(Buffer.from(b.tx, "base64")).instructions, sys = (i) => String(i.programId) === "11111111111111111111111111111111", w = world(past); w.setBal(wsol, 300_000_000n); const miss = HALF - 300_000_000n;
   const q = await X.planEat(w.conn, blobs(), {}, e); assert.equal(q.lamports, String(HALF)); assert.equal(q.wrappedSol, 0.3); assert.equal(q.wrapLamports, String(miss)); assert.ok(Math.abs(q.ownSol - Number(miss) / 1e9) < 1e-6);
@@ -179,6 +221,18 @@ test("the API: closed it isn't there; the owner's steps need his page and his wa
   assert.equal((await send({ t: TEST_KEY, publicKey: e.mint, action: "quote" }))[0], 403);
 
   for (const lamports of ["0", "-5", "1.5", "abc", "1e9", "9".repeat(30)]) assert.equal((await send({ t: TEST_KEY, publicKey: TREASURY, action: "quote", lamports }))[0], 400, lamports); assert.match((await send({ t: TEST_KEY, publicKey: TREASURY, action: "build", lamports: "5" }))[1], /numbers first/); assert.equal((await send({ t: TEST_KEY, publicKey: TREASURY, action: "record", sig: "<x>" }))[0], 400);
+});
+test("the page never shows an RPC's own words", async () => {
+  const log = console.error, said = []; console.error = (...a) => said.push(a.join(" ")); globalThis.__store = blobs();
+  try {
+    rpc = (x) => (x.method === "getLatestBlockhash" ? { jsonrpc: "2.0", id: x.id, result: { context: { slot: 1 }, value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1 } } } : { jsonrpc: "2.0", id: x.id, error: { code: -32015, message: "Transaction version (1) is not supported by the requesting client https://rpc.example/?api-key=SECRET" } });
+    for (const action of ["quote", "record"]) { const r = await api(new Request("https://x/api/eats", { method: "POST", body: JSON.stringify({ t: TEST_KEY, publicKey: TREASURY, action, sig: F.eatTx.sig }) })), { error } = await r.json(); assert.ok(r.status >= 500); assert.match(error, /Try again in a minute\.$/); assert.ok(!/version|client|maxSupported|failed to get|SECRET|http/i.test(error), error); }
+    const page = await (await api(new Request(`https://x/api/eats?t=${TEST_KEY}`))).json(); assert.match(page.error, /^Solana couldn't be read just now/); assert.ok(said.length && !said.join().includes("SECRET"), "the log has the cause, without the key");
+  } finally { console.error = log; }
+});
+test("the server's other readers ask for version 1 too", async () => {
+  for (const f of ["lib/backfill", "lib/creator", "functions/replay", "functions/send", "functions/jit", "functions/history"]) { const all = [...readFileSync(new URL(`../netlify/${f}.mjs`, import.meta.url), "utf8").matchAll(/maxSupportedTransactionVersion: (\d+)/g)].map((x) => x[1]); assert.ok(all.length && all.every((v) => v === "1"), f); }
+  const { makeRpc } = await import("../netlify/lib/backfill.mjs"), asked = [], rpc = makeRpc("http://x", { fetchFn: async (_, o) => { const j = JSON.parse(o.body); asked.push(j[0].params[1].maxSupportedTransactionVersion); return new Response(JSON.stringify(j.map((x) => ({ id: x.id, result: asV1(F.deposit).json })))); } }); assert.equal((await rpc.transactions(["a"]))[0].version, 1); assert.deepEqual(asked, [1]);
 });
 test("the page: by hand, launchpad only, no word about profit", () => {
   const t = readFileSync(new URL("../site/eats.html", import.meta.url), "utf8") + readFileSync(new URL("../site/eats.ts", import.meta.url), "utf8");
