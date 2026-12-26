@@ -63,7 +63,7 @@ export default handleCached(30, async (req) => {
   const rpcOne = async (sig) => {
     for (let attempt = 0; attempt < 3; attempt++) {
       const r = await fetch(conn.rpcEndpoint, { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: [sig, { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" }] }) });
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: [sig, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" }] }) });
       if (r.status === 429) { await new Promise((ok) => setTimeout(ok, 400 * (attempt + 1))); continue; }
       const tx = (await r.json().catch(() => ({}))).result;
       return tx?.meta ? tx : null;

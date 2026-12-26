@@ -66,7 +66,7 @@ export default handle(async (req) => {
     const conn = await connection();
     let t;
     await Promise.race([(async () => {
-      const tx = await conn.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+      const tx = await conn.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 1 });
       if (!tx?.meta || tx.meta.err != null) return;
       const keys = tx.transaction.message.staticAccountKeys.map((k) => k.toBase58());
       const built = (await getStore({ name: BUILT_STORE }).get(keys[0], { type: "json" }).catch(() => null)) || {};
