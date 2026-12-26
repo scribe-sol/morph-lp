@@ -8,6 +8,7 @@
 import { setupPwa, installMode, promptInstall, INSTALL_EVENT } from "./pwa";
 import { startAlerts } from "./alerts";
 declare const __PERPS_OPEN__: boolean; // the same for /perps
+declare const __EATS_OPEN__: boolean; // and /eats
 declare const __PAD_OPEN__: boolean; // site/build.ts: whether our own launchpad is open
 setupPwa();
 startAlerts();
@@ -47,6 +48,7 @@ const MORE: [string, Item[]][] = [
     ["/stats", "Stats and proof", "Totals, weekly, signed reports"],
   ]],
   ["Other", [
+    ...(__EATS_OPEN__ ? [["/eats", "MORPH Eats", "Launchpad fees that bought and burned MORPH"] as Item] : []),
     ["/refer", "Refer and earn", "Share a link, earn from LP fees"],
     ["/evm", "EVM chains", "BNB Chain and Robinhood Chain"],
   ]],

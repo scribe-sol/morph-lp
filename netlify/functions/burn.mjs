@@ -1,8 +1,9 @@
 // POST /api/burn { owner, mint, amount }  → { tx }  (amount in whole tokens)
 // Builds an unsigned transaction that burns `amount` of the owner's own tokens (BurnChecked).
 // Used by the keeper's Last Stand agent. It only burns: no transfers, no swaps.
-import { PublicKey, Transaction, TransactionInstruction } from "@solana/web3.js";
+import { Transaction } from "@solana/web3.js";
 import { connection, handle, HttpError, pubkey, withPriority } from "../lib/dlmm.mjs";
+import { burnIx } from "../lib/burn.mjs";
 
 export default handle(async (req) => {
   if (req.method !== "POST") throw new HttpError(405, "POST only");
@@ -20,10 +21,7 @@ export default handle(async (req) => {
   const acct = accts.value.map((a) => ({ pk: a.pubkey, raw: BigInt(a.account.data.parsed.info.tokenAmount.amount) })).sort((x, y) => (y.raw > x.raw ? 1 : -1))[0];
   const raw = BigInt(Math.floor(amount * 10 ** decimals));
   if (!acct || acct.raw < raw) throw new HttpError(400, "not enough tokens in the wallet");
-  const data = Buffer.alloc(10);
-  data.writeUInt8(15, 0); data.writeBigUInt64LE(raw, 1); data.writeUInt8(decimals, 9);
-  const ix = new TransactionInstruction({ programId: new PublicKey(programId), data,
-    keys: [{ pubkey: acct.pk, isSigner: false, isWritable: true }, { pubkey: mint, isSigner: false, isWritable: true }, { pubkey: owner, isSigner: true, isWritable: false }] });
+  const ix = burnIx({ program: programId, account: acct.pk, mint, owner, raw, decimals });
   const tx = new Transaction().add(ix);
   withPriority(tx, 200_000);
   tx.feePayer = owner;
