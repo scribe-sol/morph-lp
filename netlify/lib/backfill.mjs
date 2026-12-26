@@ -376,7 +376,7 @@ export function makeRpc(url, { fetchFn = fetch, timeoutMs = BACKFILL_DEFAULTS.re
     } catch (e) { throw new Error(String(e?.name === "AbortError" ? "RPC timeout" : e?.message ?? e).replace(/https?:\/\/\S+/g, "the RPC")); } // never the URL (it holds the key)
     finally { clearTimeout(t); }
   };
-  const opt = { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" };
+  const opt = { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" };
   return {
     async signatures(address, { before, until, limit = 200 } = {}) {
       const j = await post({ jsonrpc: "2.0", id: 1, method: "getSignaturesForAddress", params: [address, { limit, commitment: "confirmed", ...(before ? { before } : {}), ...(until ? { until } : {}) }] });
