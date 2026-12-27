@@ -31,6 +31,7 @@ import { engineOpts, fetchPool, fetchCandles, searchShape, describeSearch, shape
 import { econOpts, econInputs, econDecision, econActive, econWidthLegs, econReport } from "./econ.mjs";
 import { poolEconomics } from "../netlify/lib/economics.mjs";
 import { genomeFromSwarm, quietFromGenome } from "../netlify/lib/genome.mjs";
+import { hiveOpts, hiveRate, fetchCurve } from "./hive.mjs";
 import { inheritOpts, econTraits, loadSeedRetry, bornLine, fetchLibrary, pickInherited } from "./inherit.mjs";
 import { armorOpts, tickRange, rangePct, rescueAllowed, recordRescue, compoundDue, initTruth, truth50, truthAdd, truthOut, truthCompound, truthCard, pushEvent, telegram, armorReport, truthBasis, holdBasisFor } from "./armor.mjs";
 import { policyOpts, policyStep, policyRemorphed, policyReport, describePolicy } from "./policy.mjs";
@@ -548,6 +549,19 @@ async function main() {
     }
     saveState(state);
   }
+  // The Hive: what other coins' pools learned about widths, refreshed every 6h (the last good answer is kept in state)
+  const hvOpt = hiveOpts(cfg);
+  async function refreshHive() {
+    const h = state.hive || {};
+    if (!hvOpt.enabled || !swarmOn || !state.swarm || Date.now() - (h.tried || 0) < (h.curve ? hvOpt.everyHours : 1) * 3_600_000) return;
+    try {
+      const curve = await fetchCurve({ site: SITE, exclude: cfg.pool });
+      state = { ...state, hive: { at: Date.now(), tried: Date.now(), curve } };
+      if (!h.curve) say(`The Hive: connected. It has learned from ${curve.coins} coins over ${curve.days} days of trading.`);
+    } catch { state = { ...state, hive: { ...h, tried: Date.now() } }; } // no Hive: the keeper learns alone, as before
+    saveState(state);
+  }
+  const hiveCurve = () => (hvOpt.enabled && Date.now() - (state.hive?.at || 0) < hvOpt.staleDays * 86_400_000 ? state.hive?.curve : null);
   const inheritHook = () => !inOpt.enabled || !state.genomeLib?.genomes?.length ? undefined
     : (agent, oldWidth, widths, rand) => pickInherited(agent, oldWidth, widths, state.genomeLib.genomes, state.econTraits, rand, { minSimilarity: inOpt.minSimilarity, selfId: `${cfg.pool}:${me}` });
   // Pools Morph created (report.poolsCreated): the main pool, when the setup says Morph's site created it (settings
@@ -571,6 +585,7 @@ async function main() {
         launch: state.launchPhase ? launchReport(state.launchPhase, laOpt, state.launchCount || null) : undefined,
         poolsCreated: poolsCreatedReport(),
         jit: state.jit || undefined,
+        hive: hiveCurve() ? { at: state.hive.at, coins: state.hive.curve.coins, days: state.hive.curve.days } : undefined,
         regime: regimeReport(state.regime) || undefined, economics: ecOpt.enabled ? econReport(state.econ) || undefined : undefined,
         policy: policyReport(state.policy, pOpt) || undefined, mix: MIX || undefined, pumpGuard: pumpReport(state.pumpGuard, pgOpt) || undefined,
         solBelow: solBelowReport(state.solBelow, sbOpt),
@@ -1147,6 +1162,7 @@ async function main() {
           }
         }
         const ecNow = econActive(state.econ, ecOpt);
+        await refreshHive();
         await refreshLibrary(); // Species: genomes from similar coins for Jarvis's newborns (every 6h)
         if (swarmOn && state.swarm) {
           let bpPos = null;
@@ -1306,7 +1322,8 @@ async function main() {
           if (regimeShift) state = { ...state, regimeEvolve: true };
           const genMin = state.regimeEvolve ? Math.min(swarmMinutes, rgOpt.minGenMinutes) : swarmMinutes;
           const ev = asleepNow ? null : evolve(state.swarm, genMin, Math.random, (agent, w) => {
-            const p = pickWidth(state.memory, agent, w);
+            const p = pickWidth(state.memory, agent, w, Math.random, hiveRate(hiveCurve(), agent, state.swarm.widths, state.econTraits, { backstopAway: !!(bpOn() && state.bpMigrated) }));
+            if (p.why === "hive" && p.width !== w) say(`The Hive: ${agent} width ${w} → ${p.width}, from what worked on other coins. Its own results take over as it scores its own shapes.`);
             if (p.why === "memory") say(`Memory: ${agent} width ${w} → ${p.width}, the width remembered shapes did best at vs just holding.`);
             return p.width;
           });
