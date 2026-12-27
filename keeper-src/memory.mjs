@@ -92,15 +92,24 @@ export function predict(m, agent, width) {
   return den > 0.3 ? { score: num / den, weight: den } : null;
 }
 
-/** Pick a new width for the agent being mutated: try a few, take the one memory rates best. */
-export function pickWidth(m, agent, current, rand = Math.random) {
+/** Pick a new width for the agent being mutated: try a few, take the one memory rates best. hive (hive.mjs hiveRate): width →
+ * the Hive's score, or null; it decides only while this memory can't (fewer than 5 shapes scored, or none near). */
+export function pickWidth(m, agent, current, rand = Math.random, hive = null) {
   const [lo, hi] = LIMITS[agent];
   const clamp = (w) => Math.max(lo, Math.min(hi, Math.round(w)));
   const tries = [...new Set(Array.from({ length: 6 }, () => clamp(current * (0.8 + 0.4 * rand()))))];
-  if (rand() < 0.2 || ranked(m).length < 5) return { width: tries[0], why: "exploring" };
+  const askHive = () => {
+    // the width it has now is on the list too, and wins a tie: no change for nothing
+    const best = hive ? [clamp(current), ...tries].reduce((b, w) => { const s = hive(w); return Number.isFinite(s) && (!b || s > b.s) ? { w, s } : b; }, null) : null;
+    if (!best) return { width: tries[0], why: "exploring" };
+    if (best.w !== current) lesson(m, `${agent} width ${current} → ${best.w}: what the Hive saw work on other coins, until this pool has enough shapes of its own`);
+    return { width: best.w, why: "hive" };
+  };
+  if (rand() < 0.2) return { width: tries[0], why: "exploring" };
+  if (ranked(m).length < 5) return askHive();
   let best = null;
   for (const w of tries) { const p = predict(m, agent, w); if (p && (!best || p.score > best.score)) best = { width: w, score: p.score }; }
-  if (!best) return { width: tries[0], why: "exploring" };
+  if (!best) return askHive();
   lesson(m, `${agent} width ${current} → ${best.width}: remembered shapes near that width did best vs just holding`);
   return { width: best.width, why: "memory" };
 }

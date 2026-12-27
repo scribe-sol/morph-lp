@@ -41,7 +41,7 @@ async function solUsdMap(windows) {
   return map;
 }
 
-async function loadData({ coin, pool: want, days }) {
+export async function loadData({ coin, pool: want, days }) {
   const key = `${coin}:${want || ""}:${days}`;
   const hit = memo.get(key);
   if (hit && Date.now() - hit.at < MEMO_MS) return hit.data;
