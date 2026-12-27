@@ -1,0 +1,74 @@
+# chain.mjs (what ships: the real keeper code, the site's own lessons and curve; windows 24 h; other LPs x1 or x2; width changes a day 24, the keeper's default, or 3)
+new pools 105 on 21 coins, first 8 days, 24 generations a day, other LPs x1 | never changes -0.706 alone -0.729 with hive -0.719 % per day vs holding
+  hive - alone 0.011 (-0.116 to 0.131), better on 13/21 coins, 63% of pools
+  hive - base -0.012 (-0.138 to 0.101), better on 11/21 coins, 53% of pools
+new pools 105 on 21 coins, first 8 days, 24 generations a day, other LPs x2 | never changes -0.930 alone -0.981 with hive -0.848 % per day vs holding
+  hive - alone 0.134 (0.051 to 0.219), better on 17/21 coins, 74% of pools
+  hive - base 0.083 (0.015 to 0.152), better on 13/21 coins, 63% of pools
+new pools 105 on 21 coins, first 8 days, 3 generations a day, other LPs x1 | never changes -0.706 alone -0.696 with hive -0.704 % per day vs holding
+  hive - alone -0.008 (-0.053 to 0.035), better on 10/21 coins, 61% of pools
+  hive - base 0.002 (-0.055 to 0.052), better on 11/21 coins, 51% of pools
+new pools 105 on 21 coins, first 8 days, 3 generations a day, other LPs x2 | never changes -0.930 alone -0.926 with hive -0.898 % per day vs holding
+  hive - alone 0.028 (-0.002 to 0.057), better on 15/21 coins, 61% of pools
+  hive - base 0.032 (-0.003 to 0.069), better on 14/21 coins, 64% of pools
+
+# Earlier looks (study.mjs, ship.mjs), before the lessons were capped and the curve became the median
+# study.mjs
+window 24h, other LPs x1: earlier 294, later 294
+EARLIER half, mean result by K: K1:-0.52/0.55/0.50/0.64/0.83/0.80  K2:-0.52/0.61/0.48/0.62/0.82/0.80  K4:-0.52/0.67/0.45/0.52/0.84/0.80  K8:-0.52/0.66/0.41/0.52/0.84/0.81
+picked K=2. LATER half (never used to pick):  default -0.747
+own history 0: alone -0.747, hive+own -0.746 | vs alone 0.001 (-0.214 to 0.196) 9/21 coins | vs default 0.001 (-0.219 to 0.193) 9/21 coins
+own history 1: alone -1.208, hive+own -0.765 | vs alone 0.443 (0.221 to 0.686) 19/21 coins | vs default -0.019 (-0.388 to 0.305) 9/21 coins
+own history 2: alone -1.034, hive+own -0.840 | vs alone 0.195 (0.052 to 0.372) 17/21 coins | vs default -0.093 (-0.526 to 0.271) 8/21 coins
+own history 3: alone -0.928, hive+own -0.839 | vs alone 0.089 (0.004 to 0.193) 12/21 coins | vs default -0.092 (-0.474 to 0.230) 9/21 coins
+own history 5: alone -0.629, hive+own -0.590 | vs alone 0.039 (-0.006 to 0.083) 9/21 coins | vs default 0.157 (-0.041 to 0.355) 11/21 coins
+own history all: alone -0.442, hive+own -0.450 | vs alone -0.008 (-0.030 to 0.009) 0/21 coins | vs default 0.296 (0.077 to 0.513) 12/21 coins
+
+window 48h, other LPs x1: earlier 147, later 147
+EARLIER half, mean result by K: K1:-1.01/0.54/0.96/1.88/3.25/3.32  K2:-1.01/0.55/1.01/1.88/3.25/3.34  K4:-1.01/1.43/0.91/1.84/3.23/3.09  K8:-1.01/1.14/1.19/1.84/3.21/3.08
+picked K=4. LATER half (never used to pick):  default -1.486
+own history 0: alone -1.486, hive+own -1.599 | vs alone -0.113 (-0.579 to 0.323) 10/21 coins | vs default -0.113 (-0.577 to 0.317) 10/21 coins
+own history 1: alone -2.262, hive+own -1.573 | vs alone 0.689 (0.341 to 1.027) 16/21 coins | vs default -0.087 (-0.570 to 0.377) 9/21 coins
+own history 2: alone -1.312, hive+own -1.250 | vs alone 0.062 (-0.110 to 0.209) 9/21 coins | vs default 0.236 (-0.059 to 0.558) 10/21 coins
+own history 3: alone -1.394, hive+own -1.326 | vs alone 0.068 (0.005 to 0.122) 7/21 coins | vs default 0.161 (-0.274 to 0.571) 12/21 coins
+own history 5: alone -1.376, hive+own -1.233 | vs alone 0.143 (0.065 to 0.222) 9/21 coins | vs default 0.253 (-0.149 to 0.641) 12/21 coins
+own history all: alone -1.005, hive+own -0.996 | vs alone 0.008 (-0.035 to 0.042) 2/21 coins | vs default 0.490 (0.117 to 0.824) 14/21 coins
+
+window 24h, other LPs x2: earlier 294, later 294
+EARLIER half, mean result by K: K1:-0.69/-0.30/-0.50/-0.40/-0.23/-0.21  K2:-0.69/-0.17/-0.40/-0.40/-0.23/-0.21  K4:-0.69/-0.20/-0.42/-0.40/-0.25/-0.22  K8:-0.69/-0.53/-0.44/-0.48/-0.34/-0.26
+picked K=2. LATER half (never used to pick):  default -0.862
+own history 0: alone -0.862, hive+own -0.771 | vs alone 0.092 (-0.072 to 0.261) 10/21 coins | vs default 0.092 (-0.078 to 0.258) 10/21 coins
+own history 1: alone -1.609, hive+own -0.794 | vs alone 0.815 (0.360 to 1.369) 19/21 coins | vs default 0.069 (-0.132 to 0.264) 10/21 coins
+own history 2: alone -1.278, hive+own -0.834 | vs alone 0.445 (0.192 to 0.728) 18/21 coins | vs default 0.029 (-0.145 to 0.200) 9/21 coins
+own history 3: alone -1.045, hive+own -0.872 | vs alone 0.173 (0.090 to 0.256) 15/21 coins | vs default -0.009 (-0.188 to 0.173) 7/21 coins
+own history 5: alone -0.921, hive+own -0.791 | vs alone 0.129 (0.048 to 0.210) 13/21 coins | vs default 0.071 (-0.116 to 0.242) 10/21 coins
+own history all: alone -0.820, hive+own -0.818 | vs alone 0.002 (-0.001 to 0.007) 1/21 coins | vs default 0.044 (-0.150 to 0.238) 9/21 coins
+
+window 48h, other LPs x2: earlier 147, later 147
+EARLIER half, mean result by K: K1:-1.36/-0.97/-0.62/-0.30/0.33/0.31  K2:-1.36/-0.73/-0.57/-0.24/0.37/0.30  K4:-1.36/-0.82/-0.56/-0.20/0.34/0.33  K8:-1.36/-1.37/-1.28/-0.93/0.33/0.36
+picked K=2. LATER half (never used to pick):  default -1.754
+own history 0: alone -1.754, hive+own -1.439 | vs alone 0.315 (-0.021 to 0.651) 11/21 coins | vs default 0.315 (-0.027 to 0.654) 11/21 coins
+own history 1: alone -2.861, hive+own -1.618 | vs alone 1.243 (0.681 to 1.781) 18/21 coins | vs default 0.136 (-0.246 to 0.522) 8/21 coins
+own history 2: alone -1.819, hive+own -1.610 | vs alone 0.209 (0.086 to 0.342) 12/21 coins | vs default 0.144 (-0.234 to 0.542) 9/21 coins
+own history 3: alone -1.860, hive+own -1.682 | vs alone 0.178 (0.074 to 0.279) 10/21 coins | vs default 0.072 (-0.458 to 0.577) 8/21 coins
+own history 5: alone -1.894, hive+own -1.651 | vs alone 0.243 (0.121 to 0.364) 11/21 coins | vs default 0.103 (-0.371 to 0.533) 10/21 coins
+own history all: alone -1.577, hive+own -1.559 | vs alone 0.018 (-0.008 to 0.062) 1/21 coins | vs default 0.195 (-0.224 to 0.584) 10/21 coins
+
+# ship.mjs (a rule we did NOT ship: stretching the default shape)
+window 24 h, other LPs x1 judged 588 base -0.357
+cap 0.2 gain 0.013 (-0.070 to 0.073) 13/21 coins; leaned in 160, wider 154, better in 63%, worst single -22.25
+cap 0.35 gain -0.060 (-0.225 to 0.076) 9/21 coins; leaned in 185, wider 162, better in 57%, worst single -34.69
+cap 0.5 gain -0.058 (-0.257 to 0.118) 10/21 coins; leaned in 207, wider 168, better in 53%, worst single -44.68
+window 48 h, other LPs x1 judged 294 base -0.697
+cap 0.2 gain -0.101 (-0.401 to 0.154) 10/21 coins; leaned in 113, wider 94, better in 60%, worst single -29.21
+cap 0.35 gain -0.185 (-0.617 to 0.154) 8/21 coins; leaned in 131, wider 96, better in 59%, worst single -45.66
+cap 0.5 gain -0.309 (-0.795 to 0.119) 5/21 coins; leaned in 144, wider 96, better in 56%, worst single -47.06
+window 24 h, other LPs x2 judged 588 base -0.744
+cap 0.2 gain 0.043 (-0.013 to 0.091) 13/21 coins; leaned in 277, wider 277, better in 68%, worst single -11.26
+cap 0.35 gain 0.055 (-0.030 to 0.135) 14/21 coins; leaned in 277, wider 277, better in 66%, worst single -17.54
+cap 0.5 gain 0.093 (-0.004 to 0.186) 14/21 coins; leaned in 277, wider 277, better in 65%, worst single -22.58
+window 48 h, other LPs x2 judged 294 base -1.496
+cap 0.2 gain 0.117 (-0.011 to 0.235) 14/21 coins; leaned in 144, wider 144, better in 70%, worst single -14.74
+cap 0.35 gain 0.131 (-0.025 to 0.282) 14/21 coins; leaned in 144, wider 144, better in 72%, worst single -22.71
+cap 0.5 gain 0.187 (0.006 to 0.349) 14/21 coins; leaned in 144, wider 144, better in 73%, worst single -23.65
+
