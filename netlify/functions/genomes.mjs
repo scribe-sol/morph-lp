@@ -36,7 +36,7 @@ async function hostedSettings(id) {
   } catch { return null; }
 }
 
-async function board(now) {
+export async function board(now) {
   const cache = getStore({ name: "genomes" });
   const hit = await cache.get("board", { type: "json" }).catch(() => null);
   if (hit && Array.isArray(hit.entries) && now - Number(hit.at) < CACHE_MS) return hit;
