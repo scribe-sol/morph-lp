@@ -1,0 +1,7 @@
+matches 793 coins 21
+best of last 2 days    a random player beats it 33.7%, draws 8.5%; hive is the very best shape in 20%; ahead of the average pick by 1.74 pts; uses solWall120 160, bidAsk120 82, curve5 70, bidAsk34 45
+best of last 6 days    a random player beats it 29.3%, draws 9.7%; hive is the very best shape in 21%; ahead of the average pick by 2.16 pts; uses solWall120 159, bidAsk120 117, curve5 65, solWall95 47
+best on other coins    a random player beats it 30.1%, draws 13.4%; hive is the very best shape in 22%; ahead of the average pick by 1.43 pts; uses bidAsk120 793
+spot only, last 6      a random player beats it 31.3%, draws 6.9%; hive is the very best shape in 2%; ahead of the average pick by 1.61 pts; uses spot120 435, spot5 76, spot95 72, spot69 56
+best single shape to always play vs last-6 hive:
+spot120 41%, spot95 40%, bidAsk34 40%, spot69 40%, bidAsk50 39%, curve120 39%
