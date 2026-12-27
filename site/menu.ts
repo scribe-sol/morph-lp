@@ -45,6 +45,7 @@ const MORE: [string, Item[]][] = [
     ["/coins", "Coins on Morph", "Every coin running Morph"],
     ["/genomes", "Genomes", "Copy a Swarm that works"],
     ["/hive", "Hive Mind", "What every pool taught the rest"],
+    ["/beat", "Beat the Hive", "Your shape against Morph's, free"],
     ["/arena", "Arena", "Keepers ranked, seasons, badges"],
     ["/stats", "Stats and proof", "Totals, weekly, signed reports"],
   ]],
