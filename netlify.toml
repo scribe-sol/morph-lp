@@ -34,6 +34,11 @@
   status = 200
 
 [[redirects]]
+  from = "/hive"
+  to = "/hive.html"
+  status = 200
+
+[[redirects]]
   from = "/perps"
   to = "/perps.html"
   status = 200
