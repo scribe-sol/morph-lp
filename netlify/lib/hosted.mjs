@@ -5,6 +5,7 @@
 // guardian makes is signed by the guardian key. Both sides check both signatures, so neither the site nor anyone
 // in between can make the guardian create, start or empty a keeper wallet that its owner didn't ask for.
 
+import { calmBins, CALM_ALONE, CALM_NEEDS_WALL } from "./calmwall.mjs";
 import { normalizeGenome, genomeId, AGENTS } from "./genome.mjs";
 import { SOL_WALL_NEEDS_SOL } from "./solwall.mjs";
 
@@ -18,9 +19,9 @@ export const SIGN_WINDOW_MS = 10 * 60_000; // a signed request is good for 10 mi
  * What the owner signs. genome / router / mix / deposit / solBelow: the options chosen with the request (lines only when
  * given; pass them through cleanHostedOptions first, so both sides print exactly the same numbers).
  * @param {string} action
- * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean, mix?: string, deposit?: { sol: number, coin: number, price: number, at: number }, solBelow?: boolean, volShape?: boolean, gradStart?: boolean, gradGo?: boolean }} p
+ * @param {{ owner: string, pool: string, at: number | string, genome?: any, router?: boolean, mix?: string, deposit?: { sol: number, coin: number, price: number, at: number }, solBelow?: boolean, volShape?: boolean, calm?: number, gradStart?: boolean, gradGo?: boolean }} p
  */
-export function hostedMessage(action, { owner, pool, at, genome, router, routerPools, mix, deposit, solBelow, volShape, gradStart, gradGo, sniper, dlmmPro, dlmmProOpen, dlmmProClose }) {
+export function hostedMessage(action, { owner, pool, at, genome, router, routerPools, mix, deposit, solBelow, volShape, calm, gradStart, gradGo, sniper, dlmmPro, dlmmProOpen, dlmmProClose }) {
   const rp = Array.isArray(routerPools) && routerPools.length > 0;
   const what = {
     // (with Router pools it names them too, so the signed text says exactly where the keeper may move)
@@ -38,6 +39,8 @@ export function hostedMessage(action, { owner, pool, at, genome, router, routerP
     + (typeof solBelow === "boolean" ? `SOL-only wall: ${solBelow ? "on (SOL below price only; coin I already hold is never put above price)" : "off"}\n` : "")
     // (Morph Guardian 1.5.0 and later)
     + (typeof volShape === "boolean" ? `Volatility shape: ${volShape ? "on (narrower liquidity when calm, wider when wild)" : "off"}\n` : "")
+    // (Morph Guardian 1.7.0 and later)
+    + (calm ? `Calm setting: on (the wall is ${calm} bins deep and moves at most once a day)\n` : "")
     // (Morph Guardian 1.6.0 and later)
     + (gradStart === true ? "Start: only when I press Start after the coin graduates from its launch curve (until then my SOL waits in my keeper wallet)\n" : "")
     + (gradGo === true ? "Start now: put the SOL in my keeper wallet to work (the coin has graduated)\n" : "")
@@ -159,6 +162,11 @@ export function cleanHostedOptions(b = {}) {
     if (typeof b.volShape !== "boolean") return { options: {}, error: "volShape must be true or false" };
     options.volShape = b.volShape;
   }
+  // the calm setting (netlify/lib/calmwall.mjs): the wall's depth in bins, only ever with the wall itself
+  if (b?.calm != null && b.solBelow !== false) {
+    if (!calmBins(b.calm) || options.solBelow !== true) return { options: {}, error: CALM_NEEDS_WALL };
+    options.calm = b.calm;
+  }
   // the owner pressed Start on a keeper made before its coin graduated (resume only)
   if (b?.gradGo != null) {
     if (b.gradGo !== true) return { options: {}, error: "gradGo must be true" };
@@ -188,6 +196,7 @@ export function cleanHostedOptions(b = {}) {
     if (b.dlmmProClose !== true) return { options: {}, error: "dlmmProClose must be true" };
     options.dlmmProClose = true;
   }
+  if (options.calm && (options.genome || options.volShape || options.router || options.routerPools || options.sniper || options.dlmmPro || options.gradStart)) return { options: {}, error: CALM_ALONE };
   // the wall is built from SOL: a tokens-only deposit has none to build it with
   if (options.solBelow === true && options.mix === "token") return { options: {}, error: SOL_WALL_NEEDS_SOL };
   // the keeper runs one of them at a time (both would spend the same wallet SOL and coin), and the wall already buys dips
@@ -375,6 +384,7 @@ export function hostedSettingsSummary(s = {}) {
   if (d) out.deposit = d;
   if (typeof s.solBelow === "boolean") out.solBelow = s.solBelow;
   if (typeof s.volShape === "boolean") out.volShape = s.volShape;
+  if (calmBins(s.calm) && s.solBelow === true) out.calm = s.calm;
   if (s.gradStart === true) out.gradStart = true;
   if (s.gradGo === true) out.gradGo = true;
   if (typeof s.sniper === "boolean") out.sniper = s.sniper;
