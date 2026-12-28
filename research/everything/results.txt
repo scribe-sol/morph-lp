@@ -1,0 +1,24 @@
+Phase 20 study, Dec 27 2026. 45 days of Meteora hourly candles, seeit.mjs runStrategy, 10 SOL, average per week vs just holding SOL.
+Other LPs: a bell around price with the pool's TVL (sd 25 bins), an assumption.
+
+A) Shape picked on the 7 days before (4 kinds x half width 10/34/69/120 bins), next 7 days judged, 5 weeks
+cbBTC/SOL 1b -5.04  cbBTC/SOL 2b -2.88  WBTC/SOL 5b -2.22  ETH/SOL 4b -0.18  HYPE/SOL 4b -0.09  HYPE/SOL 20b -1.97
+ZEC/SOL 10b -1.76  ZEC/SOL 15b -0.17  JUP/SOL 15b +0.07  JUP/SOL 80b +1.68
+SOL/USDC 1b -8.46  4b -0.24  10b +0.08  50b -2.43  XAUt0/USDT 2b -0.61 (3 weeks; fees 0.08% a week, vs holding USDT)
+
+B) Fixed width as a multiple of the coin's median daily swing, 6 weeks, average over pools (keeper / set once)
+1 swing (11 pools): spot -3.97 / -0.88   edges -0.93 / -0.58   SOL below -0.76 / -0.58
+2 swings (9):       spot -1.63 / -0.64   edges -0.25 / -0.23   SOL below -0.29 / -0.22
+4 swings (6):       spot -0.90 / -0.10   edges -0.27 /  0.00   SOL below -0.37 /  0.01
+Not the same pools at each width (narrow-step pools can't go wide), so compare rows with care.
+
+C) The calm rule (research/everything/calm.js), fixed before looking: one SOL wall 2 median daily swings deep (at most 120 bins),
+   at most one move a day, bought coin offered back only at or above cost. 14-day windows, swing read on the 7 days before. %/week vs holding SOL
+Never-seen period, Sep 15 to Nov 11 (14 pools): calm +0.66 (other LPs x2: +0.36), worst pool -0.67, ahead in 10; up to 8 moves a day +0.12; set once +0.24; narrow spot 34 +0.07, worst -8.67
+Nov 12 to Dec 27 (15 pools): calm +0.56 (x2: +0.32), worst -2.48, ahead in 11; 8 moves a day +0.38, worst -5.72; set once +0.64; narrow -4.57, worst -17.48
+Fees are 0.5 to 0.6 of that a week or less; much of the rest is price direction. Say "about level with holding, far less downside than a narrow range".
+
+D) The same with the keeper's own rule and bands (no down moves; follows price up only past 10 bins and 5%; max 1 move a day), old / recent period, %/week:
+ default bands (40/35/25% scalper/flank/backstop), 2 swings: +3.02 (worst -3.87) / 0.00 (worst -7.06)
+ calm bands (10/15/75%, each a third of the depth), 2 swings: +1.23 (-2.39) / +0.33 (-5.37); 3 swings: +0.63 (-2.07) / +1.06 (-2.50)   <- chosen: 3 swings
+ Averages lean on two small pools (cbBTC 15b, DOGE 25b) where fees are guessed from today's liquidity. Middle result is near 0. Never claim a profit.
