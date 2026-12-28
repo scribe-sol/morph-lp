@@ -73,14 +73,14 @@ export function fitPutBack(legs, { sol, coin, wallet }) {
  * answer was lost, a crash); a build without position addresses: at most one more than was seen, if the pool has that many.
  * Positions opened by hand never count. Never more than the wallet can still hold of that money, so the owner's own SOL
  * never goes in twice. bal: /api/balance now; pool: the addresses of the positions there. */
-export function putBackLeft(r, bal, pool) {
+export function putBackLeft(r, bal, pool, price = 0) {
   const n = Number(r.landed) || 0, rest = r.plan.filter((l, i) => i >= n && !(l.at ? pool.includes(l.at) : i < Math.min(pool.length, n + 1)));
   const opened = r.plan.length - rest.length, sol = sum(rest, (l) => l.sol) / 0.995, coin = sum(rest, (l) => l.coin) / 0.995;
   const had = Number(r.wallet.token) || 0, has = Number(bal.token) || 0;
   const left = { sol: Math.max(0, Math.min(sol, r.put.sol - (r.wallet.sol - bal.sol) + opened * RENT_BACK)),
     // (no coin at all after there was some: more likely a failed read than the truth; the plan's own number)
     coin: had > 0 && !has ? coin : Math.max(0, Math.min(coin, r.put.coin - (had - has))) };
-  return left.sol >= 0.01 || left.coin >= 10_000 ? left : null;
+  return left.sol >= 0.01 || left.coin >= 10_000 || left.coin * price >= 0.01 ? left : null;
 }
 
 const MAX_WAIT = 15 * 60_000;
