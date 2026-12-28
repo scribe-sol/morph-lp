@@ -11,6 +11,7 @@ import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentIn
 import { coinRefusal, TOKEN } from "../netlify/lib/token22.mjs";
 import { hostedMessage, guardianMessage, cleanHostedOptions, hostedGenome, hostedCaps, capRefusal, SIGN_WINDOW_MS, ROUTER_MAX_POOLS, routerThin, routerPoolClosed } from "../netlify/lib/hosted.mjs";
 import { solWallPolicy } from "../netlify/lib/solwall.mjs";
+import { SOL_FIRST, withCalm } from "../netlify/lib/calmwall.mjs";
 import { volShapeSwarm } from "../netlify/lib/volswitch.mjs";
 // Evolution 2 risk genes for a dev's own coin (scripts/export-policy.mjs), bundled into the guardian program
 import coinPolicy from "../site/policy/coin.json" with { type: "json" };
@@ -143,7 +144,8 @@ export function hostedKeeperSettings(rec, { site, dir, coinPolicy = null, launch
   // Router box says, so liquidity already in that pool keeps being looked after; the box turns the volume weighting
   // on or off. Without them: exactly the settings it always had (no Backstop pool).
   const rp = poolsOf(rec).slice(1);
-  return {
+  // the calm setting (signed, netlify/lib/calmwall.mjs) goes over the rest, and only with the wall on
+  return withCalm({
     site, pool: rec.pool, coin: rec.coin, devWallet: rec.keeper,
     hosted: { keeper: rec.keeper, owner: rec.owner, subOrgId: rec.subOrgId, turnkeyKeyFile: tkKeyFile(dir), guardianKeyFile: join(dir, "guardian-key.json"),
       ...(lo ? { limitOrders: true } : {}), ...(pro ? { dlmmPro: true, proPool: rec.proPool } : {}), ...(rp.length ? { routerPools: rp } : {}) },
@@ -176,7 +178,7 @@ export function hostedKeeperSettings(rec, { site, dir, coinPolicy = null, launch
     ...(rec.settings?.mix || wall.solBelow ? {
       policy: { mode: "coin", ...(coinPolicy?.genes ? { genes: coinPolicy.genes } : {}), source: coinPolicy?.source || "default", allowExit: false, ...wall },
     } : {}),
-  };
+  }, wall.solBelow ? rec.settings?.calm : null);
 }
 
 /** The Sniper and DLMM Pro read the chain themselves: settings get the guardian's own RPC, only when one of them is in. */
@@ -240,6 +242,7 @@ export function startHosted({ dir, cfg, me, conn, say, loadPool = (pool) => DLMM
     if (options.deposit) out.deposit = options.deposit;
     if (typeof options.solBelow === "boolean") out.solBelow = options.solBelow;
     if (typeof options.volShape === "boolean") out.volShape = options.volShape;
+    if (options.calm) out.calm = options.calm;
     if (options.gradStart === true) out.gradStart = true;
     if (options.gradGo === true) out.gradGo = true;
     if (typeof options.sniper === "boolean") out.sniper = options.sniper;
@@ -255,6 +258,7 @@ export function startHosted({ dir, cfg, me, conn, say, loadPool = (pool) => DLMM
     const lb = decodeAccount(createProgram(conn), "lbPair", info.data);
     const mintX = lb.tokenXMint.toBase58(), mintY = lb.tokenYMint.toBase58();
     if (mintX !== SOL_MINT && mintY !== SOL_MINT) throw new Error("not a coin/SOL pool");
+    if (mintX === SOL_MINT) throw new Error(SOL_FIRST);
     const coin = mintX === SOL_MINT ? mintY : mintX;
     // pools with farming rewards need an instruction the keeper policy doesn't allow, so they're refused up front
     if ((lb.rewardInfos || []).some((r) => r?.mint && !r.mint.equals(PublicKey.default))) throw new Error("pools with farming rewards aren't supported for hosted keepers yet");
@@ -454,6 +458,7 @@ export function startHosted({ dir, cfg, me, conn, say, loadPool = (pool) => DLMM
 
   /** The keeper program on this server knows the price check a graduation start depends on (keeper-src/gradgate.mjs). */
   const gateReady = () => { try { return readFileSync(join(dir, "keeper", "morph-keeper.mjs"), "utf8").includes("launchGate"); } catch { return false; } };
+  const calmReady = () => { try { return readFileSync(join(dir, "keeper", "morph-keeper.mjs"), "utf8").includes("calmWall"); } catch { return false; } };
   function startKid(rec) {
     if (kids.has(rec.keeper)) return;
     const kdir = join(HDIR, rec.keeper); mkdirSync(kdir, { recursive: true, mode: 0o700 });
@@ -704,6 +709,7 @@ export function startHosted({ dir, cfg, me, conn, say, loadPool = (pool) => DLMM
           const routerChanged = typeof opts.router === "boolean" && opts.router !== (rec.settings?.router === true);
           const wallChanged = typeof opts.solBelow === "boolean" && opts.solBelow !== (rec.settings?.solBelow === true);
           const volChanged = typeof opts.volShape === "boolean" && opts.volShape !== (rec.settings?.volShape === true);
+          const calmChanged = !!opts.calm && opts.calm !== rec.settings?.calm;
           // a new deposit choice (mix / deposit) never restarts a running keeper: it goes into settings.json for the next start
           const mixChanged = !!opts.mix && opts.mix !== rec.settings?.mix;
           // Phase 8 (beta): the Sniper only on a wallet made with its rules; DLMM Pro requests only on one made with DLMM
@@ -717,10 +723,11 @@ export function startHosted({ dir, cfg, me, conn, say, loadPool = (pool) => DLMM
           delete opts.dlmmProOpen; delete opts.dlmmProClose;
           const sniperChanged = typeof opts.sniper === "boolean" && opts.sniper !== (rec.settings?.sniper === true);
           let settings = Object.keys(opts).length ? { ...(rec.settings || {}), ...opts } : rec.settings;
+          if (settings && opts.solBelow === false) { const { calm: _calm, ...rest } = settings; settings = rest; } // (calm goes with the wall)
           if (proOpen || proClose) { const { dlmmProOpen: _o, dlmmProClose: _c, ...rest } = settings || {}; settings = { ...rest, ...(proOpen ? { dlmmProOpen: proOpen } : { dlmmProClose: proClose }) }; }
           // the owner pressed Start on a keeper made before its coin graduated
           if (pressed) rec = { ...rec, grad: { ...rec.grad, go: rAt } };
-          rec = { ...rec, stopped: false, withdrawn: false, handled: rAt, settings, restartFor: running && (routerChanged || wallChanged) ? rAt : 0 }; saveRec(rec);
+          rec = { ...rec, stopped: false, withdrawn: false, handled: rAt, settings, restartFor: running && (routerChanged || wallChanged || calmChanged) ? rAt : 0 }; saveRec(rec);
           // the volatility shape, the Sniper switch and DLMM Pro requests are read at the keeper's start too: restarted between rounds the same way
           if (running && (volChanged || sniperChanged || proOpen || proClose)) { rec = { ...rec, restartFor: rAt }; saveRec(rec); }
           // the settings file is brought up to date now, so any later start of this keeper uses what the owner chose
@@ -729,6 +736,7 @@ export function startHosted({ dir, cfg, me, conn, say, loadPool = (pool) => DLMM
             routerChanged ? `Multi-pool Router ${opts.router ? "on" : "off"}${running ? ": the keeper restarts between rounds to apply it." : "."}` : null,
             wallChanged ? `SOL-only wall ${opts.solBelow ? "on" : "off"}${running ? ": applied at the keeper's next round." : "."}` : null,
             volChanged ? `Volatility shape ${opts.volShape ? "on" : "off"}${running ? ", from the keeper's next re-morph." : "."}` : null,
+            calmChanged ? `Calm setting on${running ? ": applied at the keeper's next round." : "."}` : null,
             // notes are cut at 160 characters: the shorter genome line when the router line is there too
             opts.genome ? (routerChanged || wallChanged || volChanged ? "Genome saved for the next fresh Swarm; a running Swarm keeps its own shape." : "Genome saved: it seeds the Swarm the next time this keeper starts fresh; a running Swarm keeps evolving its own shape.") : null,
             mixChanged && !routerChanged && !wallChanged && !volChanged && !opts.genome ? `Deposit choice saved: ${opts.mix === "sol" ? "SOL only" : opts.mix === "token" ? "tokens only" : "SOL + tokens"}.` : null,
@@ -782,6 +790,8 @@ export function startHosted({ dir, cfg, me, conn, say, loadPool = (pool) => DLMM
           }
         }
         if (rec.settings?.gradStart === true && waits && !kids.has(rec.keeper) && !gateReady()) { say("hosted: this keeper program can't check a pool's price before it opens; keepers waiting for a graduation don't start until it's updated"); continue; }
+        // an older keeper program would open its usual narrow shape first: it waits, with the SOL in the keeper wallet
+        if (rec.settings?.solBelow === true && rec.settings?.calm && !rec.stopped && !kids.has(rec.keeper) && k.status !== "withdrawing" && !calmReady()) { say("hosted: this keeper program doesn't know the calm setting; keepers with it don't start until it's updated"); continue; }
         if (!waits && !rec.stopped && !kids.has(rec.keeper) && k.status !== "withdrawing" && !(await hasFunds(rec))) {
           // nothing in the keeper wallet yet: it stays "ready" (never "running") and is looked at again next tick. Shared
           // creator fees are still paid out to it: they can be its first deposit.
