@@ -4,6 +4,7 @@ import { genomePicker, genomeSetting, routerCheckbox, GenomeChoice } from "./gen
 import { hookSettings, mergeChains, normalizeHookState, isAddr, shortAddr as shortHex, liveUrl } from "./evm-hook-lib.mjs";
 import { zip, launchers } from "./keeper-pack.mjs";
 // the SOL-only wall (beta): only on / off is chosen here; the settings it writes are fixed in netlify/lib/solwall.mjs
+import { CALM_LABEL, CALM_WHAT, calmBins, withCalm } from "../netlify/lib/calmwall.mjs";
 import { VOL_SHAPE_LABEL, VOL_SHAPE_WHAT, VOL_SHAPE_TRADEOFF, volShapeSwarm } from "../netlify/lib/volswitch.mjs";
 import { solWallPolicy, SOL_WALL_LABEL, SOL_WALL_WHAT, SOL_WALL_TRADEOFF, SOL_WALL_NEEDS_SOL } from "../netlify/lib/solwall.mjs";
 // Run it on Morph's servers (a hosted keeper, the same steps as /app and /run) next to Download my keeper
@@ -382,7 +383,7 @@ async function loadAuto() {
     box.innerHTML = `<div class="ka"><b>Auto</b><p class="small mute" style="margin:6px 0 0">Couldn't read the coin right now (${esc(e?.message ?? e)}), so the standard settings are filled in. The keeper re-tunes itself once it's running.</p><p class="small mute" style="margin:6px 0 0">${esc(policyLine())}</p></div>`;
   }
 }
-const policyLine = () => `Deposit: ${MIX_NAME[kMix()]}, nothing swapped. Rules: ${policyMode() === "coin" ? "your coin's pool, so it never pulls out and never sells your coin" : "stays in the pool (exits off)"}.${kc("ks-solwall", false) ? " SOL-only wall: on (SOL below price only)." : ""}${QS.get("genome") ? " Starts from the genome in your link." : ""}`;
+const policyLine = () => `Deposit: ${MIX_NAME[kMix()]}, nothing swapped. Rules: ${policyMode() === "coin" ? "your coin's pool, so it never pulls out and never sells your coin" : "stays in the pool (exits off)"}.${kc("ks-solwall", false) ? " SOL-only wall: on (SOL below price only)." : ""}${linkCalm() ? ` ${CALM_LABEL}: on. ${CALM_WHAT}` : ""}${QS.get("genome") ? " Starts from the genome in your link." : ""}`;
 function renderAuto() {
   if (!auto) return;
   const why = auto.reasons.map((x: string) => `<li>${esc(x)}</li>`).join("");
@@ -546,6 +547,8 @@ async function downloadEVM() {
 }
 
 const holderPct = (x: number) => `${Math.round(x * 1000) / 10}%`; // Morph cut shares, e.g. 2.5%
+/** The calm setting a /big link asked for: the wall's depth, only for that link's pool and while the SOL-only wall stays ticked. */
+const linkCalm = () => (setup && !setup.evm && setup.pool === QS.get("pool") && kc("ks-solwall", false) ? calmBins(Number(QS.get("calm"))) : null);
 /** The pool a link asked for (/me's cards: ?mint=&pool=), while the coin box still holds that link's coin; else "". */
 const linkPool = (mint: string) => { const p = QS.get("pool") || ""; return mint === QS.get("mint") && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(p) ? p : ""; };
 let lookupSeq = 0; // bumped on every lookup, so a slow holder check can't add a line to a newer one
@@ -648,7 +651,12 @@ async function showChoice(mint: string) {
   // the same Download my keeper button as before (its click still builds the folder), moved next to the hosted one
   const dl = $("dl") as HTMLButtonElement, slot = $("hdlslot");
   dl.className = "btn"; dl.textContent = DOWNLOAD_LABEL; dl.hidden = false; slot.appendChild(dl); slot.insertAdjacentHTML("beforeend", downloadHelp());
-  $("hgo").addEventListener("click", () => flow(runHosted)());
+  $("hgo").addEventListener("click", () => {
+    // the calm setting is signed on /run only: this button would start the ordinary wall
+    const calm = calmBins(Number(QS.get("calm")));
+    if (hosted && calm && hosted.pool === QS.get("pool")) return hSay(`The calm setting starts on <a href="/run?coin=${esc(hosted.coin)}&pool=${esc(hosted.pool)}&calm=${calm}&mix=sol">Run it here</a>.`, "err");
+    flow(runHosted)();
+  });
   box.hidden = false;
   if (!hosted && noDownloadWhy) log(noDownloadWhy, "err");
   // a wallet this site already knows: say if it has a keeper here on Morph's servers
@@ -749,7 +757,7 @@ async function download() {
     const dir = `MorphKeeper-${sym}/`;
     const blob = zip([
       { name: dir + "morph-keeper.mjs", data: new Uint8Array(await prog.arrayBuffer()) },
-      { name: dir + "settings.json", data: enc.encode(JSON.stringify(settings, null, 2)) },
+      { name: dir + "settings.json", data: enc.encode(JSON.stringify(withCalm(settings, linkCalm()), null, 2)) },
       { name: dir + "dev-key.txt", data: enc.encode(`PASTE YOUR ${lp ? "" : "DEV "}WALLET PRIVATE KEY HERE (replace this whole line)\n`) },
       ...launchers(dir, "morph-keeper.mjs"),
       { name: dir + "README.txt", data: enc.encode(lp ? readmeLP(sym, setup.wallet, split) : readme(sym, setup.devWallet)) },

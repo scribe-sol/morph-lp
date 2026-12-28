@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Big coins</title>
+<meta name="description" content="Bitcoin, Ethereum, Hyperliquid and more, with a deep, calm wall of SOL that moves at most once a day.">
+<meta property="og:site_name" content="Morph">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Big coins">
+<meta property="og:description" content="Bitcoin, Ethereum, Hyperliquid and more, with a deep, calm wall of SOL that moves at most once a day.">
+<meta property="og:url" content="https://morphliquidity.fun/big">
+<meta property="og:image" content="https://morphliquidity.fun/og/default.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Big coins">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/logo.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0b0a0f">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+.eh{margin:28px 0 6px}.eh h1{font-size:clamp(30px,4.6vw,46px);margin:0}
+.bigs{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px;margin:22px 0 8px}
+.bigs .card{padding:18px;display:flex;flex-direction:column;gap:12px}.bigs h2{font-size:21px;margin:0}.bigs h2 small{color:var(--mute);font-weight:400;font-size:15px}
+.bigs dl{display:grid;grid-template-columns:1fr auto;gap:6px 12px;margin:0;font-size:15px}.bigs dt{color:var(--mute)}.bigs dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.bigs .btn{margin-top:auto;text-align:center}
+.how{padding-left:20px;max-width:720px}.how li{margin:8px 0}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo-light.png" alt="Morph" width="95" height="44"></a>
+  <div><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
+</nav></header>
+<main class="wrap">
+  <div class="eh"><h1>Big coins</h1></div>
+  <p class="mute" style="max-width:640px">Bitcoin, Ethereum, Hyperliquid and more, with a deep, calm wall of SOL that moves at most once a day.</p>
+  <p class="small mute" id="note" role="status">Loading…</p>
+  <div class="bigs" id="list"></div>
+  <h2 style="margin-top:30px;font-size:26px">How it works</h2>
+  <ul class="how small mute" style="margin-bottom:48px">
+    <li>You put in SOL. It goes in as one deep wall under the price, two to three normal days of movement deep, with most of it at the bottom.</li>
+    <li>When the price dips, the wall buys. That coin is only offered back at or above what it paid. If the price stays down, you hold the coin.</li>
+    <li>The wall follows the price up once it is 5% above, at most once a day. It earns trading fees while the price is inside it.</li>
+    <li>SOL you add later goes in when the price is above your wall, and the wall moves up to it then. That can take a while. To use it right away, withdraw and start again.</li>
+    <li>These coins trade in pools with tiny price steps. Morph picks a pool whose steps can hold the wall, and skips a coin when none does.</li>
+    <li>"Last 3 weeks" replays the wall on the pool's real hourly prices against simply holding the SOL, for 10 SOL. Fees are worked out from today's liquidity, so in small pools they're partly a guess.</li>
+    <li>In our tests over about 15 weeks it ended close to holding SOL on average, with some pools ahead and some behind. In the last six weeks narrow shapes lost far more. It isn't a promise of profit.</li>
+    <li>Bitcoin, Ethereum, Hyperliquid, Zcash and Dogecoin on Solana are versions issued through the company or bridge named on the card. If that issuer fails, the coin can lose its value. Coinbase can also freeze cbBTC.</li>
+  </ul>
+</main>
+<footer><div class="wrap"><span>Morph · not financial advice · coins can lose all their value</span><span><a href="/docs">Docs</a></span></div></footer>
+<script src="/big.js"></script>
+<script src="/menu.js" defer></script>
+</body>
+</html>

@@ -464,12 +464,12 @@ test("keeper wiring for A and B: gated by sbOpt.on, mode off runs the very same 
   assert.match(src, /const driftedRaw = Math\.abs\(geo\.drift\) > trig \* geo\.half && !\(sbG\?\.intoWall \|\| sbG\?\.near\);/);
   // near: an optional due (not "must"), so the 6h optional gap, the fee guard, the payback gate and the batch's exact-cost
   // check all apply; the daily caps too
-  assert.match(src, /const due = drifted \|\| .* \|\| !!ladderUp \|\| !!sbG\?\.near \|\| sbSwitch;/);
+  assert.match(src, /const due = drifted \|\| .* \|\| !!ladderUp \|\| \(!!sbG\?\.near && !calmOn\) \|\| sbSwitch;/);
   // the switch-over: a one-off ("migrate": daily limits and failure back-off, no payback hold), only with the mode on and
   // only until the first SOL-only open has landed (state.sbWall); off, sbSwitch is false and every expression is as before
   assert.match(src, /const sbSwitch = !!sbOpt\.on && !state\.sbWall && !sbHold && \(s\.amountX \+ s\.feeX\) \* \(Number\(pos\.price\) \|\| 0\) >= 0\.01;/);
-  assert.match(src, /const must = drifted \|\| outOfRange \|\| restoring \|\| migrate \|\| sbSwitch;/);
-  assert.match(src, /const rmReason = restoring \? "restore" : migrate \|\| sbSwitch \? "migrate" : geo\.out \? "out-of-range" : drifted \? "drift" : "optional";/);
+  assert.match(src, /const must = drifted \|\| outOfRange \|\| restoring \|\| migrate \|\| sbSwitch \|\| deposit;/);
+  assert.match(src, /const rmReason = restoring \? "restore" : migrate \|\| sbSwitch \|\| deposit \? "migrate" : geo\.out \? "out-of-range" : drifted \? "drift" : "optional";/);
   assert.match(src, /if \(rmGate\.kind === "pays" && !llClaimed\) \{/);
   // where the wall was built (for the % distance), written only with the mode on
   assert.ok(src.split("\n").filter((l) => /sbWall: \{/.test(l)).every((l) => /^\s*state = \{ \.\.\.state, sbWall:/.test(l)));

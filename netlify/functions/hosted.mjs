@@ -34,6 +34,7 @@ import { VOL_SHAPE_NOT_YET, guardianHasVolShape } from "../lib/volswitch.mjs";
 import { hostedMessage, guardianMessage, cleanHostedOptions, hostedSettingsSummary, HOSTED_ACTIONS, HOSTED_OPEN, SIGN_WINDOW_MS, STATUSES,
   atlasReady, ATLAS_NOT_YET, SNIPER_NEEDS_NEW_WALLET, SNIPER_NOT_WITH_WALL, PRO_NEEDS_NEW_WALLET, renewsKeeper, versionAtLeast, NEW_WALLET_GUARDIAN,
   NEW_WALLET_NOT_YET, ROUTER_MAX_POOLS, ROUTER_NOT_YET, routerThin, routerPoolClosed, toUnits, hostedCaps, capRefusal, waitRefusal, waitsForGrad, READY_HOLDS_MS, startsAgain } from "../lib/hosted.mjs";
+import { CALM_NEW_ONLY, CALM_NOT_YET, SOL_FIRST, guardianHasCalm } from "../lib/calmwall.mjs";
 import { coinStage, guardianHasGrad, GRAD_NOT_YET, GRAD_PAIR } from "../lib/gradstart.mjs";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -47,6 +48,7 @@ const key = (owner, pool) => `${owner}:${pool}`;
 // whether Morph Guardian (its last signed heartbeat, functions/guardian.mjs) runs a version that knows the SOL-only wall
 const solWallReady = async () => guardianHasSolWall((await getStore({ name: "guardian" }).get("beat", { type: "json" }).catch(() => null))?.version);
 const volShapeReady = async () => guardianHasVolShape((await getStore({ name: "guardian" }).get("beat", { type: "json" }).catch(() => null))?.version);
+const calmReady = async () => guardianHasCalm((await getStore({ name: "guardian" }).get("beat", { type: "json" }).catch(() => null))?.version);
 const gradReady = async () => guardianHasGrad((await getStore({ name: "guardian" }).get("beat", { type: "json" }).catch(() => null))?.version);
 // which Phase 8 options (Sniper, DLMM Pro) Morph Guardian can take for hosted keepers: { sniper, dlmmPro }
 const atlasNow = async () => atlasReady(await getStore({ name: "guardian" }).get("beat", { type: "json" }).catch(() => null));
@@ -173,7 +175,7 @@ export default handle(async (req) => {
       return { pool: p.address, name: p.name, tvl: Number(p.tvl) || 0, binStep: p.pool_config?.bin_step, baseFeePct: p.pool_config?.base_fee_pct, symbol: (p.token_x?.address === find ? p.token_x : p.token_y)?.symbol || "", price,
         // pool activity for the profit estimate on /app (USD, from Meteora's data service; null when it doesn't say)
         volume24Usd: num(p.volume?.["24h"]), fees24Usd: lpFees(num(p.fees?.["24h"]), num(p.protocol_fees?.["24h"])), solUsd: num(solTok?.price),
-        solWall: await solWallReady(), volShape: await volShapeReady(), atlas, hosted, routerPools, ...(poolNotSol ? { poolNotSol } : {}) };
+        solWall: await solWallReady(), volShape: await volShapeReady(), calm: await calmReady(), atlas, hosted, routerPools, ...(poolNotSol ? { poolNotSol } : {}) };
     }
     // an unsigned deposit for the owner's wallet: SOL (and coin) from the owner to their own keeper wallet, nothing else
     if (u.searchParams.get("deposit")) {
@@ -223,7 +225,7 @@ export default handle(async (req) => {
     if (owner) {
       if (!B58.test(owner)) throw new HttpError(400, "bad wallet");
       const { blobs } = await store.list({ prefix: `${owner}:` });
-      return { keepers: (await Promise.all(blobs.map((b) => store.get(b.key, { type: "json" })))).filter(Boolean).map(pub), solWall: await solWallReady(), volShape: await volShapeReady(), grad: await gradReady(), atlas: await atlasNow() };
+      return { keepers: (await Promise.all(blobs.map((b) => store.get(b.key, { type: "json" })))).filter(Boolean).map(pub), solWall: await solWallReady(), volShape: await volShapeReady(), calm: await calmReady(), grad: await gradReady(), atlas: await atlasNow() };
     }
     if (u.searchParams.get("guardian")) {
       const { blobs } = await store.list();
@@ -274,6 +276,7 @@ export default handle(async (req) => {
   // the SOL-only wall switch (on or off) only once the guardian checks signatures with its line in them
   if (options.solBelow !== undefined && !(await solWallReady())) throw new HttpError(409, SOL_WALL_NOT_YET);
   if (options.volShape !== undefined && !(await volShapeReady())) throw new HttpError(409, VOL_SHAPE_NOT_YET);
+  if (options.calm !== undefined && !(await calmReady())) throw new HttpError(409, CALM_NOT_YET);
   if (options.gradStart) {
     if (action !== "enroll") throw new HttpError(400, "That is chosen when the keeper wallet is made.");
     if (!(await gradReady())) throw new HttpError(409, GRAD_NOT_YET);
@@ -319,6 +322,10 @@ export default handle(async (req) => {
   // a one-off DLMM Pro request is shown with its own time (the guardian takes it once, by that time)
   if (settings && options.dlmmProOpen) { settings.dlmmProOpen = { ...options.dlmmProOpen, at }; delete settings.dlmmProClose; }
   if (settings && options.dlmmProClose) { settings.dlmmProClose = { at }; delete settings.dlmmProOpen; }
+  // wall off: calm goes with it, so turning the wall on again never brings back what the owner didn't sign for
+  if (settings && options.solBelow === false) delete settings.calm;
+  // calm is for a keeper that starts from nothing: put on one with a shape of its own it would only be half there
+  if (options.calm && (cur?.keeper || cur?.status === "creating") && !renew && cur.status !== "withdrawn" && !(cur.settings?.solBelow === true && cur.settings?.calm)) throw new HttpError(409, CALM_NEW_ONLY);
   if (action === "enroll") {
     // only a wallet that was never made can be asked for again; a keeper wallet that exists is never replaced, except
     // one stopped with everything sent back when this request asks for what it can't do (renewsKeeper)
@@ -338,6 +345,7 @@ export default handle(async (req) => {
     const { dlmm } = await loadPool(pool);
     const mintX = dlmm.tokenX.publicKey.toBase58(), mintY = dlmm.tokenY.publicKey.toBase58();
     if (mintX !== SOL && mintY !== SOL) throw new HttpError(400, "Hosted keepers run coin/SOL pools only.");
+    if (mintX === SOL && !options.gradStart) throw new HttpError(400, SOL_FIRST);
     const coinTok = mintX === SOL ? dlmm.tokenY : dlmm.tokenX;
     const why = coinRefusal(coinTok.owner?.toBase58?.() || TOKEN, coinTok.mint?.tlvData);
     if (why) throw new HttpError(400, why);
