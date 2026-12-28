@@ -1,4 +1,5 @@
 // "Run it here": a keeper that runs on Morph Guardian, so nothing needs downloading. See netlify/lib/hosted.mjs.
+import { calmBins, calmDeepPct, CALM_LABEL, CALM_NOT_YET, CALM_WHAT } from "../netlify/lib/calmwall.mjs";
 import { walletButton, flow, toast, canWalletSend, walletSendOne, walletMoved, fromWalletText } from "./wallet";
 import { cleanHostedOptions, renewsKeeper, GRAD_PRESS, ROUTER_MIN_SOL, ROUTER_MAX_POOLS } from "../netlify/lib/hosted.mjs";
 // the SOL-only wall (beta): only on / off is chosen here; its settings are fixed in netlify/lib/solwall.mjs
@@ -65,6 +66,10 @@ const urlDep = (() => {
   return p.length >= 3 && p.slice(0, 4).every((x) => Number.isFinite(x) && x >= 0) ? { sol: p[0], coin: p[1], price: p[2], at: p[3] || 0 } : null;
 })();
 let mixTouched = false;
+// ?calm=<bins>&coin=&pool= (/big): the SOL-only wall with the calm setting, for that pool only. Prefills; Start still asks the wallet.
+const urlCalm = calmBins(Number(QS.get("calm"))), calmPool = QS.get("pool") || "";
+let calmReady = false;
+const calmFor = (pool: string) => (urlCalm && calmReady && pool === calmPool ? urlCalm : null);
 // ?copy=<pool>:<wallet> ("Copy this setup" on /live and /genomes): that keeper's coin, pool, shape, deposit choice and
 // switches, filled in once its setup has been read. Like the other links it only prefills: Start still asks the wallet.
 let copied: { mint: string; pool: string; mix: Mix | null; solBelow: boolean; volShape: boolean; applied: boolean } | null = null;
@@ -123,9 +128,10 @@ const switchValues = (o: any) => Object.fromEntries(["solBelow", "volShape", "sn
 /** This keeper's on/off switches as the site knows them, sent along with every change: Morph Guardian reads only the
  * newest signed request, so a switch pressed moments after another (or before a restart) must carry both. */
 function switchesOf(pool: string) {
-  const k = keepers.find((x) => x.pool === pool), s = k?.settings || {}, out: { solBelow?: boolean; volShape?: boolean; sniper?: boolean; gradGo?: boolean } = {};
+  const k = keepers.find((x) => x.pool === pool), s = k?.settings || {}, out: { solBelow?: boolean; volShape?: boolean; calm?: number; sniper?: boolean; gradGo?: boolean } = {};
   if (solWallReady && typeof s.solBelow === "boolean") out.solBelow = s.solBelow;
   if (volReady && typeof s.volShape === "boolean") out.volShape = s.volShape;
+  if (calmReady && out.solBelow && s.calm) out.calm = s.calm;
   if (s.gradGo === true && k.status === "ready") out.gradGo = true; // (Start pressed, not running yet)
   if (atlas.sniper && s.sniperWallet === true && typeof s.sniper === "boolean") out.sniper = s.sniper;
   return out;
@@ -161,8 +167,8 @@ function proUI() {
   const row = document.getElementById("h-pro-pool-l");
   if (row) row.style.display = proBox()?.checked ? "block" : "none";
 }
-function startOptions(action: "enroll" | "resume", pool: string, at: number): { genome?: any; router?: boolean; routerPools?: string[]; mix?: Mix; deposit?: any; solBelow?: boolean; volShape?: boolean; sniper?: boolean; dlmmPro?: string } {
-  const out: { genome?: any; router?: boolean; routerPools?: string[]; mix?: Mix; deposit?: any; solBelow?: boolean; volShape?: boolean; sniper?: boolean; dlmmPro?: string } = {};
+function startOptions(action: "enroll" | "resume", pool: string, at: number): { calm?: number; genome?: any; router?: boolean; routerPools?: string[]; mix?: Mix; deposit?: any; solBelow?: boolean; volShape?: boolean; sniper?: boolean; dlmmPro?: string } {
+  const out: { calm?: number; genome?: any; router?: boolean; routerPools?: string[]; mix?: Mix; deposit?: any; solBelow?: boolean; volShape?: boolean; sniper?: boolean; dlmmPro?: string } = {};
   // an enroll makes a new keeper wallet, which starts with the Router and SOL-only wall off (not an old wallet's settings)
   const fresh = action === "enroll";
   if (!fresh) Object.assign(out, switchesOf(pool));
@@ -174,6 +180,15 @@ function startOptions(action: "enroll" | "resume", pool: string, at: number): { 
   if (wallTouched && solWallReady) {
     const want = !!wallBox()?.checked;
     if (want !== (!fresh && wallOf(pool))) out.solBelow = want;
+  }
+  // a calm link never starts anything else: not when the box was unticked, nor when the Guardian couldn't be read
+  if (urlCalm && pool === calmPool) {
+    if (!calmFor(pool) || !wallBox()?.checked) throw new Error("This link is for the calm setting, but the SOL-only wall is off. Look the coin up again, or open Run it here without the link.");
+    const cur = keepers.find((k) => k.pool === pool), had = cur?.settings || {};
+    out.solBelow = true; out.calm = (cur?.status !== "withdrawn" && had.solBelow === true && had.calm) || urlCalm;
+    if (had.volShape === true) out.volShape = false; // (left on from before: calm runs without them)
+    if (had.sniper === true) out.sniper = false;
+    if (had.router === true) out.router = false;
   }
   if (volTouched && volReady) {
     const want = !!volBox()?.checked;
@@ -277,16 +292,18 @@ async function find() {
   if (!coin) { toast("Paste the coin's address first."); return; }
   $("findbtn").disabled = true;
   try {
-    const theirs = copied && copied.pool && coin === copied.mint ? copied.pool : ""; // another coin typed: its own biggest pool
+    const theirs = copied && copied.pool && coin === copied.mint ? copied.pool : urlCalm && coin === (QS.get("coin") || QS.get("mint")) ? calmPool : ""; // another coin typed: its own biggest pool
     const r = await fetch(`/api/hosted?find=${encodeURIComponent(coin)}${theirs ? `&pool=${encodeURIComponent(theirs)}` : ""}`); const j = await r.json();
     if (!r.ok) throw new Error(j.error || "couldn't find a pool");
     found = j;
-    setSolWallReady(j.solWall); setVolReady(j.volShape); setAtlasReady(j.atlas);
+    setSolWallReady(j.solWall); setVolReady(j.volShape); setAtlasReady(j.atlas); calmReady = j.calm === true;
     applyCopied(j.pool, theirs);
+    const calm = calmFor(j.pool); if (calm) { wallBox()!.checked = true; wallTouched = true; wallUI(); }
     const m0 = (document.getElementById("h-mix") as HTMLSelectElement | null)?.value || copied?.mix || urlMix || "sol";
     const sol0 = urlDep?.sol ? plain(urlDep.sol) : "", coin0 = urlDep?.coin ? plain(urlDep.coin) : "";
     $("found").innerHTML = `<div class="card"><b>${esc(j.name)}</b> <span class="mute">pool ${esc(short(j.pool))}</span>
-      <div class="acts"><button class="btn primary" id="enroll">Start</button></div>
+      ${urlCalm && coin === (QS.get("coin") || QS.get("mint")) ? `<p class="small" style="margin:8px 0 0">${calm ? `<b>${esc(CALM_LABEL)}: on.</b> The wall is ${calmDeepPct(calm, Number(j.binStep))}% deep. ${esc(CALM_WHAT)}` : esc(calmReady ? "Couldn't read that pool just now. Try again in a minute." : CALM_NOT_YET)}</p>` : ""}
+      <div class="acts"><button class="btn primary" id="enroll"${urlCalm && !calm && coin === (QS.get("coin") || QS.get("mint")) ? " disabled" : ""}>Start</button></div>
       <p class="small mute" id="h-from"></p>
       <p class="setup" id="h-setup" role="status" hidden></p>
       <p class="small mute">${hostedDisclosure().slice(0, 2).join("<br>")}</p></div>`;
@@ -503,7 +520,7 @@ async function refresh() {
   let list: any[] | null = null;
   try {
     const r = await fetch(`/api/hosted?owner=${me}`); const j = await r.json();
-    if (r.ok && wallet?.address === me) { list = (j.keepers || []) as any[]; setSolWallReady(j.solWall); setVolReady(j.volShape); setAtlasReady(j.atlas); }
+    if (r.ok && wallet?.address === me) { list = (j.keepers || []) as any[]; setSolWallReady(j.solWall); setVolReady(j.volShape); setAtlasReady(j.atlas); calmReady = j.calm === true; }
   } catch { /* a missed read: try again */ }
   if (wallet?.address !== me) return; // the wallet switched accounts meanwhile (read or not): its own refresh shows its keepers
   if (list) {
@@ -634,11 +651,11 @@ async function setVol(pool: string, want: boolean) {
 // what a hosted keeper was started with (genome, Router, deposit choice), from the site's public summary
 // (wall: name the SOL-only wall here too; a ready or running keeper's card has its own row for it)
 function settingsLine(s: any, wall = true) {
-  if (!s || (!s.genome && s.router == null && !s.mix && !(wall && s.solBelow === true) && !(wall && s.volShape === true) && !s.sniperWallet && !s.dlmmPro)) return "";
+  if (!s || (!s.genome && s.router == null && !s.mix && !(wall && s.solBelow === true) && !(s.solBelow === true && s.calm) && !(wall && s.volShape === true) && !s.sniperWallet && !s.dlmmPro)) return "";
   const g = s.genome ? (s.genome.id ? `genome <a href="/genomes">${esc(short(s.genome.id.split(":")[0]))}</a> (Copy-Swarm)` : `genome \u201c${esc(s.genome.name || "from a file")}\u201d (file)`) : "";
   const r = s.router == null ? "" : `Multi-pool Router ${s.router ? "on" : "off"}${Array.isArray(s.routerPools) && s.routerPools.length ? ` (other pool ${s.routerPools.map((x: string) => esc(short(x))).join(", ")})` : ""}`;
   const m = (MIXES as string[]).includes(s.mix) ? `deposit ${MIX_NAME[s.mix as Mix]}` : "";
-  const w = wall && s.solBelow === true ? "SOL-only wall on" : "", v = wall && s.volShape === true ? "Volatility shape on" : "";
+  const w = wall && s.solBelow === true ? "SOL-only wall on" : "", v = [s.solBelow === true && s.calm ? `${CALM_LABEL} on` : "", wall && s.volShape === true ? "Volatility shape on" : ""].filter(Boolean).join(" · ");
   const sn = s.sniperWallet ? `${SNIPER_LABEL} ${s.sniper === true ? "on" : "off"}` : "", dp = s.dlmmPro ? PRO_LABEL : "";
   return `<p class="small mute">Started with: ${[m, g, r, w, v, sn, dp].filter(Boolean).join(" · ")}</p>`;
 }
