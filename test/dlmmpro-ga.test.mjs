@@ -216,6 +216,6 @@ test("hosted first deposit: the log says what the wallet has, what goes in and w
   assert.ok(!/sol \+ 0\.08/.test(first.replace(/\/\/.*$/gm, "")), "no + 0.08 in the code");
   assert.match(e, /const sol = Math\.max\(0, Math\.min\(state\.sol, bal\.sol - 0\.08\)\)/, "redeploy's own rule, unchanged");
   assert.ok(Math.abs(Math.min(sol, bal - 0.08) - sol) < 1e-12, "so the put-back is the same 0.2920 the line said");
-  assert.match(first, /await redeploy\(undefined, true\);/);
+  assert.match(first, /await redeploy\(pos, true\);/);
   assert.match(e, /\$\{first \? "Opening the pool positions" : "Putting the liquidity back"\}/);
 });

@@ -18,6 +18,7 @@ const built = new Map(); let runs = 0;
 const address = () => Keypair.generate().publicKey.toBase58();
 const total = (a, f) => a.reduce((t, p) => t + f(p), 0);
 
+const SOL = "So11111111111111111111111111111111111111112";
 /**
  * sol / token: the wallet. positions: [{ lo, hi, x, y }]. opens: how many positions a re-morph opens (default: the shape's).
  * factor: the site's volatility width. waiting: creator fees. send(kind, n, w): "reject" | "502" (it lands, the answer is
@@ -28,7 +29,7 @@ const total = (a, f) => a.reduce((t, p) => t + f(p), 0);
  * candles: 30-minute closes Meteora would answer with (null: it can't be reached).
  * reads(token, n): what the n-th balance read answers for the coin (null: it couldn't be read). entry: the keeper source to run.
  */
-export async function runKeeper({ sol, token = 0, positions = [], opens = null, factor = 1, active = 100, price = 0.001, waiting = 0, bp = null, state = {}, settings = {}, send = () => null, candles = null, reads = (t) => t, downtime = 0, onDown = () => {}, ms = 5000, entry = "keeper-src/entry.mjs" }) {
+export async function runKeeper({ solFirst = false, sol, token = 0, positions = [], opens = null, factor = 1, active = 100, price = 0.001, waiting = 0, bp = null, state = {}, settings = {}, send = () => null, candles = null, reads = (t) => t, downtime = 0, onDown = () => {}, ms = 5000, entry = "keeper-src/entry.mjs" }) {
   const dir = join(tmp, `r${++runs}`); mkdirSync(dir);
   if (!built.has(entry)) {
     const f = join(tmp, `k${built.size}.mjs`);
@@ -65,6 +66,7 @@ export async function runKeeper({ sol, token = 0, positions = [], opens = null, 
     const path = req.url.split("?")[0], ask = new URL(req.url, "http://x").searchParams.get("pool"), out = (o, code = 200) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
     if (path === "/api/positions") return out({ activeBinId: active, price, summary: summary(ask), positions: inPool(ask).map((p) => ({ address: p.address, lowerBinId: p.lo, upperBinId: p.hi, amountX: p.x, amountY: p.y, feeX: p.fx || 0, feeY: p.fy || 0 })) });
     if (path === "/api/balance") { const t = reads(w.token, looks++); return out(t == null ? { sol: w.sol, token: 0, tokenUnread: true } : { sol: w.sol, token: t }); }
+    if (path === "/api/pool") return out({ mintX: solFirst ? SOL : coin, mintY: solFirst ? coin : SOL });
     if (path === "/api/creator-fees") return out({ claimable: w.waiting });
     if (path === "/api/rebalance") {
       if (b.legs.length > 8 || b.legs.some((l) => l.toOffset < l.fromOffset || l.toOffset - l.fromOffset >= 70 || Math.abs(l.fromOffset) > 200 || Math.abs(l.toOffset) > 200)) return out({ error: "invalid shape segment" }, 400); // the real site's limits

@@ -146,12 +146,12 @@ test("guardian: the signed switch reaches the record and a change restarts a run
   const g = src("guardian-src/hosted.mjs");
   assert.match(g, /if \(typeof options\.solBelow === "boolean"\) out\.solBelow = options\.solBelow;/, "signedOptions passes the signed switch on");
   assert.match(g, /const wallChanged = typeof opts\.solBelow === "boolean" && opts\.solBelow !== \(rec\.settings\?\.solBelow === true\);/);
-  assert.match(g, /restartFor: running && \(routerChanged \|\| wallChanged\) \? rAt : 0/);
+  assert.match(g, /restartFor: running && \(routerChanged \|\| wallChanged \|\| calmChanged\) \? rAt : 0/);
   assert.match(g, /const settingsFor = \(rec\) => hostedKeeperSettings\(rec, \{ site: cfg\.site, dir, coinPolicy, launchPolicy \}\);/);
   // the keeper does the switch-over itself once it starts with the wall on (the existing one-time "migrate" re-morph)
   const e = src("keeper-src/entry.mjs");
   assert.match(e, /const sbSwitch = !!sbOpt\.on && !state\.sbWall/);
-  assert.match(e, /migrate \|\| sbSwitch \? "migrate"/);
+  assert.match(e, /migrate \|\| sbSwitch \|\| deposit \? "migrate"/);
 });
 
 // ---------------- /api/hosted: the server refuses anything but a boolean, and never stores other fields ----------------
