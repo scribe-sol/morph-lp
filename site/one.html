@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One Deposit</title>
+<meta name="description" content="Put in SOL once. Morph spreads it over up to three big coins and looks again every week.">
+<meta property="og:site_name" content="Morph">
+<meta property="og:type" content="website">
+<meta property="og:title" content="One Deposit">
+<meta property="og:description" content="Put in SOL once. Morph spreads it over up to three big coins and looks again every week.">
+<meta property="og:url" content="https://morphliquidity.fun/one">
+<meta property="og:image" content="https://morphliquidity.fun/og/default.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="One Deposit">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/logo.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0b0a0f">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<style>
+main{max-width:720px!important}
+.eh{margin:28px 0 6px}.eh h1{font-size:clamp(30px,4.6vw,46px);margin:0}
+#box{margin:20px 0 14px;display:grid;gap:14px}#box p{margin:0}#box #form{display:grid;gap:12px}
+#box .btn{width:100%}
+.sums{display:grid;grid-template-columns:1fr 1fr;gap:10px}.sums div{background:var(--card-2);border-radius:var(--radius-s);padding:12px 14px}.sums small{display:block;color:var(--mute);font-size:14px}.sums b{font-size:19px;font-variant-numeric:tabular-nums}
+#view{display:grid;gap:14px}#view:empty{display:none}#view h3{margin:6px 0 0}
+.walls,.moves{list-style:none;margin:0;padding:0;display:grid;gap:10px}.walls .card{padding:14px 16px;background:var(--card-2);box-shadow:none}
+.wh{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}.wh .pill{white-space:normal}
+.walls dl,.where{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:10px 0 0;font-size:15px}#view .where{margin:0 2px}.walls dt,.where dt{color:var(--mute)}.walls dd,.where dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.moves li{display:flex;flex-wrap:wrap;gap:2px 12px;justify-content:space-between;font-size:15px;border-top:1px solid var(--line);padding-top:10px}
+.how{padding-left:20px}.how li{margin:8px 0}
+</style>
+</head>
+<body>
+<header class="top"><nav class="wrap">
+  <a href="/" aria-label="Morph home"><img src="/logo-light.png" alt="Morph" width="95" height="44"></a>
+  <div><button class="btn" id="conn">Connect wallet</button><button class="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="morph-drawer"><i></i><span class="hide-s">Menu</span></button></div>
+</nav></header>
+<main class="wrap">
+  <div class="eh"><h1>One Deposit</h1></div>
+  <p class="mute">Put in SOL once. Morph spreads it over up to three big coins and looks again every week.</p>
+  <section class="card" id="box" aria-live="polite">
+    <p id="state">Loading…</p>
+    <div id="view"></div>
+    <div id="form" hidden>
+      <label for="amt" id="amt-l">How much SOL</label>
+      <input id="amt" type="text" inputmode="decimal" autocomplete="off" value="2">
+      <p class="small mute" id="split" aria-live="off" hidden></p>
+      <button class="btn primary big" id="go">Start</button>
+    </div>
+    <p class="small mute" id="why" hidden></p>
+    <button class="btn" id="out" hidden>Take everything out</button>
+  </section>
+  <p class="small mute" id="today"></p>
+  <h2 style="margin-top:30px;font-size:26px">Before you start</h2>
+  <ul class="how small mute">
+    <li><b>It can lose money.</b> If a coin falls, you hold some of it until the price is back or you take it out. Then you get SOL plus those coins.</li>
+    <li>In our 20-week replay it did about as well as holding SOL, with smaller bad weeks than one coin alone. Not a promise.</li>
+    <li>It's in beta: 2 to 10 SOL for each wallet.</li>
+    <li>Big coins only, from <a href="/big">this list</a>. On Solana most of them are versions issued by a company or bridge. If that issuer fails, the coin can lose its value.</li>
+  </ul>
+  <h2 style="margin-top:30px;font-size:26px">How it works</h2>
+  <ul class="how small mute" style="margin-bottom:48px">
+    <li>Press Start and sign a message. It's free and moves nothing. Morph makes a keeper wallet that is yours, then asks for one deposit.</li>
+    <li>Each coin gets one deep, calm wall of SOL under the price. It buys when the price dips and earns trading fees while the price is inside it.</li>
+    <li>What a wall bought is only sold as the price climbs back through where it bought. While it waits, Morph leaves it alone.</li>
+    <li>Once a week Morph looks at which coins did well lately. If none did, your SOL just waits.</li>
+    <li>About 0.64 SOL is held aside: up to 0.54 for position rent, which comes back when positions close, and 0.1 for network fees.</li>
+    <li>With three walls open, SOL you add waits until a wall moves up or closes. That can take weeks.</li>
+    <li>Money can leave your keeper wallet only to your own wallet. Take everything out any time with one signature.</li>
+  </ul>
+</main>
+<footer><div class="wrap"><span>Morph · not financial advice · coins can lose all their value</span><span><a href="/docs#one-deposit">Docs</a></span></div></footer>
+<script src="/web3.js"></script>
+<script src="/one.js"></script>
+<script src="/menu.js" defer></script>
+</body>
+</html>
