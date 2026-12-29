@@ -27,10 +27,16 @@
 //     ROUTER_MAX_POOLS pools of this exact pair (same coin and SOL, same order, so the same keeper token accounts),
 //     checked on chain by the site and again by the Guardian before the wallet is made. Limit orders stay in the
 //     owner's own pool.
+//   - Only for a wallet made with a basket (One Deposit, phase 21; the policy of every other wallet doesn't change): the same
+//     Meteora DLMM moves, by the same rules, in up to MAX_POOLS listed pools of several coins, each against SOL. Tokens move
+//     only between a listed pool and the keeper's own account of that pool's coin, coins go out only to the owner's own
+//     accounts of the listed coins. Fixed when the wallet is made; no limit orders, no DLMM Pro, no new bin arrays (their rent
+//     never comes back, and One Deposit only opens where the pool has them).
 // Address lookup tables are refused (their addresses can't be checked).
 import { PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { ROUTER_MAX_POOLS } from "../netlify/lib/hosted.mjs";
+import { MAX_POOLS } from "../netlify/lib/onedeposit.mjs";
 
 export const P = {
   DLMM: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
@@ -78,8 +84,29 @@ const q = (s) => `'${String(s).replace(/[^1-9A-HJ-NP-Za-km-z]/g, "")}'`; // base
 const list = (a) => `[${a.map(q).join(", ")}]`;
 const names = (a) => `[${a.map((n) => `'${n.replace(/[^a-z0-9_]/g, "")}'`).join(", ")}]`;
 
+/** One Deposit's addresses. basket: [{ pool, mint, program }], coin / SOL pools (coin first); one entry per pool. */
+function basketAddresses({ keeper, owner, basket, ...rest }) {
+  // a basket is a policy of its own: never mixed with what the other kinds of wallet take
+  if (Object.values(rest).some((v) => v != null && v !== false)) throw new Error("a basket wallet takes nothing but its pools");
+  for (const k of [keeper, owner]) new PublicKey(k);
+  if (keeper === owner) throw new Error("the keeper wallet must be a separate wallet from the owner's");
+  if (!Array.isArray(basket) || !basket.length || basket.length > MAX_POOLS) throw new Error(`a basket takes 1 to ${MAX_POOLS} pools`);
+  const prog = new Map(), ata = (mint, who, p) => getAssociatedTokenAddressSync(new PublicKey(mint), new PublicKey(who), true, new PublicKey(p)).toBase58();
+  for (const { pool, mint, program } of basket) {
+    new PublicKey(pool); new PublicKey(mint);
+    if (mint === SOL_MINT) throw new Error("a basket pool needs a coin");
+    if (program !== P.TOKEN && program !== P.TOKEN22) throw new Error("unknown token program for the coin");
+    if ((prog.get(mint) ?? program) !== program) throw new Error("one coin, two token programs");
+    prog.set(mint, program);
+  }
+  if (new Set(basket.map((b) => b.pool)).size !== basket.length) throw new Error("a basket pool is listed twice");
+  return { keeper, owner, keeperWsol: ata(SOL_MINT, keeper, P.TOKEN),
+    basket: [...prog].map(([mint, program]) => ({ mint, program, pools: basket.filter((b) => b.mint === mint).map((b) => b.pool), keeperCoin: ata(mint, keeper, program), ownerCoin: ata(mint, owner, program) })) };
+}
+
 /** Every address the policy names, worked out from the inputs. coinProgram: the coin's token program (classic or Token-2022). */
-export function addresses({ keeper, owner, pool, mintX, mintY, coinProgram = P.TOKEN, limitOrders = false, dlmmPro = false, proPool = null, routerPools = null }) {
+export function addresses({ keeper, owner, pool, mintX, mintY, coinProgram = P.TOKEN, limitOrders = false, dlmmPro = false, proPool = null, routerPools = null, basket = null }) {
+  if (basket != null) return basketAddresses({ keeper, owner, basket, pool, mintX, mintY, limitOrders, dlmmPro, proPool, routerPools });
   for (const [k, v] of Object.entries({ keeper, owner, pool, mintX, mintY })) new PublicKey(v); // throws on a bad address
   // Multi-pool Router: the coin's other pools of this pair, fixed at creation (none: the policy every wallet always had)
   const rp = routerPools == null ? [] : routerPools;
@@ -114,7 +141,10 @@ export function condition(a) {
   const dl = `${ix}.filter(i, i.${prog} == ${q(P.DLMM)})`;
   const nm = (v) => `${v}.${parsed}.instruction_name`;
   const na = (v, n) => `${v}.${parsed}.named_accounts['${n}']`;
-  const toks = list([...new Set([P.TOKEN, a.coinProgram])]); // token programs: classic, plus Token-2022 for such a coin
+  const bk = a.basket || null; // One Deposit: several coins' pools (basketAddresses)
+  const okd = bk ? DLMM_OK.filter((n) => n !== "initialize_bin_array") : DLMM_OK, paired = bk ? WITH_PAIR.filter((n) => n !== "initialize_bin_array") : WITH_PAIR;
+  const coinProgs = bk ? bk.map((c) => c.program) : [a.coinProgram];
+  const toks = list([...new Set([P.TOKEN, ...coinProgs])]); // token programs: classic, plus Token-2022 for such a coin
   const lo = a.limitOrders === true; // the Sniper's limit orders (beta): off unless the wallet was made with them
   const pro = a.dlmmPro === true && !!a.proPool; // DLMM Pro (beta): off unless the wallet was made with it
   const rp = Array.isArray(a.routerPools) && a.routerPools.length > 0; // Multi-pool Router: off unless made with its pools
@@ -127,13 +157,13 @@ export function condition(a) {
     `wallet_account.address == ${q(a.keeper)}`,
     `solana.tx.address_table_lookups.count() == 0`,
     // only these programs, anywhere in the transaction
-    `solana.tx.program_keys.all(p, p in ${list([...new Set([P.DLMM, P.SYSTEM, P.TOKEN, a.coinProgram, P.ATA, P.BUDGET, ...(pro ? [DLMM_PRO] : [])])])})`,
+    `solana.tx.program_keys.all(p, p in ${list([...new Set([P.DLMM, P.SYSTEM, P.TOKEN, ...coinProgs, P.ATA, P.BUDGET, ...(pro ? [DLMM_PRO] : [])])])})`,
     // SOL: only into the keeper's own wrapped-SOL account, or out to the owner
     `solana.tx.transfers.all(t, t.from == ${q(a.keeper)} && (t.to == ${q(a.keeperWsol)} || t.to == ${q(a.owner)}))`,
     // every System Program instruction is one of those transfers (no assign, allocate, create account...)
     `${ix}.filter(i, i.${prog} == ${q(P.SYSTEM)}).count() == solana.tx.transfers.count()`,
     // the coin: only out to the owner's own token account
-    `solana.tx.spl_transfers.all(s, s.owner == ${q(a.keeper)} && s.to == ${q(a.ownerCoin)})`,
+    `solana.tx.spl_transfers.all(s, s.owner == ${q(a.keeper)} && s.to ${bk ? `in ${list(bk.map((c) => c.ownerCoin))}` : `== ${q(a.ownerCoin)}`})`,
     // token accounts: sync wrapped SOL ('11'), close into the keeper ('09'); anything else must be one of the transfers above
     `${ix}.filter(i, i.${prog} in ${toks} && i.${data} == '09').all(i, i.${accts}[1].${key} == ${q(a.keeper)})`,
     `${ix}.filter(i, i.${prog} in ${toks} && i.${data} != '11' && i.${data} != '09').count() == solana.tx.spl_transfers.count()`,
@@ -145,22 +175,25 @@ export function condition(a) {
     // and never a transaction that is only a priority fee
     `${ix}.filter(i, i.${prog} != ${q(P.BUDGET)}).count() > 0`,
     // Meteora: only these instructions
-    `${dl}.all(i, ${nm("i")} in ${names(lo ? [...DLMM_OK, ...DLMM_LIMIT_ORDERS] : DLMM_OK)})`,
+    `${dl}.all(i, ${nm("i")} in ${names(lo ? [...DLMM_OK, ...DLMM_LIMIT_ORDERS] : okd)})`,
     // ...in the owner's pool (a Router wallet: or one of its fixed Router pools; limit orders still only in the owner's pool)
-    ...(rp ? [
+    ...(bk ? [`${dl}.filter(i, ${nm("i")} in ${names(paired)}).all(i, ${na("i", "lb_pair")} in ${list(bk.flatMap((c) => c.pools))})`] : rp ? [
       `${dl}.filter(i, ${nm("i")} in ${names(WITH_PAIR)}).all(i, ${na("i", "lb_pair")} in ${list([a.pool, ...a.routerPools])})`,
       ...(lo ? [`${dl}.filter(i, ${nm("i")} in ${names(["place_limit_order", "cancel_limit_order"])}).all(i, ${na("i", "lb_pair")} == ${q(a.pool)})`] : []),
     ] : [`${dl}.filter(i, ${nm("i")} in ${names(lo ? [...WITH_PAIR, "place_limit_order", "cancel_limit_order"] : WITH_PAIR)}).all(i, ${na("i", "lb_pair")} == ${q(a.pool)})`]),
     // positions are owned and paid for by the keeper
     `${dl}.filter(i, ${nm("i")} == 'initialize_position').all(i, ${na("i", "owner")} == ${q(a.keeper)} && ${na("i", "payer")} == ${q(a.keeper)})`,
-    `${dl}.filter(i, ${nm("i")} == 'initialize_bin_array').all(i, ${na("i", "funder")} == ${q(a.keeper)})`,
+    ...(bk ? [] : [`${dl}.filter(i, ${nm("i")} == 'initialize_bin_array').all(i, ${na("i", "funder")} == ${q(a.keeper)})`,
     // new bin arrays (rent paid by the keeper) only alongside a new position, at most two per transaction
     `${dl}.filter(i, ${nm("i")} == 'initialize_bin_array').count() <= 2`,
-    `${dl}.filter(i, ${nm("i")} == 'initialize_bin_array').count() == 0 || ${dl}.filter(i, ${nm("i")} == 'initialize_position').count() > 0`,
+    `${dl}.filter(i, ${nm("i")} == 'initialize_bin_array').count() == 0 || ${dl}.filter(i, ${nm("i")} == 'initialize_position').count() > 0`]),
     // tokens only move between the pool and the keeper's own token accounts, signed by the keeper
-    `${dl}.filter(i, ${nm("i")} in ${names(MOVES_TOKENS)}).all(i, ${na("i", "sender")} == ${q(a.keeper)} && ${na("i", "user_token_x")} == ${q(a.keeperX)} && ${na("i", "user_token_y")} == ${q(a.keeperY)})`,
+    // (a basket: the account of that very pool's coin, one line per coin, so no pool is ever paired with another coin's account)
+    ...(bk ? [
+      `${dl}.filter(i, ${nm("i")} in ${names(MOVES_TOKENS)}).all(i, ${na("i", "sender")} == ${q(a.keeper)} && ${na("i", "user_token_y")} == ${q(a.keeperWsol)} && (${bk.map((c) => `(${na("i", "lb_pair")} in ${list(c.pools)} && ${na("i", "user_token_x")} == ${q(c.keeperCoin)})`).join(" || ")}))`,
+    ] : [`${dl}.filter(i, ${nm("i")} in ${names(MOVES_TOKENS)}).all(i, ${na("i", "sender")} == ${q(a.keeper)} && ${na("i", "user_token_x")} == ${q(a.keeperX)} && ${na("i", "user_token_y")} == ${q(a.keeperY)})`]),
     // liquidity goes only into a position this same transaction opens
-    `${dl}.filter(i, ${nm("i")} == 'add_liquidity_by_strategy2').all(i, ${ix}.any(j, j.${prog} == ${q(P.DLMM)} && ${nm("j")} == 'initialize_position' && ${na("j", "position")} == ${na("i", "position")}))`,
+    `${dl}.filter(i, ${nm("i")} == 'add_liquidity_by_strategy2').all(i, ${ix}.any(j, j.${prog} == ${q(P.DLMM)} && ${nm("j")} == 'initialize_position' && ${na("j", "position")} == ${na("i", "position")}${bk ? ` && ${na("j", "lb_pair")} == ${na("i", "lb_pair")}` : ""}))`,
     // closing a position sends its rent back to the keeper
     `${dl}.filter(i, ${nm("i")} in ${names(CLOSES)}).all(i, ${na("i", "sender")} == ${q(a.keeper)} && ${na("i", "rent_receiver")} == ${q(a.keeper)})`,
     ...(lo ? [
@@ -188,10 +221,10 @@ export function condition(a) {
 export function keeperPolicy(inputs, daUserId) {
   const a = addresses(inputs);
   return {
-    policyName: "Morph keeper: this pool only, money out only to the owner",
+    policyName: a.basket ? "Morph One Deposit: these pools only, money out only to the owner" : "Morph keeper: this pool only, money out only to the owner",
     effect: "EFFECT_ALLOW",
     consensus: `approvers.any(user, user.id == '${String(daUserId).replace(/[^A-Za-z0-9-]/g, "")}')`,
     condition: condition(a),
-    notes: `Keeper ${a.keeper} for owner ${a.owner} in pool ${a.pool}${a.routerPools ? ` (Router pools: ${a.routerPools.join(", ")})` : ""}. Generated by morph-guardian (guardian-src/policy.mjs).`,
+    notes: a.basket ? `Keeper ${a.keeper} for owner ${a.owner}, One Deposit. Generated by morph-guardian (guardian-src/policy.mjs).` : `Keeper ${a.keeper} for owner ${a.owner} in pool ${a.pool}${a.routerPools ? ` (Router pools: ${a.routerPools.join(", ")})` : ""}. Generated by morph-guardian (guardian-src/policy.mjs).`,
   };
 }

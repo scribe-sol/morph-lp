@@ -34,6 +34,8 @@ const open = (rows, mint) => (Array.isArray(rows) ? rows : []).filter((r) => isC
 export const pricePool = (rows, mint) => open(rows, mint)[0] || null;
 /** The deepest pool with trading in it whose steps fit the wall. */
 export const pickPool = (rows, mint, sw) => open(rows, mint).find((r) => depthFor(sw, stepOf(r))) || null;
+/** Every pool pickPool would take, deepest first: what a new One Deposit keeper wallet may use, once checked on chain (bigcoins-tick.mjs). */
+export const fitPools = (rows, mint, sw) => open(rows, mint).filter((r) => depthFor(sw, stepOf(r))).map((r) => r.address);
 
 /**
  * The calm wall over past hours, in SOL: the bands calmwall.mjs sets, SOL only below price, coin it buys back above price only
@@ -77,6 +79,8 @@ export function cardFor(coin, { row, facts, candles, now = Date.now() }) {
   const base = { id: coin.id, at: now }, t0 = candles[0]?.t ?? 0, day = candles.filter((c) => c.t >= (candles.at(-1)?.t ?? 0) - 14 * DAY), sw = swing(day);
   const bins = sw && facts ? depthFor(sw, facts.binStep) : null; if (!bins) return { ...base, pool: null };
   const out = { ...base, pool: facts.pool, binStep: facts.binStep, feePct: facts.baseFeePct, tvlUsd: Math.round(num(row?.tvl)), volUsd: Math.round(num(row?.volume?.["24h"])), swingPct: r1((Math.exp(sw) - 1) * 100), bins, deepPct: calmDeepPct(bins, facts.binStep) };
+  // One Deposit's score (onedeposit.mjs wanted): today's wall over the last 14 days, 3 SOL, others with twice the liquidity
+  if (hasProfile(facts) && day.length > 250) out.score = Math.round(replayWall(day, { bins, pool: facts, others: 2, sol: 3 }).pct * 1000) / 1000;
   const d0 = depthFor(swing(candles.filter((c) => c.t < t0 + 7 * DAY)), facts.binStep), test = candles.filter((c) => c.t >= t0 + 7 * DAY), days = test.length ? Math.round((test.at(-1).t - test[0].t) / DAY) : 0;
   if (!d0 || !hasProfile(facts) || days < 14 || test.length < days * 18) return out;
   const one = replayWall(test, { bins: d0, pool: facts }), two = replayWall(test, { bins: d0, pool: facts, others: 2 });

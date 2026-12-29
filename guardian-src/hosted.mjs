@@ -669,14 +669,11 @@ export function startHosted({ dir, cfg, me, conn, say, loadPool = (pool) => DLMM
           // stop the keeper first and keep it stopped; the request counts as handled only once everything is home
           rec = { ...rec, stopped: true, withdrawn: false, ...(rec.grad?.go ? { grad: { ...rec.grad, go: 0 } } : {}) }; saveRec(rec);
           await stopKid(rec.keeper);
-          // a Sniper order or DLMM Pro open the keeper sent just before it stopped can land for about a minute: such a
-          // wallet's withdrawal waits for a later tick (the request stays good for 30 minutes), never holding up the
-          // others. A wallet made without them never waits. With no stop on record (e.g. after a Guardian restart, when the
+          // an open or order the keeper sent just before it stopped can land for about a minute: the withdrawal waits for
+          // a later tick (the request stays good for 30 minutes), never holding up the others. With no stop on record (e.g. after a Guardian restart, when the
           // old keeper process may have sent something just before) it counts as stopped now.
-          if (rec.limitOrders === true || rec.dlmmPro === true) {
-            if (!stoppedAt.has(rec.keeper)) stoppedAt.set(rec.keeper, Date.now());
-            if (Date.now() - stoppedAt.get(rec.keeper) < SETTLE_MS) continue;
-          }
+          if (!stoppedAt.has(rec.keeper)) stoppedAt.set(rec.keeper, Date.now());
+          if (Date.now() - stoppedAt.get(rec.keeper) < SETTLE_MS) continue;
           try {
             // creator fees still at pump.fun for this wallet come along (whatever goes wrong there never holds up a withdraw)
             if (rec.coin && guardianKp) await Promise.race([payOutSharedFees({ conn, mint: rec.coin, keeper: rec.keeper, payer: guardianKp }).catch((e) => say(`hosted: creator fees before a withdraw: ${e.message}`)), new Promise((r) => setTimeout(r, 20_000).unref?.())]);

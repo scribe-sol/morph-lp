@@ -1,0 +1,21 @@
+Phase 21 study, Dec 28 2026. 112 days of Meteora hourly candles, 7 big coins (13 coin/SOL pools with $20k+), bigcoins.mjs replayWall (the calm wall),
+one pool per coin (deepest that fits). Other LPs: a bell with the pool's TVL today (sd 25 bins), an assumption; x2 = twice as much of it.
+All numbers are % per week against just holding SOL, (worst window). Pools picked from today's list, so dead ones are missing (flatters every row).
+TOP3 = the 3 coins whose calm wall did best over the 14 days before; GATE = same, only those above zero, the rest waits as SOL.
+                          one coin alone     all coins        TOP3            worst 3         GATE
+1 week, x1  (10 windows)  -0.34 (-15.6)   -0.28 (-2.2)   +0.59 (-0.8)   -1.30 (-5.3)   +0.66 (-0.7)
+1 week, x2                -0.71 (-15.6)   -0.65 (-2.4)   +0.04 (-1.0)   -1.44 (-5.4)   +0.11 (-0.9)
+2 weeks, x1 (5 windows)                   -0.06 (-2.4)   +0.48 (-2.5)   -0.66 (-6.3)   +0.39 (-2.5)
+2 weeks, x2, shifted (4)                  -0.31 (-1.7)   +0.14 (-0.3)   -0.70 (-3.8)   +0.11 (-0.8)
+Without DOGE (one +8.5% week carries it): TOP3 -0.18 -0.44 -0.37 -0.72, GATE -0.05 -0.16 -0.34 -0.51; all coins -0.5 to -1.0
+Also tried: top 3 by fees earned (+0.30 / -0.30), by price rise (+0.13 / -0.39), by price drop (-0.84 / -1.09).
+Reading: spreading takes away the terrible week (-16% -> about -2%). Picking what lately worked beats all coins and the worst 3 in nearly every cut.
+Against holding SOL it is about level, a little behind without the lucky week. Few windows. Never claim a profit.
+
+The exact rule that ships (exact.js, netlify/lib/onedeposit.mjs): a wall that holds coin is never touched. 5 SOL, 139 days, against holding SOL
+                                  total    a week   deepest   worst week
+best 3, others x1 / x2 / x3    +12.1 / +18.5 / +10.6   +0.61 / +0.93 / +0.53   -2.8 / -5.4 / -3.9   -2.9 / -4.1 / -5.5   (5 entries, 8 to 15 moves in all)
+without DOGE, x1 / x2          +11.8 / +5.1            +0.59 / +0.26           -2.8 / -7.4          -2.9 / -7.1
+3 biggest, never re-picked     +6.0 / +0.9 (x1 / x2)     one coin at a time, x2: +10.6, deepest -12.4, worst week -10.4
+Sixteen 28-day starts, x2: best 3 worst -2.5, middle -0.4, best +2.5, ahead in 6; one coin alone worst -11.6, middle -0.3; x1: worst -2.2, middle +2.3, ahead in 13
+Walls bought into a falling coin stay in it (2 to 3 of 3 at the end). About level with holding SOL. Never claim a profit.

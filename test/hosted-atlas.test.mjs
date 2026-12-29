@@ -140,9 +140,9 @@ test("withdraw: a failing cancel of the keeper's own order stops everything (not
   assert.ok(!r.calls.includes("closePositions"));
 });
 
-test("guardian: a withdrawal of a Sniper / DLMM Pro wallet waits for a later tick after stopping the keeper, never sleeping in the loop", () => {
+test("guardian: every withdrawal waits for a later tick after stopping the keeper, never sleeping in the loop", () => {
   const g = readFileSync(new URL("../guardian-src/hosted.mjs", import.meta.url), "utf8");
-  assert.match(g, /if \(rec\.limitOrders === true \|\| rec\.dlmmPro === true\) \{\s*if \(!stoppedAt\.has\(rec\.keeper\)\) stoppedAt\.set\(rec\.keeper, Date\.now\(\)\);\s*if \(Date\.now\(\) - stoppedAt\.get\(rec\.keeper\) < SETTLE_MS\) continue;/, "no stop on record (Guardian restart) counts as stopped now");
+  assert.match(g, /await stopKid\(rec\.keeper\);[\s\S]{0,700}?\n\s*if \(!stoppedAt\.has\(rec\.keeper\)\) stoppedAt\.set\(rec\.keeper, Date\.now\(\)\);\s*if \(Date\.now\(\) - stoppedAt\.get\(rec\.keeper\) < SETTLE_MS\) continue;/, 'no stop on record (Guardian restart) counts as stopped now, for every wallet');
   assert.ok(!/await sleep\(9/.test(g), "no long sleep");
 });
 
@@ -440,7 +440,10 @@ test("withdraw: DLMM positions that a lagging read still lists are not a failure
   const none = await run({ shows: 2, build: async () => null });
   assert.equal(none.sent, 0); assert.ok(!none.calls.some((c) => c.startsWith("send")));
   // nothing listed: nothing built
-  assert.deepEqual((await run({ shows: 0 })).calls, ["list"]);
+  assert.deepEqual((await run({ shows: 0 })).calls, ["list", "list", "list", "list"]);
+  // one empty answer first (a node that is behind) while the position is there: it is closed, not left behind
+  let k = 0, open = true; const late = await closeDlmm({ list: async () => (k++ === 0 || !open ? [] : [{ address: "P" }]), build: async () => ["close"], send: async () => { open = false; return "sig"; }, wait: noWait });
+  assert.equal(late, 1);
   // really still there after every read: stopped, as before
   await assert.rejects(run({ shows: 99 }), /some liquidity is still in the pool/);
   await assert.rejects(run({ shows: 99, build: async () => null }), /some liquidity is still in the pool/);

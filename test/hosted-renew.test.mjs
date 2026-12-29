@@ -70,7 +70,7 @@ test("guardian: archived record is renamed out of the way (never loaded, run or 
   const g = readFileSync(new URL("../guardian-src/guardian.mjs", import.meta.url), "utf8").match(/const VERSION = "([^"]+)";/)[1];
   assert.ok(versionAtLeast(g, NEW_WALLET_GUARDIAN), "the site waits for this guardian version");
   assert.ok(versionAtLeast(g, ROUTER_GUARDIAN), "the site's Router gate waits for this guardian version");
-  assert.equal(g, "1.7.0", "the calm setting (shown in its log and on the site's heartbeat)");
+  assert.equal(g, "1.8.0", "One Deposit (shown in its log and on the site's heartbeat)");
 });
 
 // ---------------- /api/hosted (Netlify blobs and the chain mocked) ----------------

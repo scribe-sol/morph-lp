@@ -42,7 +42,7 @@ const SOL = "So11111111111111111111111111111111111111112";
 const HOSTED_CLOSED = "Hosted keepers open soon: Morph Guardian is finishing its safety checks. The downloadable keeper works today.";
 const FARMING_REFUSAL = "Pools with farming rewards aren't supported for hosted keepers yet.";
 // the guardian refuses these too (guardian-src/hosted.mjs readPoolMints): checked here so nobody signs or sends for nothing
-const hasFarmingRewards = (lb) => (lb?.rewardInfos || []).some((r) => { const m = r?.mint?.toBase58?.(); return !!m && m !== PublicKey.default.toBase58(); });
+export const hasFarmingRewards = (lb) => (lb?.rewardInfos || []).some((r) => { const m = r?.mint?.toBase58?.(); return !!m && m !== PublicKey.default.toBase58(); });
 const verify = (msg, sig, pub) => { try { return ed25519.verify(bs58.decode(sig), new TextEncoder().encode(msg), bs58.decode(pub)); } catch { return false; } };
 const key = (owner, pool) => `${owner}:${pool}`;
 // whether Morph Guardian (its last signed heartbeat, functions/guardian.mjs) runs a version that knows the SOL-only wall

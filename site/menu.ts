@@ -30,6 +30,7 @@ const MORE: [string, Item[]][] = [
   ["Your coin", [
     ["/agent", "Morph agent", "Say what you want, it helps you set it up"],
     ["/big", "Big coins", "Bitcoin, Ethereum and more, on a calm setting"],
+    ["/one", "One Deposit", "SOL in once, spread over up to three big coins"],
     ["/launch", "Launch a coin", "pump.fun, Raydium LaunchLab and more"],
     ...(__PAD_OPEN__ ? [["/pad", "Morph launchpad", "Coins launched on Morph Liquidity"] as Item] : []),
     ...(__PERPS_OPEN__ ? [["/perps", "Paper perps", "Go long or short with pretend SOL"] as Item] : []),

@@ -22,12 +22,14 @@ import dlmmPkg from "../netlify/lib/dlmm-sdk.cjs";
 import { OP_OFFSET, DEFAULTS, cleanSettings } from "../netlify/lib/guardian.mjs";
 import { sides, addSample, dropPct, decide } from "./rules.mjs";
 import { hostedEnabled, startHosted } from "./hosted.mjs";
-import { initTurnkeyKey } from "./turnkey.mjs";
-import { selftest, selftestLimitOrders, selftestDlmmPro, selftestRouter, hostedFeatures } from "./selftest.mjs";
+import { startOne, oneReady } from "./onedeposit.mjs";
+import { initTurnkeyKey, tkKeyFile } from "./turnkey.mjs";
+import { selftest, selftestLimitOrders, selftestDlmmPro, selftestRouter, selftestOne, hostedFeatures } from "./selftest.mjs";
 
 // 1.3.0: hosted keepers take the SOL-only wall switch (netlify/lib/solwall.mjs SOL_WALL_GUARDIAN; the site waits for it)
 // 1.3.1: a hosted withdrawal waits for a settled balance before sending the SOL home, and retries a transfer that comes up a few lamports short
-const VERSION = "1.7.0";
+// 1.8.0: One Deposit (guardian-src/onedeposit.mjs; netlify/lib/onedeposit.mjs ONE_GUARDIAN)
+const VERSION = "1.8.0";
 const DLMM = dlmmPkg.default ?? dlmmPkg;
 const { createProgram, decodeAccount, wrapPosition, IDL } = dlmmPkg;
 const LB = new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
@@ -177,12 +179,13 @@ async function pull(conn, me, cfg, p, info) {
 }
 
 // ---------- report ----------
+let oneOn = false; // One Deposit's loop runs in this process
 async function report(cfg, me, conn, st, watching) {
   const balanceSol = (await conn.getBalance(me.publicKey).catch(() => 0)) / 1e9;
   const events = (st.pending || []).slice(0, 50);
   // features: hosted-keeper options whose own Turnkey self-test passed here (the site offers them only then)
   const features = hostedEnabled(DIR, cfg) ? hostedFeatures(DIR) : [];
-  const beat = JSON.stringify({ pubkey: me.publicKey.toBase58(), at: Date.now(), version: VERSION, balanceSol, watching, events, ...(features.length ? { features } : {}) });
+  const beat = JSON.stringify({ pubkey: me.publicKey.toBase58(), at: Date.now(), version: VERSION, balanceSol, watching, events, ...(features.length ? { features } : {}), one: oneOn && oneReady(DIR, cfg) });
   const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(beat), me.secretKey.slice(0, 32)));
   const r = await fetch(`${cfg.site}/api/guardian`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ beat, sig }) });
   if (r.ok) st.pending = (st.pending || []).slice(events.length);
@@ -201,6 +204,9 @@ async function run(dry = false) {
   if (!dry) {
     if (hostedEnabled(DIR, cfg)) { try { startHosted({ dir: DIR, cfg, me, conn, say }); } catch (e) { say(`hosted keepers: couldn't start (${e.message})`); } }
     else say("hosted keepers: off (needs turnkeyOrgId in config.json, turnkey-key.json, keeper/morph-keeper.mjs and a passed self-test: node morph-guardian.mjs turnkey-selftest)");
+    // One Deposit: its loop runs whenever Turnkey is set up, so a withdraw always works; it makes wallets and opens walls only
+    // while oneReady (hosted keepers on and its own self-test passed: node morph-guardian.mjs turnkey-selftest one)
+    if (cfg.turnkeyOrgId && existsSync(tkKeyFile(DIR))) { try { startOne({ dir: DIR, cfg, me, say }); oneOn = true; } catch (e) { say(`One Deposit: couldn't start (${e.message})`); } }
   }
   let watched = [], rules = {}, lastScan = 0, lastReport = 0;
   for (;;) {
@@ -265,7 +271,8 @@ else if (cmd === "turnkey-key") console.log(initTurnkeyKey(DIR));
 else if (cmd === "turnkey-selftest") {
   const cfg = loadConfig();
   if (!cfg.turnkeyOrgId) { console.error("Set the Turnkey organization id first: node morph-guardian.mjs turnkey-org <id>"); process.exit(1); }
-  selftest({ dir: DIR, cfg }).then((r) => process.exit(r.pass ? 0 : 2)).catch((e) => { console.error(`self-test stopped: ${e.message}`); process.exit(1); });
+  // "turnkey-selftest one": One Deposit's own policy, kept apart; it never turns hosted keepers on or off
+  (process.argv[3] === "one" ? selftestOne : selftest)({ dir: DIR, cfg }).then((r) => process.exit(r.pass ? 0 : 2)).catch((e) => { console.error(`self-test stopped: ${e.message}`); process.exit(1); });
 }
 else if (cmd === "turnkey-selftest-limit-orders") {
   // the Sniper's limit orders (beta): a separate self-test of the limit-order policy; it never turns hosted keepers on or off
