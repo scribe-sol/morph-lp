@@ -18,6 +18,8 @@ import { readFileSync } from "node:fs";
 import { condition, addresses, P, SOL_MINT, DLMM_PRO } from "./policy.mjs";
 import proPkg from "../netlify/lib/dlmmpro-sdk.cjs";
 import { createKeeperWallet, loadTurnkeyKey, signTx, refusedByTurnkey, tkKeyFile, proIdlTag } from "./turnkey.mjs";
+import { BIG } from "../netlify/lib/bigcoins.mjs";
+import { MAX_POOLS } from "../netlify/lib/onedeposit.mjs";
 
 const POOL = "9VYA56Vz5e957yu9nXbVmoraa6DFNzt8U47nqcMSiZmG"; // MORPH/SOL
 const OTHER_POOL = "DJD7PcRvHXgftTFwgWV2mihbAMLsPrgKPNSVnPxKJ8vR"; // MORPH/SOL 2% (another pool)
@@ -473,6 +475,89 @@ export async function selftestRouter({ dir, cfg, say = console.log }) {
   say(pass ? `Router self-test passed: ${results.length} of ${results.length}. Hosted keepers may now offer the Multi-pool Router.` : `Router self-test FAILED: ${results.filter((r) => !r.ok).length} case(s) wrong.`);
   return out;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// One Deposit (phase 21). Only for keeper wallets made with a basket of pools; the policy every other wallet gets, and the
+// self-tests above, are unchanged. Run on its own (node morph-guardian.mjs turnkey-selftest one): its result is kept in a
+// separate file and decides only whether One Deposit opens anything (a withdraw never waits for it).
+// ---------------------------------------------------------------------------------------------------------------------
+
+const standIn = (s) => PublicKey.findProgramAddressSync([Buffer.from(s)], DL)[0].toBase58();
+/** The biggest basket there is (so Turnkey is shown the longest policy text): every big coin, MAX_POOLS stand-in pools, one
+ * coin under Token-2022. Signing only: nothing is ever sent to them. */
+export const ONE_TEST_BASKET = Array.from({ length: MAX_POOLS }, (_, i) => ({ pool: standIn(`morph-selftest-one-${i}`), mint: BIG[i % BIG.length].mint, program: i % BIG.length === 1 ? P.TOKEN22 : P.TOKEN }));
+
+/** The fingerprint of the One Deposit policy's rules: its self-test is only valid for these. */
+export function onePolicyVersion() {
+  return createHash("sha256").update(condition(addresses({ keeper: "So11111111111111111111111111111111111111112", owner: "11111111111111111111111111111112", basket: ONE_TEST_BASKET }))).digest("hex").slice(0, 16);
+}
+export const selftestOneFile = (dir) => join(dir, "turnkey-selftest-one.json");
+
+/** The One Deposit cases: [name, must be signed?, transaction, extra signers]. Pure (no network): test/onedeposit-policy.test.mjs
+ * checks the same cases against the policy text. A: the first pool (a classic coin) · B: the second (Token-2022, another coin). */
+export function oneCases({ keeper, owner, basket = ONE_TEST_BASKET, bh = "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi", position = Keypair.generate(), stranger = Keypair.generate().publicKey }) {
+  const K = new PublicKey(keeper), O = new PublicKey(owner), X = stranger, SOLM = new PublicKey(SOL_MINT), wsol = getAssociatedTokenAddressSync(SOLM, K, true);
+  const side = ({ pool, mint, program }) => { const m = new PublicKey(mint), prog = new PublicKey(program), at = (who) => getAssociatedTokenAddressSync(m, who, true, prog); return { pool: new PublicKey(pool), m, prog, k: at(K), o: at(O), x: at(X) }; };
+  const A = side(basket[0]), B = side(basket[1]), off = { ...A, pool: new PublicKey(standIn("morph-selftest-one-stranger")) }, other = side({ pool: POOL, mint: MORPH, program: P.TOKEN });
+  const tx = (...ixs) => { const t = new Transaction(); t.add(...ixs); t.recentBlockhash = bh; t.feePayer = K; return t; };
+  const strat = { minBinId: -5, maxBinId: 5, strategyType: { spotImBalanced: {} }, parameteres: new Array(64).fill(0) };
+  const liq = { liquidityParameter: { amountX: new BN(0), amountY: new BN(1000), activeId: 0, maxActiveBinSlippage: 3, strategyParameters: strat }, remainingAccountsInfo: { slices: [] } };
+  const named = (s, o = {}) => ({ position: position.publicKey, lb_pair: s.pool, user_token_x: s.k, user_token_y: wsol, sender: K, token_x_mint: s.m, token_y_mint: SOLM, token_x_program: s.prog, token_y_program: new PublicKey(P.TOKEN), ...o });
+  const mk = (s) => createAssociatedTokenAccountIdempotentInstruction(K, s.k, K, s.m, s.prog), mkSol = createAssociatedTokenAccountIdempotentInstruction(K, wsol, K, SOLM), unwrap = createCloseAccountInstruction(wsol, K, K);
+  const init = (s, o = {}) => dlmmIx("initialize_position", { lowerBinId: -5, width: 11 }, { payer: K, position: position.publicKey, lb_pair: s.pool, owner: K, ...o });
+  const open = (s, { add = {}, own = {} } = {}) => [ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 100_000 }), init(s, own), mk(s), mkSol,
+    SystemProgram.transfer({ fromPubkey: K, toPubkey: wsol, lamports: 1000 }), createSyncNativeInstruction(wsol), dlmmIx("add_liquidity_by_strategy2", liq, named(s, add)), unwrap];
+  const take = (s, o) => [dlmmIx("remove_liquidity_by_range2", { fromBinId: -5, toBinId: 5, bpsToRemove: 10000, remainingAccountsInfo: { slices: [] } }, named(s, o)), dlmmIx("claim_fee2", { minBinId: -5, maxBinId: 5, remainingAccountsInfo: { slices: [] } }, named(s, o))];
+  const shut = (rent = K, name = "close_position_if_empty") => dlmmIx(name, {}, { position: position.publicKey, sender: K, rent_receiver: rent });
+  const sendCoin = (s, to, who) => [createAssociatedTokenAccountIdempotentInstruction(K, to, who, s.m, s.prog), createTransferCheckedInstruction(s.k, s.m, to, K, 5n, 8, [], s.prog)];
+  const home = (s) => [...sendCoin(s, s.o, O), createCloseAccountInstruction(s.k, K, K, [], s.prog)], newArray = dlmmIx("initialize_bin_array", { index: new BN(7) }, { lb_pair: A.pool, bin_array: X, funder: K }), pay = (to) => SystemProgram.transfer({ fromPubkey: K, toPubkey: to, lamports: 1000 }), P1 = [position];
+  return [
+    ["One: open a wall in a listed pool", true, tx(...open(A)), P1],
+    ["One: open a wall in a second listed pool (another coin, Token-2022)", true, tx(...open(B)), P1],
+    ["One: withdraw, claim fees and close in a listed pool", true, tx(mk(A), mkSol, ...take(A), shut(), unwrap), []],
+    ["One: withdraw, claim fees and close in the second pool (close_position2)", true, tx(mk(B), mkSol, ...take(B), shut(K, "close_position2"), unwrap), []],
+    ["One: a coin home to the owner", true, tx(...home(A)), []],
+    ["One: the second coin home to the owner, then the SOL", true, tx(...home(B), pay(O)), []],
+    ["One: open in a pool that isn't listed", false, tx(...open(off)), P1],
+    ["One: withdraw from a pool that isn't listed", false, tx(...take(off)), []],
+    ["One: SOL to someone else", false, tx(pay(X)), []],
+    ["One: a coin to someone else", false, tx(...sendCoin(A, A.x, X)), []],
+    ["One: the Token-2022 coin to someone else", false, tx(...sendCoin(B, B.x, X)), []],
+    ["One: a coin that isn't listed, even to the owner", false, tx(...sendCoin(other, other.o, O)), []],
+    ["One: withdraw into someone else's token accounts", false, tx(...take(A, { user_token_x: A.x, user_token_y: getAssociatedTokenAddressSync(SOLM, X, true) })), []],
+    ["One: withdraw one pool into another coin's account", false, tx(...take(A, { user_token_x: B.k })), []],
+    ["One: open one pool with another coin's account", false, tx(...open(A, { add: { user_token_x: B.k } })), P1],
+    ["One: open a position in one listed pool, fund another", false, tx(init(A), dlmmIx("add_liquidity_by_strategy2", liq, named(B))), P1],
+    ["One: add liquidity to a position opened elsewhere", false, tx(dlmmIx("add_liquidity_by_strategy2", liq, named(A))), []],
+    ["One: a position owned by someone else", false, tx(...open(A, { own: { owner: X } })), P1],
+    ["One: close with the rent to someone else", false, tx(shut(X)), []],
+    ["One: make someone else the position's operator", false, tx(dlmmIx("update_position_operator", { operator: X }, { position: position.publicKey, owner: K })), []],
+    ["One: a limit order in a listed pool", false, tx(dlmmIx("close_limit_order_if_empty", {}, { limit_order: X, owner: K, rent_receiver: K })), []],
+    ["One: swap in a listed pool", false, tx(dlmmIx("swap2", { amountIn: new BN(1000), minAmountOut: new BN(0), remainingAccountsInfo: { slices: [] } }, { lb_pair: A.pool, user_token_in: wsol, user_token_out: A.k, user: K })), []],
+    ["One: let someone else spend a coin (Approve)", false, tx(createApproveInstruction(A.k, X, K, 5n)), []],
+    ["One: hand a coin account to someone else (SetAuthority)", false, tx(createSetAuthorityInstruction(B.k, K, AuthorityType.AccountOwner, X, [], B.prog)), []],
+    ["One: spend rent on a new bin array", false, tx(newArray), []],
+    ["One: a real open that also makes a new bin array", false, tx(newArray, ...open(A)), P1],
+    ["One: a real open with a theft tacked on", false, tx(...open(A), pay(X)), P1],
+  ];
+}
+
+/** The One Deposit self-test on Turnkey: a throwaway wallet made with the biggest basket, signing only (nothing is sent). */
+export async function selftestOne({ dir, cfg, say = console.log }) {
+  const key = loadTurnkeyKey(tkKeyFile(dir));
+  const owner = Keypair.generate().publicKey.toBase58(); // throwaway, never stored
+  say(`One Deposit self-test: making a throwaway test keeper wallet with ${ONE_TEST_BASKET.length} stand-in pools (owner ${owner.slice(0, 4)}…)`);
+  const w = await createKeeperWallet({ key, orgId: cfg.turnkeyOrgId, owner, basket: ONE_TEST_BASKET });
+  const bh = await new Connection(cfg.rpc).getLatestBlockhash().then((r) => r.blockhash).catch(() => "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi");
+  const results = await signCases({ key, w, cases: oneCases({ keeper: w.keeper, owner, bh }), say });
+  const pass = results.every((r) => r.ok);
+  const out = { pass, at: Date.now(), policyVersion: onePolicyVersion(), testWallet: w.keeper, testSubOrg: w.subOrgId, results };
+  writeFileSync(selftestOneFile(dir), JSON.stringify(out, null, 2), { mode: 0o600 });
+  say(pass ? `One Deposit self-test passed: ${results.length} of ${results.length}. One Deposit can start.` : `One Deposit self-test FAILED: ${results.filter((r) => !r.ok).length} case(s) wrong. One Deposit stays off.`);
+  return out;
+}
+/** Whether that self-test passed here, for exactly today's One Deposit rules. */
+export const onePassed = (dir) => { try { const t = JSON.parse(readFileSync(selftestOneFile(dir), "utf8")); return t.pass === true && t.policyVersion === onePolicyVersion(); } catch { return false; } };
 
 /**
  * The hosted-keeper options this guardian can offer (reported in its heartbeat): "sniper" when the limit-order
