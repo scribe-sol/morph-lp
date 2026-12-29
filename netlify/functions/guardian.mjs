@@ -69,7 +69,7 @@ export default handle(async (req) => {
     if (!(Math.abs(Date.now() - Number(r.at)) < 10 * 60_000)) throw new HttpError(400, "stale report");
     // features: the hosted-keeper options whose Turnkey self-test passed on the guardian (Phase 8: "sniper", "dlmmPro")
     const features = (Array.isArray(r.features) ? r.features : []).filter((f) => f === "sniper" || f === "dlmmPro");
-    await store.setJSON("beat", { at: Number(r.at), version: String(r.version || ""), balanceSol: Number(r.balanceSol) || 0, watching: Number(r.watching) || 0, ...(features.length ? { features } : {}) });
+    await store.setJSON("beat", { at: Number(r.at), version: String(r.version || ""), balanceSol: Number(r.balanceSol) || 0, watching: Number(r.watching) || 0, ...(features.length ? { features } : {}), ...(r.one === true ? { one: true } : {}) }); // (one: One Deposit's own self-test passed, functions/onedeposit.mjs)
     // what it did, kept per wallet (last 50), so each owner sees their own on /me
     for (const e of (Array.isArray(r.events) ? r.events : []).slice(0, 50)) {
       if (!e || !B58.test(e.owner || "") || !B58.test(e.position || "") || !Array.isArray(e.sigs)) continue;
