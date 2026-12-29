@@ -75,7 +75,7 @@ const mem = () => { const m = new Map(); return { get: async (k) => (m.has(k) ? 
 test("the job: one coin a turn, every coin in turn, and a stuck one doesn't hold up the rest", async () => {
   const store = mem(), now = Date.now(), seen = [], cs = hours(24 * 28, () => 100);
   const rows = async (m) => { seen.push(m); if (m === B.BIG[1].mint) throw new Error("down"); return [row(m)]; }, load = async ({ pool }) => ({ facts: facts({ pool }), candles: cs, failedRequests: 0 });
-  for (let i = 0; i < B.BIG.length; i++) await tick({ store, rows, load, now: now + i }).catch(() => null);
+  for (let i = 0; i < B.BIG.length; i++) await tick({ store, rows, load, no: async () => false, now: now + i }).catch(() => null);
   assert.deepEqual(seen, B.BIG.map((c) => c.mint));
   const { coins } = list(await store.get("cards"), now + 100); assert.equal(coins.length, B.BIG.length); assert.equal(coins[1].pool, undefined);
   assert.equal(coins[0].bins, 60); assert.ok(["ahead", "level", "behind"].includes(coins[0].replay.call)); assert.equal(coins[0].tried, undefined);
