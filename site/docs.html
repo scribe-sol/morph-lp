@@ -353,6 +353,7 @@ await addWebhook(signer, { owner: window.solana.publicKey.toBase58(), url: "http
 
     <h2 id="mcp">Morph MCP server</h2>
     <p>AI agents (Claude, Cursor and other MCP clients) can read Morph and hand you unsigned transactions through Morph's MCP server. It never asks for or accepts a private key or seed phrase, never signs and never sends. You review every transaction and sign it in your own wallet. Nothing it says is financial advice, and liquidity can lose money.</p>
+    <p>Building a trading terminal or bot? See <a href="/terminals">Morph for trading terminals</a> for a copy-paste example.</p>
     <p>Endpoint: <code>https://morphliquidity.fun/mcp</code> (also <code>/api/mcp</code>). MCP's Streamable HTTP transport, stateless: POST one JSON-RPC message, get JSON back. No sign-in.</p>
     <div class="tw"><table>
       <tr><th>Tool</th><th>What it does</th></tr>
