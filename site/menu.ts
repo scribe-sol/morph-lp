@@ -54,6 +54,7 @@ const MORE: [string, Item[]][] = [
   ["Other", [
     ...(__EATS_OPEN__ ? [["/eats", "MORPH Eats", "Launchpad fees that bought and burned MORPH"] as Item] : []),
     ["/refer", "Refer and earn", "Share a link, earn from LP fees"],
+    ["/terminals", "For trading terminals", "Add a Morph LP button to your app"],
     ["/evm", "EVM chains", "BNB Chain and Robinhood Chain"],
   ]],
 ];
