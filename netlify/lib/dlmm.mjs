@@ -134,6 +134,12 @@ export function oneComputeBudget(txOrIxs) {
   txOrIxs.instructions = keep;
   return txOrIxs;
 }
+const ATA_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+/** The token accounts these transactions really create: the SDK asks for them every time, also when they exist. null: couldn't tell. */
+export async function newAccounts(conn, txs) {
+  const keys = [...new Set(txs.flatMap((t) => t.instructions).filter((ix) => ix.programId.toBase58() === ATA_PROGRAM).map((ix) => ix.keys[1].pubkey.toBase58()))].slice(0, 100);
+  try { const have = keys.length ? await conn.getMultipleAccountsInfo(keys.map((k) => new PublicKey(k))) : []; return keys.filter((_, i) => !have[i]); } catch { return null; }
+}
 export function withPriority(tx, microLamports = 1_000_000) {
   const cb = __CB.programId.toBase58();
   const hasPrice = tx.instructions.some((ix) => ix.programId.toBase58() === cb && ix.data[0] === 3);

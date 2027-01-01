@@ -26,6 +26,7 @@ import { jarvisOpts, review as jarvisReview, jarvisReport, describe as describeJ
 import { ladderOpts, ladderTarget, ladderPlan, initLadder, recordLadder, ladderReport } from "./ladder.mjs";
 import { routerOpts, routerLadder, routerPools, routerTargets, routerReport, routerIdle, readRouterVolumes, routerAwayBins, readRouterVenues, routerVenuePlan, routerLive } from "./router.mjs";
 import { regimeOpts, readRegime, tickRegime, regimeReport } from "./regime.mjs";
+import { crashOpts, crashArmed, YOUNG_MS, jumped, notReal, marketAgrees, tickCrash, judgeCrash, withSol, describeCrash, firedLine, backLine, crashReport } from "./crash.mjs";
 import { launchOpts, launchPhase, launchHold, launchReport, countLaunch } from "./launch.mjs";
 import { engineOpts, fetchPool, fetchCandles, searchShape, describeSearch, shapeTrigger, engineReport } from "./engine.mjs";
 import { econOpts, econInputs, econDecision, econActive, econWidthLegs, econReport } from "./econ.mjs";
@@ -98,7 +99,7 @@ async function api(path, body) {
 // arbitrage is about to trade against the pool. Read-only; no key, nothing signed.
 async function outsideGap(mint, poolPrice) {
   const SOL = "So11111111111111111111111111111111111111112";
-  const r = await fetch(`https://lite-api.jup.ag/price/v3?ids=${mint},${SOL}`);
+  const r = await fetch(`https://lite-api.jup.ag/price/v3?ids=${mint},${SOL}`, { signal: AbortSignal.timeout(15_000) });
   if (!r.ok) throw new Error(`price feed ${r.status}`);
   const j = await r.json();
   const coinUsd = Number(j?.[mint]?.usdPrice), solUsd = Number(j?.[SOL]?.usdPrice);
@@ -200,6 +201,7 @@ async function main() {
   const jOpt = jarvisOpts(cfg);
   const aOpt = armorOpts(cfg);
   const ldOpt = ladderOpts(cfg), laOpt = launchOpts(cfg), rgOpt = regimeOpts(cfg);
+  const cgOpt = crashOpts(cfg); // Crash guard (keeper-src/crash.mjs, settings crashGuard / crashDrop / crashWindowMin / crashBackIn)
   const ecOpt = econOpts(cfg);
   const rtOpt = routerOpts(cfg); // Multi-pool Router: off unless router.enabled is true
   // the venue keeper's hook for Raydium CLMM / Orca moves ({ valueSol(pool), move(pool, valueSol) }: keeper-src/router.mjs
@@ -299,6 +301,7 @@ async function main() {
   say(rtOpt.enabled ? `Multi-pool Router: on. Every ${rtOpt.everyMinutes} min it weights the liquidity across this coin's pools by where the volume trades${cfg.backstopPool?.enabled === true ? " (it moves value between the main and 2% pools in place of the Fee Ladder's volatility target; other pools are report-only)" : " (no Backstop pool, so report-only)"}.` : "Multi-pool Router: off (turn on with router.enabled in settings).");
   say(`Regime: ${rgOpt.enabled ? `on. Reads the pool's 5-minute candles every ${rgOpt.everyMin} min; when the market switches between chop, trend, pump, dump and quiet, the Swarm evolves early` : "off in settings"}.`);
   say(`Launch Armor: ${laOpt.enabled ? `on for a pool's first ${laOpt.hours}h (wider shape, ${laOpt.minMinutesBetween} min between price re-morphs, ${laOpt.slippagePct}% slippage${laOpt.pauseMarketMaker ? ", no market-maker top-ups" : ""})` : "off in settings"}. JIT Watch: on.`);
+  say(describeCrash(cgOpt));
   say(`Pool economics: ${ecOpt.enabled ? `on. Every ${ecOpt.everyHours}h it re-reads whether this pool pays a position this size, sets the next shape's width and side from it, and warns (it never withdraws) when the pool isn't paying` : "off in settings"}.`);
   // Species: inherited newborns match coins on the traits pool economics reads, so they need it on
   const inOpt = inheritOpts(cfg);
@@ -589,6 +592,7 @@ async function main() {
         poolsCreated: poolsCreatedReport(),
         jit: state.jit || undefined,
         hive: hiveCurve() ? { at: state.hive.at, coins: state.hive.curve.coins, days: state.hive.curve.days } : undefined,
+        crash: crashReport(state.crash, inWallet(state).sol),
         regime: regimeReport(state.regime) || undefined, economics: ecOpt.enabled ? econReport(state.econ) || undefined : undefined,
         policy: policyReport(state.policy, pOpt) || undefined, mix: MIX || undefined, pumpGuard: pumpReport(state.pumpGuard, pgOpt) || undefined,
         solBelow: solBelowReport(state.solBelow, sbOpt),
@@ -619,15 +623,20 @@ async function main() {
     if (!sbOpt.on) return;
     const px = Number(pos?.price) || 0;
     if (aOpt.enabled && state.truth && px > 0) {
-      const now = Date.now(), wal = inWallet(state);
+      const wal = inWallet(state);
       // (the 2% pool still holds its share: counted, or the card would show it as lost)
       const bs = bpOn() && state.bpMigrated && bpPoolAddr() ? (await api(`/api/positions?pool=${bpPoolAddr()}&owner=${me}`).catch(() => null))?.summary : null;
       const sol = Math.max(wal.sol, Math.min(Number(state.sol) || 0, Number(bal?.sol) || 0)) + (bs ? bs.amountY + bs.feeY : 0), coin = wal.coin + sbWalletCoin(L).total + (bs ? bs.amountX + bs.feeX : 0);
-      const feesTotal = state.swarm?.total ? Object.values(state.swarm.total).reduce((a, b) => a + (Number(b) || 0), 0) : 0;
-      if (FEES_PAID > 0) { state.truth.networkFeesSol = (state.truth.networkFeesSol || 0) + FEES_PAID; FEES_PAID = 0; }
-      state = { ...state, truthCard: truthCard(state.truth, { sol, coin, price: px, feesTotal, now, dust: dustOf(state), burned: { coin: state.ls?.totalCoin || 0, sol: state.ls?.totalSol || 0 } }) }; saveState(state);
+      idleCard(px, sol, coin);
     }
     if ((swarmOn || eOpt.on) && Date.now() - lastReport > 5 * 60_000) await publish();
+  }
+  // the Truth Card in a round that doesn't reach the main block (the wall waiting in the wallet, the crash guard out)
+  function idleCard(price, sol, coin) {
+    if (!aOpt.enabled || !state.truth || !(price > 0)) return;
+    const feesTotal = state.swarm?.total ? Object.values(state.swarm.total).reduce((a, b) => a + (Number(b) || 0), 0) : 0;
+    if (FEES_PAID > 0) { state.truth.networkFeesSol = (state.truth.networkFeesSol || 0) + FEES_PAID; FEES_PAID = 0; }
+    state = { ...state, truthCard: truthCard(state.truth, { sol, coin, price, feesTotal, now: Date.now(), dust: dustOf(state), burned: { coin: state.ls?.totalCoin || 0, sol: state.ls?.totalSol || 0 } }) }; saveState(state);
   }
 
   // Wall settings on paper (only with policy.wallShadow on): one price sample a round, and at most every 6h the paper
@@ -822,7 +831,9 @@ async function main() {
         // goes stale below, so nothing is measured twice and nothing is offered until an open lands in full
         if (sbOpt.on && first) sbAbsorb(m.sb);
         const w = m.kinds.map((k, i) => (k === "withdraw" ? i : -1)).filter((i) => i >= 0);
-        sbSet(commitFailed(state.solBelow, { anyWithdrawn: w.some((i) => i < m.landed), allWithdrawn: w.length > 0 && w.every((i) => i < m.landed), openedLanded: opensLanded(m), openedMaybe: openMaybe(m) }));
+        sbSet(commitFailed(state.solBelow, { anyWithdrawn: w.some((i) => i < m.landed), allWithdrawn: w.length > 0 && w.every((i) => i < m.landed), openedLanded: [...opensLanded(m), ...(m.left ? [m.left] : [])], openedMaybe: openMaybe(m) }));
+        // (crash guard: the positions it left in the pool, as if opened again; coin in them that isn't the wall's isn't in the wallet)
+        if (sbOpt.on && m.left && w.every((i) => i < m.landed)) { const L = state.solBelow; sbSet({ ...L, parked: Math.max(0, L.parked - Math.max(0, L.snap.coin - L.snap.ledger)) }); }
         // the wallet re-read: coin that came in is proven the wall's only once the next reading shows ledger coin gone
         // from the pool that wasn't sold; none of it is offered before then
         if (sbOpt.on) sbSet(proveWallet(state.solBelow, { delta: sbTok(after) - m.before.token, prevWal: m.sb.wal, other: m.sb.other, full: false }));
@@ -901,14 +912,14 @@ async function main() {
   };
   // ends the round: with a note still open, nothing else may move money
   const waits = () => Object.assign(new Error("a move isn't settled yet"), { waits: true });
-  const signAndSend = async (b64s, kinds) => {
+  const signAndSend = async (b64s, kinds, onFirst) => {
     // every transaction is checked before any is sent (a Backstop re-centre withdraws first, then reopens)
     const txs = b64s.map((t) => Transaction.from(Buffer.from(t, "base64")));
     for (const tx of txs) { const bad = checkTx(tx, guardOpts()); if (bad) throw new Error(`refusing to sign: ${bad}`); }
     for (let i = 0; i < txs.length; i++) {
       if (state.mid) { state = { ...state, mid: step(state.mid) }; saveState(state); }
       const sig = await sendSigned(await signTx(txs[i]));
-      if (state.mid) { state = { ...state, mid: step(state.mid, 1) }; saveState(state); }
+      if (state.mid) { holdSaves = true; try { state = { ...state, mid: step(state.mid, 1) }; if (i === 0) onFirst?.(); } finally { holdSaves = false; } saveState(state); }
       say(`  ${kinds?.[i] || "tx"} done  https://solscan.io/tx/${sig}`);
     }
   };
@@ -1029,8 +1040,9 @@ async function main() {
         return { ...w, sol: Math.max(0, w.sol - h.sol - k), coin: Math.max(0, w.coin - h.coin) };
       };
       const wrap = venOpt.on || Number(state.cfKept) > 0;
-      if (snOpt.on) return sniperRound({ ...io, o: snOpt, pool: cfg.pool, coin: cfg.coin || COIN, chain: !wrap ? atlas.sniper : { ...atlas.sniper, wallet: async (dlmm) => less(await atlas.sniper.wallet(dlmm), dlmm.tokenX.mint.address.toBase58()) } });
-      return dlmmProRound({ ...io, o: dpOpt, coin: cfg.coin || COIN, lib: atlas.pro, conn: atlas.conn, wallet: !wrap ? atlas.wallet : async (mint, program) => less(await atlas.wallet(mint, program), mint.toBase58()), legs: state.swarm ? legsOf(state.swarm) : state.baseLegs });
+      const out = !!state.crash?.fired; // crash guard out: the Sniper's orders are cancelled, and DLMM Pro opens nothing
+      if (snOpt.on) return sniperRound({ ...io, o: out ? { ...snOpt, windDown: true } : snOpt, pool: cfg.pool, coin: cfg.coin || COIN, chain: !wrap ? atlas.sniper : { ...atlas.sniper, wallet: async (dlmm) => less(await atlas.sniper.wallet(dlmm), dlmm.tokenX.mint.address.toBase58()) } });
+      return dlmmProRound({ ...io, o: out ? { ...dpOpt, open: null } : dpOpt, coin: cfg.coin || COIN, lib: atlas.pro, conn: atlas.conn, wallet: !wrap ? atlas.wallet : async (mint, program) => less(await atlas.wallet(mint, program), mint.toBase58()), legs: state.swarm ? legsOf(state.swarm) : state.baseLegs });
     });
   }
   // Raydium / Orca: one step at the end of a round in which nothing else sent a transaction. Its chain code (the venue
@@ -1038,6 +1050,7 @@ async function main() {
   // Its network fees are kept in its own re-morph record, not in the Meteora pool's Truth Card.
   let venChain = null;
   async function venuesStep() {
+    if (state.crash?.fired) return; // crash guard out: nothing is opened anywhere
     if (!venChain) { const { Connection } = await import("@solana/web3.js"); venChain = { conn: new Connection(cfg.rpc, "confirmed"), lib: (await import("./venuechain.mjs")).venueLib }; }
     const fees0 = FEES_PAID;
     try {
@@ -1061,6 +1074,112 @@ async function main() {
   const cfIo = () => ({ o: cfOpt, chain: async () => cfChain || (cfChain = (await import("./cfaddchain.mjs")).cfAddChain({ rpc: cfg.rpc, me, pool: cfg.pool, coin: cfg.coin || COIN })),
     get: () => state, put: (patch) => { state = { ...state, ...patch }; saveState(state); }, say, now: Date.now(), me, signer: key, send: sendSigned,
     guard: (tx) => checkTx(tx, guardOpts()), maxPrioritySol: guardOpts().maxPrioritySol, floorSol: gasFloor(cfg), truthOn: aOpt.enabled });
+  // (created_at: seconds or milliseconds, depending on Meteora's API version)
+  const madeAt = (p) => { const t = Number(p?.created_at); return t > 0 ? (t < 1e12 ? t * 1000 : t) : 0; };
+  // when the pool was made (from Meteora, read once; tried again every waitMin minutes until it answers)
+  async function readPoolAge(waitMin) {
+    if (state.poolCreatedAt || Date.now() - (state.poolCreatedTry || 0) <= waitMin * 60_000) return;
+    state = { ...state, poolCreatedTry: Date.now() };
+    try { const j = await (await fetch(`https://dlmm.datapi.meteora.ag/pools/${cfg.pool}`, { signal: AbortSignal.timeout(15_000) })).json(); if (madeAt(j) > 0) state = { ...state, poolCreatedAt: madeAt(j) }; } catch {}
+    saveState(state);
+  }
+  // ---- Crash guard (keeper-src/crash.mjs) ----
+  // The coin's age: its oldest Meteora pool we know of. A young pool of an old coin: the coin's other pools are looked at once.
+  async function coinBorn() {
+    await readPoolAge(5);
+    if (state.poolCreatedAt && !state.coinBornAt && Date.now() - state.poolCreatedAt < YOUNG_MS) {
+      const coin = cfg.coin || COIN;
+      const list = await fetch(`https://dlmm.datapi.meteora.ag/pools?query=${coin}&sort_by=pool_created_at:asc&page_size=20`, { signal: AbortSignal.timeout(15_000) }).then((r) => r.json()).then((j) => (Array.isArray(j?.data) ? j.data : null)).catch(() => null);
+      if (list) { state = { ...state, coinBornAt: Math.min(state.poolCreatedAt, ...list.filter((p) => (p?.token_x?.address === coin || p?.token_y?.address === coin) && madeAt(p) > 0).map(madeAt)) }; saveState(state); }
+    }
+    return Math.min(state.poolCreatedAt || 0, state.coinBornAt || Infinity);
+  }
+  // Closes these positions into the wallet: a batch of withdraws with no opens. What comes out is booked by the same note
+  // as a stopped re-morph (state.restore: the pool's money, waiting; the fee split's part taken off), so a crash partway is
+  // settled the same way, and going back in later is an ordinary put-back.
+  // (one reading without them can come from a node that is behind: they are gone only after three in a row)
+  async function crashRead(addr, has) {
+    for (let i = 0; ; i++) { const p = await api(`/api/positions?pool=${addr}&owner=${me}&fresh=${Date.now()}`); if (i === 2 || has(p.positions)) return p; await sleep(2000); }
+  }
+  async function crashPull(pool, addr, list) {
+    const mine = (ps) => ps.filter((q) => list.includes(q.address)), p = await crashRead(addr, (ps) => mine(ps).length > 0), here = mine(p.positions);
+    if (!here.length) return list; // out already
+    const m = await api("/api/manage", { pool: addr, owner: me, action: "close", positions: here.map((q) => q.address) });
+    const was = (m.positions || []).map((a) => here.find((q) => q.address === a)).filter(Boolean);
+    if (!was.length || !m.txs?.length) throw new Error("the site couldn't build the crash guard's withdraw");
+    const before = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`);
+    if (!readable(before)) throw new Error("couldn't read the wallet, so nothing was sent");
+    const sum = (a, k) => a.reduce((t, q) => t + (Number(q[k]) || 0), 0), left = p.positions.filter((q) => !was.includes(q));
+    const price = Number(p.price) || 0, main = pool === "main", feeKeep = main && split ? 1 - split.pool : 0, kinds = m.txs.map(() => "withdraw");
+    // SOL-only wall: its bought-coin count takes in this reading, and what stays in the pool
+    const read = { amountX: sum(p.positions, "amountX"), amountY: sum(p.positions, "amountY"), feeX: sum(was, "feeX"), feeY: sum(was, "feeY") };
+    const wall = sbOpt.on && main ? absorb(state.solBelow, read, { price, feeKeep }).L : null;
+    const sb = wall && { sb: { read, price, feeKeep, wal: wall.wal, other: Math.max(0, read.amountX + read.feeX - (wall.snap?.ledger || 0)) }, left: { amountX: sum(left, "amountX"), amountY: sum(left, "amountY") } };
+    note({ pool, addr, before, was, feeKeep, kinds, opened: [], price, out: { sol: sum(was, "amountY") + sum(was, "feeY"), coin: sum(was, "amountX") + sum(was, "feeX") }, ...sb });
+    try { await signAndSend(m.txs, kinds, sbOpt.on && sb ? () => sbAbsorb(sb.sb) : undefined); }
+    catch (e) { await settleNow(e); throw state.mid ? waits() : Object.assign(e, { tried: true }); }
+    if (!(await settleRead())) throw waits();
+    return was.map((q) => q.address); // (the site closes 20 at a time: the rest next round)
+  }
+  // a put-back that stopped partway: what of it still waits in the wallet, now that the pool can be read
+  const putBackSeen = async (pos) => { if (state.restore?.plan) { const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`); state = { ...state, restore: putBackLeft(state.restore, bal, pos.positions.map((p) => p.address), pos.price) }; saveState(state); } };
+  // true: the guard is out, and nothing else may move money this round
+  async function crashRound(pos) {
+    const now = Date.now(), px = Number(pos.price) || 0, fired = state.crash?.fired;
+    if (fired && (cgOpt.mode === false || (cgOpt.backIn != null && cgOpt.backIn !== fired.key))) {
+      // the owner wants back in: what came out goes back as funds waiting in the wallet, in the Swarm's shape
+      const back = state.restore || { sol: 0, coin: 0 };
+      state = { ...state, crash: null, ...(pos.summary ? {} : { sol: Number(back.sol) || 0, coin: Number(back.coin) || 0 }) };
+      if (state.swarm) { state.swarm.startedAt = now; state.swarm.fees = { scalper: 0, flank: 0, backstop: 0 }; resetHold(state.swarm); }
+      saveState(state); say("Crash guard: going back into the pool, as you asked.");
+      return false;
+    }
+    if (!fired) {
+      if (cgOpt.mode === false || (!pos.summary && !state.crash) || !(px > 0)) return false;
+      const born = cgOpt.mode === "auto" ? await coinBorn() : 0;
+      if (cgOpt.mode === "auto" && born > 0 && !crashArmed(cgOpt, born, now)) { if (state.crash) { state = { ...state, crash: null }; saveState(state); } return false; }
+      const gap = () => outsideGap(cfg.coin || COIN, px).then((g) => g.pct).catch(() => null);
+      const quietly = (why) => { if (now - (state.crash.saidAt || 0) > 30 * 60_000) { say(why); state = { ...state, crash: { ...state.crash, saidAt: now } }; saveState(state); } return false; };
+      state = { ...state, crash: tickCrash(state.crash, px, now, cgOpt, jumped(state.crash, px) && notReal(await gap())) }; saveState(state);
+      if (!crashArmed(cgOpt, born, now)) { if (!state.crashAgeSaid) { state = { ...state, crashAgeSaid: true }; saveState(state); say("Crash guard: off for now, this coin's age can't be read yet. It keeps trying."); } return false; }
+      const j = judgeCrash(state.crash, now, cgOpt);
+      if (!j.hit) return false;
+      if (!marketAgrees(px, await gap(), j.line)) return quietly(`Crash guard: this pool's price is down ${Math.round(j.drop * 100)}%, but the wider market isn't, so it isn't treated as a crash. Looking again every round.`);
+      // nothing in the pool right now (a re-morph stopped halfway): nothing to pull, and nothing goes back in during the crash
+      if (!pos.summary) return !quietly(`Crash guard: price is down ${Math.round(j.drop * 100)}%, so what waits in the wallet doesn't go back into the pool yet.`);
+      if ((await api(`/api/pool?address=${cfg.pool}`)).mintY !== SOL_MINT) return quietly("Crash guard: this pool lists SOL first, which it can't run on. Nothing was touched.");
+      // the site's readings can be up to a minute old, so two in a row can be the same one: a new one has to say it too
+      const live = await api(`/api/positions?pool=${cfg.pool}&owner=${me}&fresh=${Date.now()}`);
+      if (!live.summary || !(live.price > 0 && live.price <= j.line)) return false;
+      await putBackSeen(live);
+      const c = { ...state.crash, fired: { at: now, dropPct: Math.round((1 - live.price / j.top) * 100), key: cgOpt.backIn, main: withSol(live), bp: null, gone: [] } };
+      state = { ...state, crash: c };
+      if (!saveState(state)) throw new Error("couldn't save state.json (disk full, or the file is locked), so nothing was sent");
+      say(`Crash guard: price is down ${c.fired.dropPct}% from its high of the last ${cgOpt.windowMin} minutes. Taking the SOL out of the pool...`);
+    }
+    // out: whatever of the positions chosen then is still in the pool comes out, now or in a later round
+    const set = (patch) => { state = { ...state, crash: { ...state.crash, fired: { ...state.crash.fired, ...patch } } }; saveState(state); };
+    const hasBp = bpOn() && state.bpMigrated && !!bpPoolAddr(), bpPos = !hasBp ? null : await (state.crash.fired.bp ? api(`/api/positions?pool=${bpPoolAddr()}&owner=${me}`) : crashRead(bpPoolAddr(), (ps) => ps.length > 0)).catch(() => null);
+    if (bpPos && !state.crash.fired.bp) set({ bp: withSol(bpPos) });
+    let stopped = null, hold = null; // (a withdraw that failed costs its network fee: 1, 2, 4 ... 15 minutes between tries)
+    for (const [pool, addr, list] of [["main", cfg.pool, state.crash.fired.main], ["backstop", bpPoolAddr(), state.crash.fired.bp || []]]) {
+      const todo = list.filter((a) => !state.crash.fired.gone.includes(a));
+      if (!todo.length || putBackWaits(state.crash.fired.hold)) continue;
+      try { const gone = await crashPull(pool, addr, todo); set({ gone: [...state.crash.fired.gone, ...gone] }); }
+      catch (e) { if (e.waits || state.mid) throw e; stopped = e; if (e.tried) hold = putBackFailed(state.crash.fired.hold); } // (one pool failing never holds up the other)
+    }
+    if (hold) set({ hold });
+    const f = state.crash.fired, sol = inWallet(state).sol;
+    if (!f.said && !stopped && (!hasBp || f.bp) && [...f.main, ...(f.bp || [])].every((a) => f.gone.includes(a))) { set({ said: now }); alert("crash", firedLine(f, sol, !!key.hosted, (Number(cfg.crashBackIn) || 0) + 1)); lastReport = 0; }
+    else if (f.said && now - f.said > 6 * 3_600_000) { set({ said: now }); say(`Crash guard: still out. ${backLine(!!key.hosted, (Number(cfg.crashBackIn) || 0) + 1)}`); }
+    // what the fee split owes is still sent (there is no next re-morph to do it)
+    if (split && now - (f.paidAt || 0) > 3_600_000) { set({ paidAt: now }); await payTreasury(px); }
+    const all = [...pos.positions, ...(bpPos?.positions || [])].filter((q) => !f.gone.includes(q.address)), sum = (k) => all.reduce((t, q) => t + (Number(q[k]) || 0), 0), wal = inWallet(state);
+    if (!hasBp || bpPos) idleCard(px, sum("amountY") + sum("feeY") + wal.sol, sum("amountX") + sum("feeX") + wal.coin + (sbOpt.on ? sbWalletCoin(state.solBelow).total : 0));
+    if ((swarmOn || eOpt.on) && now - lastReport > 5 * 60_000) await publish();
+    if (stopped) throw stopped;
+    return true;
+  }
   for (;;) {
     if (lock.lost()) { say("Another copy of Morph Keeper was started in this folder, so this one stops."); process.exitCode = 1; return; }
     let puttingBack = false; // this round is putting back what a stopped re-morph left in the wallet
@@ -1077,12 +1196,13 @@ async function main() {
       if (s && gateOn() && !state.gradOpened) { state = { ...state, gradOpened: true }; saveState(state); }
       if (wsOpt.on) wsRound(pos);
       if (state.mid && !(await recoverBatch())) { /* a cut-off re-morph isn't settled yet: nothing else moves money before it is */ }
+      else if (await crashRound(pos)) { /* the crash guard took the SOL out: nothing puts it back until the owner says so */ }
       else if (!s && gateOn() && (gateNo = await openGate().catch(() => gateWhy({})))) say(gateNo);
       else if (!s && key.hosted && !(state.legs?.length && (state.sol > 0 || state.coin > 0))) await hostedFirstDeploy(pos);
       else if (!s) await redeploy(pos);
       else {
         // a put-back that stopped partway: what it still has to put back, before anything below counts it
-        if (state.restore?.plan) { const bal = await api(`/api/balance?owner=${me}&mint=${cfg.coin || COIN}`); state = { ...state, restore: putBackLeft(state.restore, bal, pos.positions.map((p) => p.address), pos.price) }; saveState(state); }
+        await putBackSeen(pos);
         // The base shape is fixed and never re-read from the pool: the server widens or tightens it for volatility
         // on every re-morph, so re-reading an already-widened layout would make it grow each time.
         if (!legs) {
@@ -1127,11 +1247,7 @@ async function main() {
         let swarmDue = false;
         let bpNow = null, ladderUp = null;
         // Launch Armor: the pool's first hours (creation time from Meteora, read once)
-        if (laOpt.enabled && !state.poolCreatedAt && Date.now() - (state.poolCreatedTry || 0) > 30 * 60_000) {
-          state = { ...state, poolCreatedTry: Date.now() };
-          try { const j = await (await fetch(`https://dlmm.datapi.meteora.ag/pools/${cfg.pool}`)).json(); if (Number(j.created_at) > 0) state = { ...state, poolCreatedAt: Number(j.created_at) }; } catch {}
-          saveState(state);
-        }
+        if (laOpt.enabled) await readPoolAge(30);
         const lPhase = launchPhase(state.poolCreatedAt, Date.now(), laOpt);
         if (lPhase.on !== !!state.launchPhase?.on) {
           if (lPhase.on) alert("launch", `Launch Armor on: this pool is in its first ${laOpt.hours}h. Shape ${Math.round((lPhase.k - 1) * 100)}% wider, ${laOpt.minMinutesBetween} min between price re-morphs, ${laOpt.slippagePct}% slippage${laOpt.pauseMarketMaker ? ", market-maker top-ups paused" : ""}. Off in ${lPhase.hoursLeft}h.`);

@@ -19,7 +19,7 @@
 //   Without mix the answer is exactly as before.
 // simulate: true (testing only) adds simulation: [{ err, unitsConsumed, logs, signers }] per tx (each run on its own,
 //   unsigned, against today's chain, so an open that needs an earlier withdraw's funds can fail there) and registers nothing.
-import { connection, handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
+import { connection, handle, HttpError, loadPool, newAccounts, pubkey } from "../lib/dlmm.mjs";
 import { buildRebalance, MIXES, MAX_SWAP_PCT } from "../lib/rebalance.mjs";
 import { creatorFeeBalance, creatorFeeClaimIxs } from "../lib/creatorfees.mjs";
 import { splitCreatorFees } from "../../keeper-src/dust.mjs";
@@ -94,7 +94,7 @@ export default handle(async (req) => {
   ]);
   return {
     txs: r.txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),
-    kinds: r.kinds, activeBinId: r.activeBinId, price: r.price, before: r.before, swap: r.swap, opened: r.opened,
+    newAccounts: await newAccounts(conn, r.txs), kinds: r.kinds, activeBinId: r.activeBinId, price: r.price, before: r.before, swap: r.swap, opened: r.opened,
     volatility: r.volatility, heldBack: r.heldBack, compounded: r.compounded, keptFees: r.keptFees, added: r.added, creatorFees, creatorFeesKept, leftover: r.leftover,
     ...(r.mix ? { mix: r.mix, heldLegs: r.heldLegs } : {}),
     ...(simulation ? { simulation } : {}),

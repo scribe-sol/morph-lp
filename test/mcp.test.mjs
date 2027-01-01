@@ -3,6 +3,7 @@
 // signature, needs only the owner's signature and calls only Morph's programs. The site's API is mocked (no network).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { checkTx } from "../keeper-src/txguard.mjs";
 import { Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction, TransactionMessage, VersionedTransaction, ComputeBudgetProgram } from "@solana/web3.js";
 import bs58 from "bs58";
 import { createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction, createApproveInstruction, createSetAuthorityInstruction, createCloseAccountInstruction, createSyncNativeInstruction, getAssociatedTokenAddressSync, AuthorityType, NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
@@ -584,6 +585,9 @@ test("real /api/manage output (netlify/lib/manage.mjs + the SDK): claim and clos
     if (action === "claim") assert.deepEqual(names, ["claim_fee2"]);
     else assert.deepEqual(names, ["remove_liquidity_by_range2", "claim_fee2", "close_position_if_empty", "close_position2"]);
     for (const b64 of txs) { const c = checkUnsignedTx(b64, OWNER); assert.equal(c.ok, true, `${action}: ${c.problem}`); }
+    // the keeper's own check lets it sign them too (the crash guard's withdraw), for its own pool only
+    for (const t of r.txs) assert.equal(checkTx(t, { me: OWNER, pools: [POOL] }), null);
+    assert.match(r.txs.map((t) => checkTx(t, { me: OWNER, pools: [POS] })).join(), /pool that isn't this keeper's/);
     const site = fakeSite({ "/api/manage": () => ({ action, positions: positions.map((p) => p.publicKey.toBase58()), txs }) });
     const res = await call("build_withdraw", { owner: OWNER, pool: POOL, action }, site);
     assert.equal(res.isError, false, res.content[0].text);

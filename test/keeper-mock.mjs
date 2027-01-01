@@ -27,9 +27,11 @@ const SOL = "So11111111111111111111111111111111111111112";
  * a function of { me, port, bp }. bp: positions in a second (2%) pool. "die": like "crash", but killed before it lands (it never does).
  * downtime: seconds (keeper clock) before a crashed keeper starts again, onDown(w, dir): what happens to the wallet or the folder meanwhile.
  * candles: 30-minute closes Meteora would answer with (null: it can't be reached).
+ * move(ms on the keeper's clock, w): { price, active } from then on.
+ * see(answer, { fresh, bp }): what /api/positions says instead.
  * reads(token, n): what the n-th balance read answers for the coin (null: it couldn't be read). entry: the keeper source to run.
  */
-export async function runKeeper({ solFirst = false, sol, token = 0, positions = [], opens = null, factor = 1, active = 100, price = 0.001, waiting = 0, bp = null, state = {}, settings = {}, send = () => null, candles = null, reads = (t) => t, downtime = 0, onDown = () => {}, ms = 5000, entry = "keeper-src/entry.mjs" }) {
+export async function runKeeper({ solFirst = false, sol, token = 0, positions = [], opens = null, factor = 1, active = 100, price = 0.001, waiting = 0, bp = null, state = {}, settings = {}, send = () => null, candles = null, reads = (t) => t, downtime = 0, onDown = () => {}, move = null, see = (r) => r, ms = 5000, entry = "keeper-src/entry.mjs" }) {
   const dir = join(tmp, `r${++runs}`); mkdirSync(dir);
   if (!built.has(entry)) {
     const f = join(tmp, `k${built.size}.mjs`);
@@ -39,7 +41,7 @@ export async function runKeeper({ solFirst = false, sol, token = 0, positions = 
   copyFileSync(built.get(entry), join(dir, "k.mjs"));
   const key = Keypair.generate(), me = key.publicKey, pool = Keypair.generate().publicKey, pool2 = Keypair.generate().publicKey, coin = address();
   const w = { sol, token, waiting, pos: [...positions.map((p) => ({ ...p, address: address(), pool: pool.toBase58() })), ...(bp || []).map((p) => ({ ...p, address: address(), pool: pool2.toBase58() }))] };
-  const sent = [], rebalance = [], build = [], effects = new Map(); let n = 0, tries = 0, looks = 0;
+  const sent = [], rebalance = [], build = [], manage = [], reports = [], effects = new Map(); let n = 0, tries = 0, looks = 0;
   const ix = (programId, hex, keys) => new TransactionInstruction({ programId, data: Buffer.from(hex, "hex"), keys: keys.map((pubkey) => ({ pubkey, isSigner: pubkey === me, isWritable: true })) });
   const idOf = (tx) => tx.compileMessage().serialize().toString("base64");
   const make = (kind, land, at = pool) => {
@@ -60,11 +62,12 @@ export async function runKeeper({ solFirst = false, sol, token = 0, positions = 
     const lo = Math.min(...ps.map((p) => p.lo)), hi = Math.max(...ps.map((p) => p.hi)), center = Math.round((lo + hi) / 2);
     return { lowerBinId: lo, upperBinId: hi, center, halfWidth: Math.round((hi - lo) / 2), drift: active - center, amountX: total(ps, (p) => p.x), amountY: total(ps, (p) => p.y), feeX: total(ps, (p) => p.fx || 0), feeY: total(ps, (p) => p.fy || 0) };
   };
-  let crash = () => {};
+  let crash = () => {}; const started = Date.now();
   const site = createServer(async (req, res) => {
+    if (move) ({ price, active } = move((Date.now() - started) * 60, w) || { price, active });
     let b = ""; for await (const c of req) b += c; b = b ? JSON.parse(b) : {};
     const path = req.url.split("?")[0], ask = new URL(req.url, "http://x").searchParams.get("pool"), out = (o, code = 200) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
-    if (path === "/api/positions") return out({ activeBinId: active, price, summary: summary(ask), positions: inPool(ask).map((p) => ({ address: p.address, lowerBinId: p.lo, upperBinId: p.hi, amountX: p.x, amountY: p.y, feeX: p.fx || 0, feeY: p.fy || 0 })) });
+    if (path === "/api/positions") return out(see({ activeBinId: active, price, summary: summary(ask), positions: inPool(ask).map((p) => ({ address: p.address, lowerBinId: p.lo, upperBinId: p.hi, amountX: p.x, amountY: p.y, feeX: p.fx || 0, feeY: p.fy || 0 })) }, { fresh: req.url.includes("fresh="), bp: ask === pool2.toBase58() }));
     if (path === "/api/balance") { const t = reads(w.token, looks++); return out(t == null ? { sol: w.sol, token: 0, tokenUnread: true } : { sol: w.sol, token: t }); }
     if (path === "/api/pool") return out({ mintX: solFirst ? SOL : coin, mintY: solFirst ? coin : SOL });
     if (path === "/api/creator-fees") return out({ claimable: w.waiting });
@@ -83,6 +86,8 @@ export async function runKeeper({ solFirst = false, sol, token = 0, positions = 
         activeBinId: active, price, before: s, opened: plan.map((p) => ({ position: p.at, fromBinId: p.lo, toBinId: p.hi, amountX: p.x, amountY: p.y })), creatorFees: fees, creatorFeesKept: b.creatorFeesPct ? claimed - fees : 0, volatility: b.noScale ? null : { factor },
         leftover: { x: String(Math.floor(x * 1e6)), y: String(Math.floor(y * 1e9)), decX: 6, decY: 9, xIsSol: false } });
     }
+    if (path === "/api/manage") { manage.push(b); return out({ txs: b.positions.map(close), positions: b.positions }); }
+    if (path === "/api/swarm") { reports.push(JSON.parse(b.report)); return out({ ok: true }); }
     if (path === "/api/build") {
       build.push(b); const l = b.legs.map((g, i) => [g, i]).filter(([g]) => g.amountX > 0 || g.amountY > 0), at = l.map(address);
       return out({ txs: l.map(([g], i) => open({ lo: active + g.fromOffset, hi: active + g.toOffset, x: g.amountX, y: g.amountY, pool: b.pool }, at[i])), positions: at, legIndex: l.map(([, i]) => i) });
@@ -115,5 +120,5 @@ export async function runKeeper({ solFirst = false, sol, token = 0, positions = 
   crash = async () => { await kill(); onDown(w, dir); if (downtime) await new Promise((r) => setTimeout(r, downtime / 60 * 1000)); start(); };
   start(); await new Promise((r) => setTimeout(r, ms)); await kill(); site.closeAllConnections(); site.close();
   if (log.includes(bs58.encode(key.secretKey))) throw new Error("the private key was logged");
-  return { w, sent, rebalance, build, log, state: JSON.parse(readFileSync(join(dir, "state.json"), "utf8")), bp: { n: inPool(pool2.toBase58()).length, sol: total(inPool(pool2.toBase58()), (q) => q.y), coin: total(inPool(pool2.toBase58()), (q) => q.x) }, pool: { n: w.pos.length, sol: total(w.pos, (q) => q.y), coin: total(w.pos, (q) => q.x) } };
+  return { w, sent, rebalance, build, manage, reports, log, state: JSON.parse(readFileSync(join(dir, "state.json"), "utf8")), bp: { n: inPool(pool2.toBase58()).length, sol: total(inPool(pool2.toBase58()), (q) => q.y), coin: total(inPool(pool2.toBase58()), (q) => q.x) }, pool: { n: w.pos.length, sol: total(w.pos, (q) => q.y), coin: total(w.pos, (q) => q.x) } };
 }

@@ -131,6 +131,11 @@
   status = 200
 
 [[redirects]]
+  from = "/rescue"
+  to = "/rescue.html"
+  status = 200
+
+[[redirects]]
   from = "/terminals"
   to = "/terminals.html"
   status = 200
