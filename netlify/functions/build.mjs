@@ -12,7 +12,7 @@
 // register: false builds the same transactions but doesn't note the coin on Morph's coins list or take a referral
 // (the MCP server sends it: its transactions may never be signed). Left out, the coin is registered as before.
 import { PublicKey } from "@solana/web3.js";
-import { connection, handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
+import { connection, handle, HttpError, loadPool, newAccounts, pubkey } from "../lib/dlmm.mjs";
 import { creatorOf, requireDev } from "../lib/creator.mjs";
 import { registerCoin } from "../lib/registry.mjs";
 import { referCoin } from "../lib/referral.mjs";
@@ -68,7 +68,7 @@ export default handle(async (req) => {
     return { activeBinId: r.activeBinId, txs, positions, legIndex, guardian: wantGuardian, guardianLater, ...(pdaPositions ? { pda: r.pda } : {}), simulation: await simulateAll(conn, r.txs) };
   }
   await registerBuild(body, { pool: dlmm.pubkey.toBase58(), owner: user.toBase58(), mintX: dlmm.tokenX.publicKey.toBase58(), mintY: dlmm.tokenY.publicKey.toBase58() });
-  return { activeBinId: r.activeBinId, txs, positions, legIndex, guardian: wantGuardian, guardianLater, ...(pdaPositions ? { pda: r.pda } : {}) };
+  return { activeBinId: r.activeBinId, txs, newAccounts: await newAccounts(conn, r.txs), positions, legIndex, guardian: wantGuardian, guardianLater, ...(pdaPositions ? { pda: r.pda } : {}) };
 });
 
 export const config = { path: "/api/build" };

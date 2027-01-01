@@ -3,7 +3,7 @@
 //   close: withdraw everything (liquidity + fees) back to your wallet and close the positions (their rent comes back too).
 // → unsigned transactions for the owner's wallet to sign, in send order. Nothing is signed here.
 // The transactions themselves are built in netlify/lib/manage.mjs.
-import { connection, handle, HttpError, loadPool, pubkey } from "../lib/dlmm.mjs";
+import { connection, handle, HttpError, loadPool, newAccounts, pubkey } from "../lib/dlmm.mjs";
 import { buildManage } from "../lib/manage.mjs";
 
 export default handle(async (req) => {
@@ -18,7 +18,7 @@ export default handle(async (req) => {
   const conn = await connection();
   const { positions, txs } = await buildManage({ conn, dlmm, owner, action, only });
   return {
-    action, positions: positions.map((p) => p.publicKey.toBase58()),
+    action, newAccounts: await newAccounts(conn, txs), positions: positions.map((p) => p.publicKey.toBase58()),
     txs: txs.map((t) => t.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")),
   };
 });
