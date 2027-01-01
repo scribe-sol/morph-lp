@@ -25,7 +25,7 @@ const WEB3_SHA384 = "DjHoHg45N+L5RZPO5p+uK874TyHExfoonwFDUKKpozAERZGg+SY8y+ntxvW
 if (createHash("sha384").update(web3).digest("base64") !== WEB3_SHA384) throw new Error("@solana/web3.js isn't the file this site was checked with. Nothing was built.");
 writeFileSync(`${out}/web3.js`, web3);
 for (const f of readdirSync(out)) if (closed(f) || /^t-[0-9a-f]{24}\b/.test(f)) rmSync(`${out}/${f}`, { force: true });
-for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "menu", "metrics", "bond", "lock", "run", "genomes", "hive", "beat", "big", "one", "discover", ...(PAD_OPEN ? ["pad"] : []), ...(PERPS_OPEN ? ["perps"] : []), ...(EATS_OPEN ? ["eats"] : []), "telegram", "agent", "arena", "atlas"]) {
+for (const name of ["app", "worker", "landing", "launch", "live", "coins", "evm", "replay", "keeper", "stats", "refer", "me", "rescue", "menu", "metrics", "bond", "lock", "run", "genomes", "hive", "beat", "big", "one", "discover", ...(PAD_OPEN ? ["pad"] : []), ...(PERPS_OPEN ? ["perps"] : []), ...(EATS_OPEN ? ["eats"] : []), "telegram", "agent", "arena", "atlas"]) {
   buildSync({ entryPoints: [`site/${name}.ts`], bundle: true, minify: true, format: "iife", target: "es2020", outfile: `${out}/${name}.js`, define: { __SW_OFF__: JSON.stringify(SW_OFF), __PAD_OPEN__: JSON.stringify(PAD_OPEN), __PERPS_OPEN__: JSON.stringify(PERPS_OPEN), __PAD_TEST__: "null", __PERPS_KEY__: '""', __EATS_OPEN__: JSON.stringify(EATS_OPEN), __EATS_KEY__: '""', __PRIVATE_PAGE__: "false" } });
 }
 // Pages load faster: the Google Fonts stylesheet no longer holds up the first paint (it loads alongside and the text

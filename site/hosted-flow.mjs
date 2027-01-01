@@ -80,6 +80,9 @@ async function siteJson(r) {
   return j;
 }
 
+/** The crash guard's word in a running keeper's report, or null. A report from before this keeper's last start doesn't count. */
+const crashOf = (rec, r) => (rec?.status === "running" && r?.crash?.out === true && Number(r.at) > Number(rec.updatedAt || 0) ? r.crash : null);
+
 /**
  * What a keeper wallet holds right now, from the chain: { state, sol, token, positions }.
  *   "pool": it has liquidity in the pool · "wallet": funds arrived, not in the pool yet · "empty": waiting for a deposit
@@ -89,13 +92,15 @@ export async function keeperFunds(rec, fetchFn = fetch) {
   const get = async (u) => { const r = await fetchFn(u); if (!r.ok) throw new Error("unread"); return r.json(); };
   const mint = rec.mintX === SOL_MINT ? rec.mintY : rec.mintX, s = rec.settings || {};
   const pools = [rec.pool, ...(Array.isArray(s.routerPools) ? s.routerPools : [])];
-  const [bal, ...pos] = await Promise.all([
+  const [bal, crash, ...pos] = await Promise.all([
     get(`/api/balance?owner=${rec.keeper}&mint=${mint || SOL_MINT}`).catch(() => null),
+    // the crash guard took its SOL out (keeper-src/crash.mjs): said by the keeper's last report
+    rec.status === "running" ? get(`/api/swarm?pool=${rec.pool}&owner=${rec.keeper}`).then((r) => crashOf(rec, r)).catch(() => null) : null,
     // fresh: past the cache, or a keeper that just opened its positions would still look unfunded
     ...pools.map((p) => get(`/api/positions?pool=${p}&owner=${rec.keeper}&fresh=${Date.now()}`).then((j) => (Array.isArray(j?.positions) ? j.positions.length : null)).catch(() => null)),
   ]);
   const sol = typeof bal?.sol === "number" ? bal.sol : null, token = typeof bal?.token === "number" && !bal.tokenUnread ? bal.token : null;
-  const positions = pos.reduce((a, b) => a + (b || 0), 0), out = { sol, token, positions };
+  const positions = pos.reduce((a, b) => a + (b || 0), 0), out = { sol, token, positions, ...(crash ? { crash } : {}) };
   if (positions > 0) return { state: "pool", ...out };
   if (pos.some((x) => x == null) || sol == null || token == null) return { state: "unknown", ...out };
   if (sol > KEEPER_WAKES_SOL || token > 0) return { state: "wallet", ...out };
@@ -476,8 +481,10 @@ export function statusView(rec, report = null, pnl = null, now = Date.now(), fun
       : funds.state === "wallet" ? "Deposit received, going into the pool" : funds.state === "unknown" ? "Status unknown right now" : ok ? label : "Starting…";
     if (st === "ready" && rec.settings?.gradStart === true && funds.state === "wallet" && !small) { label = startPending(rec, now) ? "Starting…" : rec.note === GRAD_PRESS ? "Ready: press Start" : "Waiting for graduation"; waiting = true; }
   }
+  const crash = funds?.crash || crashOf(rec, report);
+  if (crash && funds?.state !== "empty") { label = "Crash guard: SOL is out"; ok = waiting = false; if (!last) { lastAction = `Crash guard pulled your SOL at -${Number(crash.dropPct) || 0}%. It's safe in your keeper wallet.`; lastAt = Number(crash.at) || null; } }
   return {
-    label, ok, waiting,
+    label, ok, waiting, crash: !!crash && funds?.state !== "empty",
     valueSol, feesSol, lastAction, lastAt, lastAgo: lastAt ? ago(lastAt, now) : null,
     canWithdraw: !!rec?.keeper && st !== "withdrawn",
     canSend: !!rec?.keeper && (st === "ready" || st === "running"),

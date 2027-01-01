@@ -35,6 +35,7 @@ const MORE: [string, Item[]][] = [
     ...(__PAD_OPEN__ ? [["/pad", "Morph launchpad", "Coins launched on Morph Liquidity"] as Item] : []),
     ...(__PERPS_OPEN__ ? [["/perps", "Paper perps", "Go long or short with pretend SOL"] as Item] : []),
     ["/me", "My positions", "Claim, rebalance, close, PNL card"],
+    ["/rescue", "Rescue", "Find and fix out-of-range liquidity"],
     ["/me#alerts", "App alerts", "Out of range, Guardian pulls, Truth Card"],
     ["/telegram", "Telegram bot", "Pool updates in your coin's group"],
     ["/run", "Run it here", "The keeper on our server, no download"],
