@@ -31,6 +31,11 @@ h1{font-size:clamp(28px,4.4vw,46px);margin:0 0 10px}h2{margin:38px 0 8px}
 .term .t.on{background:var(--acc-fill);border-color:var(--acc);color:#fff}
 .term svg{display:block;width:100%;height:110px}
 .term .row{display:flex;justify-content:space-between;gap:12px;font-size:14px;color:var(--mute);padding:6px 0}.term .row b{color:var(--ink);font-weight:500}
+.term button.t{background:none;font:inherit;font-weight:600;min-height:48px;width:100%;cursor:pointer}.term button.t:disabled{cursor:default}.term button.t.on{background:var(--acc-fill);border-color:var(--acc);color:#fff}
+.term .hint{border-color:var(--acc);color:var(--ink);animation:pulse 1.6s infinite}@keyframes pulse{50%{box-shadow:0 0 0 6px rgba(141,92,240,.25)}}@media(prefers-reduced-motion:reduce){.term .hint{animation:none}}
+.amts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:8px}.small{font-size:14px}
+.copy{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}.copy code{flex:1;min-width:0;overflow-wrap:anywhere;background:none}
+details{margin:34px 0 44px;border:1px solid var(--line);border-radius:12px;padding:14px 16px}summary{cursor:pointer;font-weight:600}details pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .how{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:18px 0 26px}
 .how div{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}.how b{display:block;margin-bottom:4px}
 @media(max-width:760px){.hero{grid-template-columns:1fr}}
@@ -44,30 +49,34 @@ h1{font-size:clamp(28px,4.4vw,46px);margin:0 0 10px}h2{margin:38px 0 8px}
 <main class="wrap">
   <div class="hero">
     <div>
-      <h1>Add an LP button to your terminal</h1>
-      <p class="mute">Your users already buy and sell on your chart. With Morph they can add liquidity there too: one amount, one button, straight into the coin's Meteora pool.</p>
-      <p><a class="btn primary" href="#api">See the API</a> <a class="btn" href="https://x.com/morphliquidity" target="_blank" rel="noopener">Talk to us on X</a></p>
+      <h1>A Morph LP button for your terminal</h1>
+      <p class="mute">Your users add liquidity right from the chart. Three taps.</p>
+      <p><a class="btn primary" href="https://x.com/morphliquidity" target="_blank" rel="noopener">Add it to my app</a></p>
+      <p class="mute small">Message us on X. We set it up with you.</p>
     </div>
-    <div class="term" role="img" aria-label="Example: a trading panel with Buy, Sell and Morph LP buttons">
-      <svg viewBox="0 0 400 110" preserveAspectRatio="none" aria-hidden="true"><path d="M0 88 L40 80 L80 86 L120 60 L160 66 L200 42 L240 52 L280 34 L320 44 L360 24 L400 30" fill="none" stroke="currentColor" stroke-width="2" opacity=".6" vector-effect="non-scaling-stroke"/></svg>
-      <div class="top3"><span class="t">Buy</span><span class="t">Sell</span><span class="t on">Morph LP</span></div>
-      <div class="row"><span>Amount</span><b>0.5 SOL</b></div>
-      <div class="row"><span>Goes to</span><b>The coin's Meteora pool</b></div>
-      <div class="row"><span>Held by</span><b>The user's own wallet</b></div>
+    <div class="term" id="demo">
+      <div class="row"><b id="d-t">Try it</b><span>Example, nothing is sent</span></div>
+      <svg viewBox="0 0 400 110" preserveAspectRatio="none" aria-hidden="true"><g id="d-lp" opacity="0" fill="#8d5cf0"><rect x="300" y="36" width="100" height="6"/><rect x="250" y="45" width="150" height="6"/><rect x="225" y="54" width="175" height="6"/><rect x="245" y="63" width="155" height="6"/><rect x="285" y="72" width="115" height="6"/><rect x="320" y="81" width="80" height="6"/><rect x="345" y="90" width="55" height="6"/></g><path d="M0 88 L40 80 L80 86 L120 60 L160 66 L200 42 L240 52 L280 34 L320 44 L360 24 L400 30" fill="none" stroke="currentColor" stroke-width="2" opacity=".6" vector-effect="non-scaling-stroke"/></svg>
+      <div class="top3"><button type="button" class="t" disabled>Buy</button><button type="button" class="t" disabled>Sell</button><button type="button" class="t hint" id="d-open">Morph LP</button></div>
+      <div id="d-panel" hidden>
+        <div class="amts"><button type="button" class="t">0.1</button><button type="button" class="t">0.5</button><button type="button" class="t">1</button><button type="button" class="t">2</button></div>
+        <button type="button" class="t go" id="d-go" disabled>Pick an amount of SOL</button>
+      </div>
     </div>
   </div>
   <div class="how">
-    <div><b>You keep your users</b><span class="mute">The button lives in your app. With the API they never leave it.</span></div>
-    <div><b>No custody</b><span class="mute">Morph returns unsigned transactions. It never sees a key, never signs, never sends.</span></div>
-    <div><b>No sign-up</b><span class="mute">No API key and no contract to deploy. You can test it today.</span></div>
+    <div><b>1. Press Morph LP</b><span class="mute">It sits next to Buy and Sell.</span></div>
+    <div><b>2. Pick an amount</b><span class="mute">Morph picks the shape.</span></div>
+    <div><b>3. Add liquidity</b><span class="mute">The position stays in the user's own wallet.</span></div>
   </div>
 
-  <h2 id="link">Option 1: a link</h2>
-  <p>Put this behind a button. It opens Morph with the coin filled in, and the user signs there.</p>
-  <pre><code>https://morphliquidity.fun/app?ca=COIN_ADDRESS</code></pre>
+  <h2 id="link">Fastest way: one link</h2>
+  <p>Put this link behind a button and you're done. It opens Morph with the coin filled in.</p>
+  <div class="copy"><code id="lnk">morphliquidity.fun/app?ca=COIN_ADDRESS</code><button type="button" class="btn" id="cp">Copy</button></div>
 
-  <h2 id="api">Option 2: the API</h2>
-  <p>One call. Send the wallet, the coin and the amount. You get back transactions to sign and send the way you already send trades.</p>
+  <details id="api">
+    <summary>For developers: keep it all inside your app</summary>
+    <p>One call. Send the wallet, the coin and the amount. You get back transactions to sign and send the way you already send trades.</p>
   <pre><code>const res = await fetch("https://morphliquidity.fun/api/mcp", {
   method: "POST",
   headers: { "content-type": "application/json" },
@@ -88,9 +97,8 @@ for (const tx of result.structuredContent.unsignedTxs) {
 }</code></pre>
   <p>To take it out again, call <code>build_withdraw</code> the same way:</p>
   <pre><code>arguments: { owner: WALLET, pool: POOL, action: "close" }   // or "claim" for fees only</code></pre>
-
-  <h2>What to know</h2>
-  <ul>
+    <h3>What to know</h3>
+    <ul>
     <li>The coin needs a Meteora DLMM pool paired with SOL. If it has none, you get an error to show the user.</li>
     <li>A deposit is up to a few transactions, each needing only the user's wallet. Solana rent is about 0.0575 SOL per position and comes back when it's closed. The answer lists the costs before anyone signs.</li>
     <li>Every deposit answer includes a <code>risk</code> score for the pool, so you can show it next to the button.</li>
@@ -98,10 +106,19 @@ for (const tx of result.structuredContent.unsignedTxs) {
     <li>The API opens the position. To have Morph keep moving it with the price, the user runs a keeper from <a href="/run">Morph's servers</a> or <a href="/keeper">their own computer</a>.</li>
     <li>LP positions can lose money, and memecoins can go to zero. Please say so next to the button.</li>
   </ul>
-  <p>All tools and fields: <a href="/docs#mcp">Docs</a>.</p>
-
-  <h2>Want to add it?</h2>
-  <p style="margin-bottom:44px">Message <a href="https://x.com/morphliquidity" target="_blank" rel="noopener">@morphliquidity</a> on X. We'll help you wire it in and test it with you.</p>
+    <p>All tools and fields: <a href="/docs#mcp">Docs</a>.</p>
+  </details>
+<script>
+(() => {
+  const $ = (i) => document.getElementById(i), amts = [...document.querySelectorAll(".amts .t")], go = $("d-go"), open = $("d-open");
+  let sol = "";
+  const reset = () => { sol = ""; amts.forEach((x) => x.classList.remove("on")); go.disabled = true; go.classList.remove("on"); go.textContent = "Pick an amount of SOL"; $("d-lp").setAttribute("opacity", "0"); $("d-t").textContent = "Try it"; };
+  open.onclick = () => { open.classList.remove("hint"); open.classList.add("on"); $("d-panel").hidden = false; reset(); };
+  amts.forEach((a) => { a.onclick = () => { reset(); sol = a.textContent; a.classList.add("on"); go.disabled = false; go.classList.add("on"); go.textContent = "Add " + sol + " SOL"; }; });
+  go.onclick = () => { if (!sol) return; $("d-lp").setAttribute("opacity", "1"); $("d-t").textContent = sol + " SOL added"; go.textContent = "Done. That's it."; go.disabled = true; };
+  $("cp").onclick = async () => { try { await navigator.clipboard.writeText("https://" + $("lnk").textContent); $("cp").textContent = "Copied"; setTimeout(() => ($("cp").textContent = "Copy"), 1500); } catch { getSelection().selectAllChildren($("lnk")); } };
+})();
+</script>
 </main>
 <footer><div class="wrap"><span>Morph · not financial advice · LP positions can lose money</span><span><a href="/app">Use Morph</a> · <a href="/docs">Docs</a></span></div></footer>
 <script src="/menu.js" defer></script>
