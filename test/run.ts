@@ -121,6 +121,22 @@ t("coin gap: the coin side starts that far above the price, the SOL side stays, 
 // keeper site engine (keeper-src/engine.mjs): the website's search, run by the keeper
 // @ts-ignore plain JS module
 const E: any = await import("../keeper-src/engine.mjs");
+t("site engine: training prices and volumes cannot affect held-out preset scores", () => {
+  for (const n of [300, 2016]) {
+    const split = Math.floor(n * 0.7);
+    const close = Array(n).fill(1), volumeUsd = Array(n).fill(10);
+    const search = () => E.searchShape({ close, volumeUsd },
+      { binStepBps: 100, baseFeePct: 1, tvlUsd: 2000 }, {},
+      { generations: 10, population: 16, risk: 0.5 }, 3).presetFitness;
+    const baseline = search();
+    volumeUsd.fill(100, 0, split);
+    assert.equal(search(), baseline);
+    for (let i = 0; i < split; i++) close[i] = 1 + (i % 2) * 0.05;
+    assert.equal(search(), baseline);
+    volumeUsd.fill(100, split);
+    assert.notEqual(search(), baseline);
+  }
+});
 t("site engine: off unless asked, sane defaults", () => {
   assert.equal(E.engineOpts({}).on, false);
   const o = E.engineOpts({ shape: { engine: "site", generations: 999, refreshHours: 0 } });

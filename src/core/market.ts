@@ -81,10 +81,10 @@ export interface Candles {
  */
 export function windowsFromCandles(c: Candles, windowLen: number, count: number, rng: Rng): MarketPath[] {
   const n = c.close.length;
-  if (n < windowLen + 1) throw new Error(`need ≥${windowLen + 1} candles, got ${n}`);
+  if (n < windowLen) throw new Error(`need ≥${windowLen} candles, got ${n}`);
   const out: MarketPath[] = [];
   for (let i = 0; i < count; i++) {
-    const start = count === 1 ? n - windowLen : rng.int(n - windowLen);
+    const start = count === 1 ? n - windowLen : rng.int(n - windowLen + 1);
     const p0 = Math.log(c.close[start]);
     const logp = new Float64Array(windowLen);
     const vol = new Float64Array(windowLen);
@@ -95,4 +95,18 @@ export function windowsFromCandles(c: Candles, windowLen: number, count: number,
     out.push({ logp, vol, label: `real@${start}` });
   }
   return out;
+}
+
+/** Split before sampling so no training candle can enter a validation path. */
+export function candleMarkets(c: Candles, maxLen: number, nTrain: number, nTest: number, trainRng: Rng, testRng: Rng) {
+  const split = Math.floor(c.close.length * 0.7);
+  const early = { ...c, close: c.close.slice(0, split), volumeUsd: c.volumeUsd.slice(0, split) };
+  const late = { ...c, close: c.close.slice(split), volumeUsd: c.volumeUsd.slice(split) };
+  const len = Math.min(Math.floor(maxLen), early.close.length, late.close.length);
+  if (!(len >= 2)) throw new Error("need at least two candles per window");
+  return {
+    train: windowsFromCandles(early, len, nTrain, trainRng),
+    // An exact fit has only one possible path.
+    test: windowsFromCandles(late, len, late.close.length === len ? 1 : nTest, testRng),
+  };
 }

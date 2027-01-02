@@ -1,6 +1,6 @@
 // Runs evolution off the main thread so the app stays smooth.
 import { decode } from "../src/core/genome.js";
-import { Candles, MarketPath, mirrorPath, synthPath, REGIMES, windowsFromCandles } from "../src/core/market.js";
+import { Candles, MarketPath, mirrorPath, synthPath, REGIMES, candleMarkets } from "../src/core/market.js";
 import { presetGrid, oneSidedByName, oneSidedGrid } from "../src/core/presets.js";
 import { makeRng } from "../src/core/rng.js";
 import { DEFAULT_SIM, score, SimParams } from "../src/core/sim.js";
@@ -65,13 +65,7 @@ onmessage = (e: MessageEvent) => {
   let train: MarketPath[];
   try {
     if (s.candles) {
-      const c = s.candles;
-      const win = Math.min(576, Math.floor(c.close.length * 0.35)); // up to 2 days of 5m candles
-      const split = Math.floor(c.close.length * 0.7);
-      const early = { ...c, close: c.close.slice(0, split), volumeUsd: c.volumeUsd.slice(0, split) };
-      const late = { ...c, close: c.close.slice(split - win), volumeUsd: c.volumeUsd.slice(split - win) };
-      train = windowsFromCandles(early, win, 12, makeRng(s.seed));
-      test = windowsFromCandles(late, win, 8, makeRng(s.seed + 1));
+      ({ train, test } = candleMarkets(s.candles, 576, 12, 8, makeRng(s.seed), makeRng(s.seed + 1)));
     } else {
       train = synth(s.seed, 12);
       test = synth(s.seed + 10_000, 24);
