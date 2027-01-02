@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { decode, describe, Genes, render } from "./core/genome.js";
-import { synthSet, windowsFromCandles, MarketPath, Candles } from "./core/market.js";
+import { synthSet, candleMarkets, MarketPath, Candles } from "./core/market.js";
 import { presetGrid } from "./core/presets.js";
 import { makeRng } from "./core/rng.js";
 import { DEFAULT_SIM, score, SimParams } from "./core/sim.js";
@@ -49,14 +49,8 @@ async function markets(o: Record<string, string | boolean>): Promise<{ train: Ma
     candles = parseCsv(readFileSync(o.csv, "utf8"), num(o.reserve, 1_000_000));
   }
   if (candles) {
-    const win = Math.min(num(o.window, 864), Math.floor(candles.close.length * 0.6));
-    // train on the earlier 70% of history, test on the most recent 30%
-    const split = Math.floor(candles.close.length * 0.7);
-    const early = { ...candles, close: candles.close.slice(0, split), volumeUsd: candles.volumeUsd.slice(0, split) };
-    const late = { ...candles, close: candles.close.slice(split - win), volumeUsd: candles.volumeUsd.slice(split - win) };
     return {
-      train: windowsFromCandles(early, win, nTrain, makeRng(num(o.seed, 7))),
-      test: windowsFromCandles(late, win, Math.min(nTest, 8), makeRng(99)),
+      ...candleMarkets(candles, num(o.window, 864), nTrain, Math.min(nTest, 8), makeRng(num(o.seed, 7)), makeRng(99)),
       source: `${candles.close.length} real candles, TVL $${Math.round(candles.reserveUsd).toLocaleString()}`,
     };
   }

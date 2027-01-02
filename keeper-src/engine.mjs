@@ -8,7 +8,7 @@
 // SOL-only Bid-Ask ladders are left out here: they are placed once and never re-morphed, and a keeper re-morph
 // would leave the coin they bought sitting in the wallet.
 import { decode } from "../src/core/genome.js";
-import { windowsFromCandles } from "../src/core/market.js";
+import { candleMarkets } from "../src/core/market.js";
 import { makeRng } from "../src/core/rng.js";
 import { DEFAULT_SIM, score } from "../src/core/sim.js";
 import { runToEnd } from "../src/core/evolve.js";
@@ -95,12 +95,7 @@ export function searchShape(candles, pool, mine, o, seed = (Math.random() * 1e9)
   if (n < MIN_CANDLES) throw new Error(`only ${n} candles of trading history so far (need ${MIN_CANDLES}, about a day)`);
   const tvl = Math.max(1, Number(pool.tvlUsd) || 0);
   const c = { close: candles.close, volumeUsd: candles.volumeUsd, reserveUsd: tvl };
-  const win = Math.min(576, Math.floor(n * 0.35)); // up to 2 days of 5-minute candles, as on the site
-  const split = Math.floor(n * 0.7);
-  const early = { ...c, close: c.close.slice(0, split), volumeUsd: c.volumeUsd.slice(0, split) };
-  const late = { ...c, close: c.close.slice(split - win), volumeUsd: c.volumeUsd.slice(split - win) };
-  const train = windowsFromCandles(early, win, 12, makeRng(seed));
-  const test = windowsFromCandles(late, win, 8, makeRng(seed + 1));
+  const { train, test } = candleMarkets(c, 576, 12, 8, makeRng(seed), makeRng(seed + 1));
   const sim = { ...DEFAULT_SIM, binStep: pool.binStepBps / 10_000, baseFee: pool.baseFeePct / 100 };
   const valueY = Number(mine?.valueY) || 0, myUsd = valueY * (Number(pool.yUsd) || 0);
   if (myUsd > 0) sim.myShare = Math.min(0.25, Math.max(0.0005, myUsd / tvl));
